@@ -2,7 +2,7 @@
 
 A conversation-first Harness workspace: at rest there is one input and one quiet entry row — current model, command center, settings — with no navigation rail. On each idle message a routing model decides which Agent mode should answer (unless the session pins one); when the decision differs from the current mode the host rebuilds the same session under the new mode and the UI reshapes. Files, sessions, tasks, usage, trace, extensions, settings and plugin surfaces are summoned when the conversation needs them. React 19 + Vite.
 
-Served by `apps/web` like `apps/client`; the build output is `apps/studio/dist`.
+This is the only web shell; `apps/web` serves its build output from `apps/studio/dist`.
 
 ## Layout
 
@@ -15,9 +15,10 @@ Served by `apps/web` like `apps/client`; the build output is `apps/studio/dist`.
 ## Run
 
 ```sh
-# host on 4173; the studio dev server proxies /api and /ui-plugins to it
-npm run web:serve -- --port 4173
-npm run studio            # Vite on 5173
+# the host refuses to start without a shell build, so build once first
+npm run build:studio
+HARNESS_DIST=apps/studio/dist npm run web:serve -- --port 4173   # host on 4173
+npm run studio            # Vite on 5173; proxies /api and /ui-plugins to the host
 ```
 
 The proxy strips `Origin` because the host rejects cross-origin writes and sends no CORS headers; the browser must always see a same-origin request.
@@ -55,7 +56,7 @@ UI plugins are the second supply line: each row in `GET /ui-plugins/boot.json` b
 
 ## Appearance
 
-The Studio keeps its own appearance (`harness.studio.appearance`): paper-white by default, neutral dark as the alternative, no blue glow or gradient. `src/runtime/appearance.ts` is the single writer of `data-theme` / `data-motion`; surfaces and the command center read it rather than the legacy workbench theme.
+The Studio keeps its own appearance (`harness.studio.appearance`): paper-white by default, neutral dark as the alternative, no blue glow or gradient. `src/runtime/appearance.ts` is the single writer of `data-theme` / `data-motion`; surfaces and the command center both read it.
 
 ## Data honesty
 
@@ -68,4 +69,4 @@ npm run check --workspace @new-harness/studio
 npm run build --workspace @new-harness/studio
 ```
 
-The visual contract is verified in the browser against a real host; `apps/client`'s model-row tests and the plugin-host contract tests cover the shared pieces.
+The visual contract is verified in the browser against a real host; `packages/client-ui/core`'s runtime contract tests and the plugin-host contract tests cover the shared pieces.

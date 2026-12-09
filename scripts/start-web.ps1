@@ -1,4 +1,4 @@
-﻿# 启动 new-harness Web 工作台：读本地 key、按需构建前端、起 host、就绪后打开浏览器。
+# 启动 new-harness Web 壳：读本地 key、按需构建 studio、起 host、就绪后打开浏览器。
 #
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-web.ps1 [-Port 4173] [-NoBrowser]
@@ -52,11 +52,11 @@ try {
     exit 0
   }
 
-  # 前端产物不存在、或比源码旧时重新构建（npm run build:client 会先跑 tsc 再 vite 打包）。
-  $distIndex = Join-Path $root 'apps/client/dist/index.html'
+  # 壳产物不存在、或比 studio 与共享运行时源码旧时重新构建（npm run build:studio 会先跑 tsc 再 vite 打包）。
+  $distIndex = Join-Path $root 'apps/studio/dist/index.html'
   $needBuild = -not (Test-Path $distIndex)
   if (-not $needBuild) {
-    $newestSource = Get-ChildItem -Path (Join-Path $root 'apps/client/src'), (Join-Path $root 'packages/client-ui') `
+    $newestSource = Get-ChildItem -Path (Join-Path $root 'apps/studio/src'), (Join-Path $root 'packages/client-ui/core'), (Join-Path $root 'packages/client-ui/plugin-host') `
       -Recurse -File -Include *.ts,*.tsx,*.css,*.html,*.json -ErrorAction SilentlyContinue |
       Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($newestSource) {
@@ -64,12 +64,15 @@ try {
     }
   }
   if ($needBuild) {
-    Write-Host '[build] 前端产物缺失或过期，正在构建…'
-    & npm run build:client
-    if ($LASTEXITCODE -ne 0) { throw '前端构建失败，见上面的 tsc / vite 输出' }
+    Write-Host '[build] studio 壳产物缺失或过期，正在构建…'
+    & npm run build:studio
+    if ($LASTEXITCODE -ne 0) { throw 'studio 构建失败，见上面的 tsc / vite 输出' }
   } else {
-    Write-Host '[build] 前端产物已是最新，跳过构建'
+    Write-Host '[build] studio 壳产物已是最新，跳过构建'
   }
+
+  # host 只伺服 HARNESS_DIST 指向的壳产物。
+  $env:HARNESS_DIST = 'apps/studio/dist'
 
   # 浏览器在端口就绪后再开，不挡住 host 的前台运行。
   if (-not $NoBrowser) {

@@ -19,7 +19,7 @@ function kindOf(slot: UiPluginRow['slot']): SurfaceKind {
  * 把插件行映射成可召唤表面。
  *
  * 行组件已经是惰性组件：表面第一次被打开时才加载插件模块。同 id 的行后来者
- * 覆盖先前者（与旧工作台“同 id 覆盖”一致），不会产生两个入口。
+ * 覆盖先前者，不会产生两个入口。
  */
 function defsFromRows(rows: readonly UiPluginRow[]): SurfaceDef[] {
   const byId = new Map<string, SurfaceDef>()

@@ -345,7 +345,7 @@ export async function openTuiCapability(harness: Harness, holderId?: string): Pr
   const discovery = await discoverCapabilityDaemon(home)
   if (discovery === undefined) {
     throw new Error(
-      `no capability record daemon is running for ${home}; start the host (npm run web -- --home ${home}) and retry`,
+      `no capability record daemon is running for ${home}; start new-harness-hostd (or npm run web:serve with HARNESS_DIST set) and retry`,
     )
   }
   const holder = holderId ?? `tui:${process.pid}`

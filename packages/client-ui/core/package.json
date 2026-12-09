@@ -15,7 +15,6 @@
     "./format": "./src/format.ts",
     "./platform": "./src/platform.ts",
     "./highlight": "./src/highlight.ts",
-    "./workbench": "./src/workbench.ts",
     "./suggestions": "./src/suggestions.ts"
   },
   "dependencies": {

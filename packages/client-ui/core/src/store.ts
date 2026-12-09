@@ -6,7 +6,6 @@ import type {
   ChatItem,
   Density,
   Effort,
-  InspectorTab,
   Job,
   JobOutput,
   Mention,
@@ -19,7 +18,6 @@ import type {
   SettingsTab,
   Appearance,
   Toast,
-  ViewId,
   FileNode,
   Preferences,
   ServiceState,
@@ -84,11 +82,8 @@ interface UIState {
   density: Density
   motion: boolean
   preferences: Preferences
-  view: ViewId
   activeProjectId: string
   activeSessionId: string
-  inspectorOpen: boolean
-  inspectorTab: InspectorTab
   sidebarOpen: boolean
   terminalOpen: boolean
   paletteOpen: boolean
@@ -166,14 +161,10 @@ interface UIState {
   setDensity: (density: Density) => void
   toggleMotion: () => void
   setPreference: <K extends keyof Preferences>(key: K, value: Preferences[K]) => void
-  setView: (view: ViewId) => void
   setActiveProject: (projectId: string) => void
   setActiveSession: (sessionId: string) => void
   setSidebarOpen: (open: boolean) => void
   toggleSidebar: () => void
-  setInspectorOpen: (open: boolean) => void
-  toggleInspector: () => void
-  setInspectorTab: (tab: InspectorTab) => void
   setTerminalOpen: (open: boolean) => void
   toggleTerminal: () => void
   setPaletteOpen: (open: boolean) => void
@@ -223,9 +214,9 @@ interface UIState {
   setPlanning: (active: boolean) => Promise<void>
   /** 重新读取模式列表（`GET /api/modes`）；失败时保留旧列表。 */
   refreshModes: () => Promise<void>
-  openFile: (path: string, navigate?: boolean) => void
+  openFile: (path: string) => void
   closeFile: (path: string) => void
-  setActiveFile: (path: string, navigate?: boolean) => void
+  setActiveFile: (path: string) => void
   setFileQuery: (query: string) => void
   pushToast: (text: string, tone?: Toast['tone']) => void
   dismissToast: (id: string) => void
@@ -644,7 +635,7 @@ export const useUIStore = create<UIState>()((set, get) => {
   }
 
   /**
-   * 把一条会话设为当前打开的会话（选中、切到 chat 视图、切项目）。
+   * 把一条会话设为当前打开的会话（选中、切项目）。
    * @param session - 目标会话。
    */
   const activateSession = (session: Session) => {
@@ -652,7 +643,6 @@ export const useUIStore = create<UIState>()((set, get) => {
     set((state) => ({
       activeSessionId: session.id,
       activeProjectId: session.projectId,
-      view: 'chat',
       paletteOpen: false,
       sessions: state.sessions.map((entry) =>
         entry.id === session.id ? { ...entry, unread: false } : entry,
@@ -1039,11 +1029,8 @@ export const useUIStore = create<UIState>()((set, get) => {
     density: saved?.density ?? 'compact',
     motion: saved?.motion ?? true,
     preferences: savedPreferences,
-    view: 'chat',
     activeProjectId: initialActiveProject,
     activeSessionId: initialActiveSession,
-    inspectorOpen: true,
-    inspectorTab: 'activity',
     sidebarOpen: true,
     terminalOpen: false,
     paletteOpen: false,
@@ -1239,14 +1226,6 @@ export const useUIStore = create<UIState>()((set, get) => {
     toggleMotion: () => set((state) => ({ motion: !state.motion })),
     setPreference: (key, value) =>
       set((state) => ({ preferences: { ...state.preferences, [key]: value } })),
-    setView: (view) =>
-      set((state) => ({
-        view,
-        paletteOpen: false,
-        settingsOpen: false,
-        notificationsOpen: false,
-        sidebarOpen: window.innerWidth <= 960 ? false : state.sidebarOpen,
-      })),
     setActiveProject: (projectId) => {
       if (get().activeProjectId !== projectId) {
         // 换工作区先清掉旧快照，避免把上一个项目的文件树当成新的。
@@ -1259,7 +1238,6 @@ export const useUIStore = create<UIState>()((set, get) => {
       const latest = sessions.sort((a, b) => b.updatedAt - a.updatedAt)[0]
       // Switching workspaces never creates a session; with no history the chat
       // shows the hero page and the first message creates the session.
-      set({ view: 'chat' })
       if (latest === undefined) {
         set({ activeSessionId: '' })
       } else if (latest.messages.length > 0) {
@@ -1272,7 +1250,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     },
     setActiveSession: (sessionId) => {
       if (!sessionId) {
-        set({ activeSessionId: '', view: 'chat', paletteOpen: false })
+        set({ activeSessionId: '', paletteOpen: false })
         resetDraftSettings()
         return
       }
@@ -1288,9 +1266,6 @@ export const useUIStore = create<UIState>()((set, get) => {
     },
     setSidebarOpen: (open) => set({ sidebarOpen: open }),
     toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
-    setInspectorOpen: (open) => set({ inspectorOpen: open }),
-    toggleInspector: () => set((state) => ({ inspectorOpen: !state.inspectorOpen })),
-    setInspectorTab: (tab) => set({ inspectorTab: tab, inspectorOpen: true }),
     setTerminalOpen: (open) => set({ terminalOpen: open }),
     toggleTerminal: () => set((state) => ({ terminalOpen: !state.terminalOpen })),
     setPaletteOpen: (open) => set({ paletteOpen: open }),
@@ -1341,7 +1316,6 @@ export const useUIStore = create<UIState>()((set, get) => {
       set({
         activeProjectId: project.id,
         activeSessionId: '',
-        view: 'chat',
         sidebarOpen: window.innerWidth <= 960 ? false : state.sidebarOpen,
       })
       resetDraftSettings()
@@ -1683,7 +1657,6 @@ export const useUIStore = create<UIState>()((set, get) => {
               sessions: [created, ...current.sessions.filter((entry) => entry.id !== created.id)],
               activeSessionId: created.id,
               activeProjectId: project.id,
-              view: 'chat',
               composerDraft: '',
               composerAttachments: [],
               composerMentions: [],
@@ -1725,7 +1698,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         runStartedAt: Date.now(),
         lastEvent: '正在分析请求',
       }))
-      set({ composerDraft: '', composerAttachments: [], composerMentions: [], view: 'chat' })
+      set({ composerDraft: '', composerAttachments: [], composerMentions: [] })
 
       void launchRun(session.id, project, prompt, {
         baseMessages,
@@ -2068,11 +2041,10 @@ export const useUIStore = create<UIState>()((set, get) => {
       }
     },
 
-    openFile: (path, navigate = true) => {
+    openFile: (path) => {
       set((state) => {
         const openFiles = state.fileProjectId === state.activeProjectId ? state.openFiles : []
         return {
-          view: navigate ? 'files' : state.view,
           fileProjectId: state.activeProjectId,
           openFiles: openFiles.includes(path) ? openFiles : [...openFiles, path].slice(-8),
           activeFile: path,
@@ -2090,10 +2062,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         }
       })
     },
-    setActiveFile: (path, navigate = true) => set((state) => ({
-      activeFile: path,
-      view: navigate ? 'files' : state.view,
-    })),
+    setActiveFile: (path) => set({ activeFile: path }),
     setFileQuery: (query) => set({ fileQuery: query }),
 
     pushToast: (text, tone = 'info') => {

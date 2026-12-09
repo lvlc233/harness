@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 会话级模型选择的契约测试：真实 web host + 脚本 provider。
  *
  * 覆盖：`POST /api/session/model` 的校验与生效、切换从下一次请求开始、正在流式
@@ -17,7 +17,7 @@ import type { ModelRoute, ProviderFactory } from '@new-harness/llm'
 import { startWebHost } from '../src/server.ts'
 import { makeDistFixture } from './dist-fixture.ts'
 
-// 测试不构建 apps/client：用夹具产物让 host 有页面可服务。
+// 测试不构建 studio 壳：用夹具产物让 host 有页面可服务。
 process.env.HARNESS_DIST = await makeDistFixture()
 
 /** 一条 SSE 帧。 */

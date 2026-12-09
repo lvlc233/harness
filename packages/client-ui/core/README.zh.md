@@ -1,5 +1,5 @@
 ---
-description: "前端共享底座：状态仓库、类型、格式化、平台差异、高亮注册、工作台定义、会话/运行时适配与空态建议"
+description: "前端共享底座：状态仓库、类型、格式化、平台差异、高亮注册、会话/运行时适配与空态建议"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/client-ui-core` 放所有 UI 包共用的底座：zustand 状态仓库（`useUIStore`）、线上协议类型、格式化函数、平台快捷键文案、highlight.js 注册、工作台定义、会话/运行适配器、Agent 模式契约的接口与编辑模型，以及空态建议卡片（`./suggestions` 的 `suggestions`）。它不渲染任何界面。
+`@new-harness/client-ui-core` 放所有 UI 包共用的底座：zustand 状态仓库（`useUIStore`）、线上协议类型、格式化函数、平台快捷键文案、highlight.js 注册、会话/运行适配器、Agent 模式契约的接口与编辑模型，以及空态建议卡片（`./suggestions` 的 `suggestions`）。它不渲染任何界面。
 
 ## Table of Contents
 
@@ -30,10 +30,10 @@ import { useUIStore } from '@new-harness/client-ui-core/store'
 import { cn, relativeTime } from '@new-harness/client-ui-core/format'
 import { modKey } from '@new-harness/client-ui-core/platform'
 
-const view = useUIStore((state) => state.view)
+const theme = useUIStore((state) => state.theme)
 ```
 
-子路径：`./store`、`./types`、`./format`、`./platform`、`./highlight`、`./workbench`、`./harness-session`、`./harness-runtime`、`./mode-draft`、`./attachments`、`./suggestions`；`.` 汇总导出它们。`./suggestions` 只有空态建议卡片，不含项目、会话、通知或文件的样例数据。
+子路径：`./store`、`./types`、`./format`、`./platform`、`./highlight`、`./harness-session`、`./harness-runtime`、`./mode-draft`、`./attachments`、`./suggestions`；`.` 汇总导出它们。`./suggestions` 只有空态建议卡片，不含项目、会话、通知或文件的样例数据。
 
 ## Understand the implementation
 
@@ -59,8 +59,8 @@ Agent 模式也走同一层运行时适配：`listModes()` 打 `GET /api/modes`�
 
 ## Further Exploration
 
-- [`apps/client` 行解析](../../../apps/client/src/ui/rows.ts)——默认行如何解析与覆盖。
-- [`apps/client` App](../../../apps/client/src/app/App.tsx)——slot 在哪里渲染。
+- [`studio` 表面注册表](../../../apps/studio/src/surfaces/registry.ts)——内建表面在哪里注册。
+- [`studio` 表面栈](../../../apps/studio/src/runtime/surfaces.tsx)——召唤出的表面在哪里渲染。
 - [`@new-harness/client-ui-core`](../core/README.md)——共享状态与类型。
 
 ## Model Experience
@@ -81,7 +81,7 @@ Agent 模式也走同一层运行时适配：`listModes()` 打 `GET /api/modes`�
 
 - 没有 React 组件：这个包只有状态、类型与纯函数。
 - 类型手写对齐线上协议，没有从服务端生成。
-- 只有浏览器侧偏好会持久化到 `localStorage`（`harness.workspace.v1`：theme、accent、density、motion、preferences、`activeSessionId`），外加选中的工作台 id（`harness.selected-workbench`）。项目、会话列表、通知与文件树不持久化，加载时从宿主重新读取。
+- 只有浏览器侧偏好会持久化到 `localStorage`（`harness.workspace.v1`：theme、accent、density、motion、preferences、`activeSessionId`）。项目、会话列表、通知与文件树不持久化，加载时从宿主重新读取。
 - `ModelInfo` 只带展示用字段，没有模型的 `reasoningEfforts` 元数据；推理强度选项由 `Composer` 固定三档。
 - `/plan` 前缀识别是纯字符串匹配（小写、行首）；`/plan off` 之外的参数都当消息正文，不支持斜杠命令参数解析或补全。
 - 计划评审卡只支持批准/拒绝，没有「继续计划并附反馈」的输入框（v1）；拒绝即拒绝，反馈字段仅命令行入口提供。

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 浏览器侧 UI 插件运行时：宿主把各插件包清单合成为启动图
  * （`/ui-plugins/boot.json`），本模块校验启动图、把插件的行做成按需加载的
  * React 组件，并在插件制品（`entry.rev`）变化时原地热替换——整页重载只在
@@ -27,8 +27,8 @@ export type UiPluginSlot = 'stage' | 'overlay' | 'inspector'
 /**
  * 插件运行时产出的一行。
  *
- * 与旧工作台的 UiRow 同形：slot 由插件清单声明，component 是惰性组件，首次
- * 渲染时才加载插件模块；`title`/`order` 供宿主排序与展示。
+ * slot 由插件清单声明，component 是惰性组件，首次渲染时才加载插件模块；
+ * `title`/`order` 供宿主排序与展示。
  */
 export interface UiPluginRow {
   /** slot 内唯一的行标识。 */
@@ -897,7 +897,7 @@ export function createPluginRuntime(
  *
  * @param defaults - 内建默认行。
  * @param pluginRows - 插件运行时产出的行，按启动图顺序排列。
- * @returns 合并后的行数组，可直接交给 `resolveRows()` 分组排序。
+ * @returns 合并后的行数组，可按 slot 分组排序。
  */
 export function mergePluginRows(
   defaults: readonly UiPluginRow[],

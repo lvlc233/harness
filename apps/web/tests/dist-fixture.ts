@@ -1,7 +1,7 @@
 /**
  * 最小前端产物夹具。
  *
- * `npm test` 不构建 `apps/client`，测试也不能依赖仓库里恰好有 `dist/`；每个
+ * `npm test` 不构建 studio 壳，测试也不能依赖仓库里恰好有 `dist/`；每个
  * 需要起 Web host 的测试文件在模块顶层把 `HARNESS_DIST` 指到这里。
  */
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'

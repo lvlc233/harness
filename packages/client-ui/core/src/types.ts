@@ -10,8 +10,6 @@ export interface Preferences {
 export type Appearance = 'dark' | 'light'
 export type AccentName = 'ember' | 'moss' | 'tide'
 export type Density = 'compact' | 'comfortable'
-export type ViewId = 'chat' | 'files' | 'tasks' | 'insights' | 'extensions'
-export type InspectorTab = 'activity' | 'trace' | 'files' | 'changes' | 'context' | 'subagents'
 export type SettingsTab =
   | 'general'
   | 'appearance'

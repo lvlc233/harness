@@ -22,10 +22,8 @@
     "test": "tsx --test \"packages/**/tests/*.spec.ts\" \"apps/**/tests/*.spec.ts\"",
     "chat": "tsx apps/cli/src/bin.ts",
     "tui": "tsx apps/tui/src/main.ts",
-    "build:client": "npm run build --workspace @new-harness/client",
     "build:studio": "npm run build --workspace @new-harness/studio",
     "studio": "npm run dev --workspace @new-harness/studio",
-    "web": "npm run build:client && tsx apps/web/src/bin.ts",
     "web:serve": "tsx apps/web/src/bin.ts"
   },
   "dependencies": {

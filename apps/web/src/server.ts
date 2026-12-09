@@ -116,7 +116,7 @@ async function resolveShellSource(dataHome: string): Promise<ShellSource> {
   if (explicit !== undefined && explicit !== '') {
     const found = await findDist(explicit)
     if (found === undefined) {
-      throw new Error(`client build not found at HARNESS_DIST=${explicit}; point it at a built directory with index.html`)
+      throw new Error(`shell build not found at HARNESS_DIST=${explicit}; point it at a built directory with index.html`)
     }
     return { dir: found.dir, index: found.index, origin: 'explicit-dist' }
   }

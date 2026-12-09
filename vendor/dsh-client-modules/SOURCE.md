@@ -7,7 +7,7 @@
 
 # 用途
 
-决策 16（UI 插件协议对齐 DSH）的移植基线。`vendor/` 不参与工作区、不参与 tsc，先保留原文，按切片改写进 `apps/client` 与宿主：
+决策 16（UI 插件协议对齐 DSH）的移植基线。`vendor/` 不参与工作区、不参与 tsc，先保留原文，按切片改写进 `apps/studio` 与宿主：
 
 1. browser half 的 boot graph / 模块表 / lazy-CJS 入口；
 2. 宿主侧 combo 路由与制品 revision；

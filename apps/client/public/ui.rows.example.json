@@ -1,7 +1,0 @@
-{
-  "rows": [
-    { "id": "terminal", "disabled": true },
-    { "id": "tasks", "use": "chat", "title": "任务（用对话视图顶替）" },
-    { "id": "insights", "order": -1 }
-  ]
-}

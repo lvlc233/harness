@@ -4,14 +4,15 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-A web host for the harness: the built client in `apps/client/dist`, the `@new-harness/host-api` routes, and a `SessionHost` that can switch sessions. It reuses `createHarness` from `@new-harness/base`; the server owns no page markup. A missing build fails startup instead of falling back to any other page.
+A web host for the harness: a built shell served from `HARNESS_DIST` (any directory with `index.html`; the production artifact is `apps/studio/dist`), the `@new-harness/host-api` routes, and a `SessionHost` that can switch sessions. It reuses `createHarness` from `@new-harness/base`; the server owns no page markup. A missing build fails startup instead of falling back to any other page.
 
 ## Usage
 
 ```sh
-npm run web
-npm run web -- --port 4173 --cwd ./project --home ./.harness
-npm run web -- --profile coder
+npm run build:studio                      # build the studio shell into apps/studio/dist
+HARNESS_DIST=apps/studio/dist npm run web:serve
+HARNESS_DIST=apps/studio/dist npm run web:serve -- --port 4173 --cwd ./project --home ./.harness
+HARNESS_DIST=apps/studio/dist npm run web:serve -- --profile coder
 ```
 
 Open the printed URL. `Ctrl+C` stops the server and disposes the harness. With a token configured, open `<url>/?token=<secret>` so the page can authorize its API calls.
@@ -30,7 +31,7 @@ A running host hot-reloads its profile: when `<baseHome>/profiles/<name>/profile
 
 ## API
 
-- `GET /` — the built client entry (`apps/client/dist/index.html`); a missing build fails startup instead of serving another page; other GET paths fall back to the entry (SPA);
+- `GET /` — the shell entry `index.html` from `HARNESS_DIST` (the studio build lives in `apps/studio/dist`); a missing build fails startup instead of serving another page; other GET paths fall back to the entry (SPA);
 - `GET /assets/*`, `/favicon.svg` — build assets with their content type, no token required;
 - `GET /ui-plugins/boot.json` — the composed UI plugin boot graph: `{ release: { version, commit }, revision, entries: [{ id, url, inject, rows, rev, external, styles }], warnings }`. Entries come from `<home>/ui-plugins/*/package.json` (`newHarness.client`), are topologically sorted by `inject`, and plugins that are disabled, missing, or part of a cycle are dropped with a warning; `entry.rev` is that plugin's artifact hash, `external`/`styles` are passed through from the manifest, and `revision` changes whenever the composed graph or any artifact changes;
 - `GET /ui-plugins/<dir>/<file>` — files of a plugin package (two path segments, `.js`/`.mjs`/`.css`/`.json`/`.map` only, `text/javascript` for modules) with `cache-control: no-store`; escapes, subdirectories beyond the package, symlinks, and other extensions are `404`;
@@ -91,5 +92,5 @@ The workbench "Tasks" page is real data: it lists background jobs visible to the
 - Jobs live only in the host process: `/api/jobs` can list history, but a restart loses the output rings and `/output` answers `unavailable` for history rows; the tasks page polls instead of receiving pushes.
 - Shell approval is a per-request Allow/Deny in the page; `--yes` auto-allows. `ask_user` has no dialog because the host passes no `ask` handler.
 - Search: at startup `TAVILY_API_KEY` or `SEARXNG_URL` (first match) provides `web_search`; with neither, the tool is not registered.
-- The client is served from `apps/client/dist`; a missing build fails startup (no fallback page). A dropped stream does not reconnect.
+- The shell is served from `HARNESS_DIST` (the studio build lives in `apps/studio/dist`); a missing build fails startup (no fallback page). A dropped stream does not reconnect.
 - No agent-tree or DAG view: parentage shows up only as grouping in the session picker and `depth` in the Subagents panel.

@@ -61,7 +61,6 @@ watchPluginRevision(boot.revision, {
 ## 继续探索
 
 - [`@new-harness/client-ui-core`](../core/README.md) — 消费者共用的 store 与 API 运行时。
-- `apps/client/src/ui/useUiRows.ts` — 把插件行挂进工作台 slot。
 - `apps/studio/src/runtime/plugin-surfaces.ts` — 把插件行映射成被召唤的表面。
 - `apps/web/src/server.ts` — 启动图合成、revision 推送与插件文件服务。
 
@@ -79,4 +78,4 @@ watchPluginRevision(boot.revision, {
 ## 开发注记
 
 - `src/index.ts` — 全部运行时：启动图校验、Cordis fiber、惰性行、热替换、revision SSE。
-- `apps/client/tests/ui-plugins.spec.ts` — 契约测试：启动图校验、行合并、fiber 服务/effect 级联、rev 替换、release 兜底。
+- `tests/ui-plugins.spec.ts` — 契约测试：启动图校验、行合并、fiber 服务/effect 级联、rev 替换、release 兜底。

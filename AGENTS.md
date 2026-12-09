@@ -85,6 +85,6 @@
 
 ## 包文档
 每个包必须有 README.md 与 README.zh.md，按同一套九段结构镜像（front matter、Summary、Table of Contents、Use、Understand、Further Exploration、Model Experience、Known Limitations、Dev Note）。架构、边界、用法、错误路径写 README；注释只解释代码本身，不承担文档职责。
-`packages/client-ui/*` 例外：浏览器组件包的导出是 React 组件，不参与根仓的导出 JSDoc 门禁，由 `apps/client` 的 tsc 与页面验收覆盖。
+`packages/client-ui/*` 例外：只有 `core` 与 `plugin-host`，是 studio 的共享运行时与插件宿主；导出不参与根仓的导出 JSDoc 门禁，由各包 `tests/` 的契约测试与 studio 的页面验收覆盖。
 
 

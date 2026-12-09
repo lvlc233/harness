@@ -14,7 +14,7 @@ import { DEFAULT_BUNDLE_NAMES } from '@new-harness/profile'
 import { startWebHost } from '../src/server.ts'
 import { makeDistFixture } from './dist-fixture.ts'
 
-// 测试不构建 apps/client：用夹具产物让 host 有页面可服务。
+// 测试不构建 studio 壳：用夹具产物让 host 有页面可服务。
 process.env.HARNESS_DIST = await makeDistFixture()
 
 /** 固定回一段文本的 provider。 */
@@ -533,7 +533,7 @@ test('12) 产物缺失时启动报错，不回落到旧内联页', async () => {
   try {
     await assert.rejects(
       () => startWebHost({ port: 0, cwd, home, llmFactory: factory }),
-      /client build not found/,
+      /shell build not found/,
     )
   } finally {
     if (previous === undefined) delete process.env.HARNESS_DIST

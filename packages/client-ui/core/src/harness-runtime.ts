@@ -90,9 +90,6 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
 /** 当前后端唯一的工作区：服务进程的 cwd。 */
 export type Workspace = { id: string; path: string }
 
-/** `apps/client` 组件沿用的旧名字；`Workspace` 是同一个页面模型。 */
-export type HarnessWorkspace = Workspace
-
 /** 会话 token 预算（服务端 `/api/status` 的形状；未设置预算时省略）。 */
 export type SessionBudgetStatus = {
   maxInputTokens?: number

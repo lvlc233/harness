@@ -2,7 +2,7 @@
 
 对话优先的 Harness 工作台：静止时只有一个输入框和一行极简入口（当前模型、命令中心、设置），没有导航栏与预置面板。每次空闲发送由路由模型决定用哪个 Agent 模式回答（会话固定了方式时除外）；判定结果与当前方式不同时，宿主在同一个会话上切换到新模式，界面随之变形。文件、会话、任务、用量、轨迹、扩展、设置与插件表面都在对话需要时被召唤。React 19 + Vite。
 
-和 `apps/client` 一样由 `apps/web` 伺服；构建产物在 `apps/studio/dist`。
+由 `apps/web` 伺服；构建产物在 `apps/studio/dist`，宿主用 `HARNESS_DIST=apps/studio/dist` 装载。
 
 ## 结构
 
@@ -15,9 +15,10 @@
 ## 运行
 
 ```sh
-# 宿主在 4173；studio 的 dev server 把 /api 与 /ui-plugins 代理过去
-npm run web:serve -- --port 4173
-npm run studio            # Vite，5173
+# 宿主启动时必须有壳产物，先构建一次
+npm run build:studio
+HARNESS_DIST=apps/studio/dist npm run web:serve -- --port 4173   # 宿主在 4173
+npm run studio            # Vite，5173；把 /api 与 /ui-plugins 代理到宿主
 ```
 
 代理会去掉 `Origin`：宿主拒绝跨源写请求且不发 CORS 头，浏览器必须始终看到同源请求。
@@ -55,7 +56,7 @@ UI 插件是第二条供给线：`GET /ui-plugins/boot.json` 的每一行都会�
 
 ## 外观
 
-Studio 使用自己的外观（`harness.studio.appearance`）：默认纸白，另一种是中性暗色，没有蓝光与渐变。`src/runtime/appearance.ts` 是 `data-theme` / `data-motion` 的唯一写入者；表面与命令中心读它，而不是旧工作台的 theme。
+Studio 使用自己的外观（`harness.studio.appearance`）：默认纸白，另一种是中性暗色，没有蓝光与渐变。`src/runtime/appearance.ts` 是 `data-theme` / `data-motion` 的唯一写入者；表面与命令中心都读它。
 
 ## 数据诚实
 
@@ -68,4 +69,4 @@ npm run check --workspace @new-harness/studio
 npm run build --workspace @new-harness/studio
 ```
 
-视觉契约在真实宿主上按页面验收；共享部分由 `apps/client` 的模型行测试与 plugin-host 契约测试覆盖。
+视觉契约在真实宿主上按页面验收；共享部分由 `packages/client-ui/core` 的运行时契约测试与 plugin-host 契约测试覆盖。

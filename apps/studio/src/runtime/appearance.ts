@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 
-/** Studio 自己的外观选择：纸白是默认，暗色是一等选项，不跟随旧工作台的偏好。 */
+/** Studio 自己的外观选择：纸白是默认，暗色是一等选项。 */
 export type StudioTheme = 'light' | 'dark'
 
 /** 一套外观偏好。 */

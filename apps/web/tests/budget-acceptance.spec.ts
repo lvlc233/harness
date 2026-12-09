@@ -8,7 +8,7 @@ import { createHarness } from '@new-harness/base'
 import { startWebHost } from '@new-harness/web'
 import { makeDistFixture } from './dist-fixture.ts'
 
-// npm test 不构建 apps/client，真实 Web host 只读这份最小产物。
+// npm test 不构建 studio 壳，真实 Web host 只读这份最小产物。
 process.env.HARNESS_DIST = await makeDistFixture()
 
 interface Usage {

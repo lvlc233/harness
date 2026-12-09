@@ -1,5 +1,5 @@
 ---
-description: "Shared UI state, types, formatting, platform helpers, highlighting, workbench definitions, session/run adapters and empty-state suggestions for the Harness workspace client"
+description: "Shared UI state, types, formatting, platform helpers, highlighting, session/run adapters and empty-state suggestions for the Harness workspace client"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/client-ui-core` holds the plumbing every UI package shares: the zustand store (`useUIStore`), the wire types, formatting helpers, platform shortcut labels, highlight.js registration, workbench definitions, the session/run adapters, the Agent mode contract API and editor model, and the empty-state suggestion cards (`suggestions` in `./suggestions`). It renders nothing.
+`@new-harness/client-ui-core` holds the plumbing every UI package shares: the zustand store (`useUIStore`), the wire types, formatting helpers, platform shortcut labels, highlight.js registration, the session/run adapters, the Agent mode contract API and editor model, and the empty-state suggestion cards (`suggestions` in `./suggestions`). It renders nothing.
 
 ## Table of Contents
 
@@ -30,10 +30,10 @@ import { useUIStore } from '@new-harness/client-ui-core/store'
 import { cn, relativeTime } from '@new-harness/client-ui-core/format'
 import { modKey } from '@new-harness/client-ui-core/platform'
 
-const view = useUIStore((state) => state.view)
+const theme = useUIStore((state) => state.theme)
 ```
 
-Subpaths: `./store`, `./types`, `./format`, `./platform`, `./highlight`, `./workbench`, `./harness-session`, `./harness-runtime`, `./mode-draft`, `./attachments`, `./suggestions`; `.` re-exports all of them. `./suggestions` holds only the empty-state suggestion cards; it carries no sample projects, sessions, notifications or files.
+Subpaths: `./store`, `./types`, `./format`, `./platform`, `./highlight`, `./harness-session`, `./harness-runtime`, `./mode-draft`, `./attachments`, `./suggestions`; `.` re-exports all of them. `./suggestions` holds only the empty-state suggestion cards; it carries no sample projects, sessions, notifications or files.
 
 ## Understand the implementation
 
@@ -59,8 +59,8 @@ Session control goes through `queueHarnessMessage()` (`POST /api/session/queue`,
 
 ## Further Exploration
 
-- [`apps/client` rows](../../../apps/client/src/ui/rows.ts) — how default rows are resolved and overridden.
-- [`apps/client` App](../../../apps/client/src/app/App.tsx) — where the slots are rendered.
+- [`studio` surfaces registry](../../../apps/studio/src/surfaces/registry.ts) — where built-in surfaces are registered.
+- [`studio` surface stack](../../../apps/studio/src/runtime/surfaces.tsx) — where a summoned surface is rendered.
 - [`@new-harness/client-ui-core`](../core/README.md) — shared state and types.
 
 ## Model Experience
@@ -81,7 +81,7 @@ None.
 
 - No React components: this package is state, types and pure helpers only.
 - Types are hand-written to match the wire format; nothing generates them from the server.
-- Only browser-owned preferences are persisted in `localStorage` (`harness.workspace.v1`: theme, accent, density, motion, preferences, `activeSessionId`), plus the selected workbench id (`harness.selected-workbench`). Projects, the session list, notifications and the file tree are not persisted; they come from the host on load.
+- Only browser-owned preferences are persisted in `localStorage` (`harness.workspace.v1`: theme, accent, density, motion, preferences, `activeSessionId`). Projects, the session list, notifications and the file tree are not persisted; they come from the host on load.
 - `ModelInfo` carries presentation fields only, not a model's `reasoningEfforts` metadata; the effort options are the fixed three levels in `Composer`.
 - The `/plan` prefix match is plain text matching (lowercase, start of line); anything other than `off` becomes the message body, and there is no slash-command argument parser or completion.
 - The plan review card only offers approve/reject; there is no "keep planning with feedback" input — the feedback field only exists on the CLI path.

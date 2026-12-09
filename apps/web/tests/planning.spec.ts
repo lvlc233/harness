@@ -17,7 +17,7 @@ import type { ProviderFactory } from '@new-harness/llm'
 import { startWebHost } from '../src/server.ts'
 import { makeDistFixture } from './dist-fixture.ts'
 
-// 测试不构建 apps/client：用夹具产物让 host 有页面可服务。
+// 测试不构建 studio 壳：用夹具产物让 host 有页面可服务。
 process.env.HARNESS_DIST = await makeDistFixture()
 
 /** 计划原文：模型通过 exit_plan 交出的东西。 */

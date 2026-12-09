@@ -63,7 +63,6 @@ The host owns the browser-side protocol, not the UI:
 ## Further Exploration
 
 - [`@new-harness/client-ui-core`](../core/README.md) — the shared store and API runtime the host's consumers use.
-- `apps/client/src/ui/useUiRows.ts` — mounting plugin rows into workbench slots.
 - `apps/studio/src/runtime/plugin-surfaces.ts` — mapping plugin rows to summoned surfaces.
 - `apps/web/src/server.ts` — boot graph composition, revision push, and plugin file serving.
 
@@ -81,4 +80,4 @@ Plugins never reach the model. A UI plugin contributes browser rows; host plugin
 ## Dev Note
 
 - `src/index.ts` — the whole runtime: boot validation, Cordis fibers, lazy rows, hot replacement, revision SSE.
-- `apps/client/tests/ui-plugins.spec.ts` — contract tests: graph validation, row merging, fiber service/effect cascade, rev replacement, release fallback.
+- `tests/ui-plugins.spec.ts` — contract tests: graph validation, row merging, fiber service/effect cascade, rev replacement, release fallback.
