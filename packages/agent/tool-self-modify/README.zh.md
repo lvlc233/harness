@@ -39,7 +39,7 @@ new SelfModifyTool(ctx, { selection: { provider: 'deepseek', model: 'deepseek-ch
 
 三个工具走同一个 `call()`：向 `${HARNESS_SUPERVISOR_URL}${path}` POST JSON，超时 30 分钟。这个数是预算不是猜的：supervisor 给子 agent 20 分钟、构建 3 分钟，再加候选冻结、启动与预览健康检查。更短的超时会把合法的长构建掐断，而超时不能靠重试“修好”。
 
-只有完全没拿到 HTTP 响应的失败才重试：最多三次，退避 200ms、400ms。它只覆盖短暂的连接抖动，**不**代表 supervisor 重启是安全的：supervisor 启动时会把 `state.candidate` 丢弃（删除候选 home 并记一条 `discard`），所以重启后工具读到 `/candidate` 为空就如实报告，从不声称候选还在。
+只有完全没拿到 HTTP 响应的失败才重试：最多三次，退避 200ms、400ms。它只覆盖短暂的连接抖动。supervisor 重启不丢候选：启动时会恢复 `state.candidate`——shell 候选重新起只读预览，world 候选重新 boot 候选 hostd 并起读写预览；只有恢复不了的候选才会被清理并记 `candidate-recovery-failed`。所以重启后 `/candidate` 通常还是同一个候选，工具只报告读到的状态，不声称候选是自己活下来的。
 
 `TimeoutError` 与 `AbortError` 不重试：30 分钟超时说明请求早已送达，重发 `self-modify` 可能再建一个候选。
 
@@ -78,7 +78,7 @@ supervisor 一旦给出应答，工具就不会自己重发写请求：
 ## Known Limitations
 
 - **只有 supervisor 这一个后端。** 没有本地兜底：没有 `HARNESS_SUPERVISOR_URL` 就没有这三个工具。
-- **重启会丢候选。** supervisor 启动时丢弃 `state.candidate`，重启前准备的候选就没了；工具报告空状态，不假装它还在。
+- **重启会恢复候选，恢复不了才报告失败。** 启动时 supervisor 重开预览（shell）或重新 boot 候选 hostd 再开预览（world）；恢复不了的候选被清理并记 `candidate-recovery-failed`。工具不会为了“拿回一个候选”去重发 `self_modify`：丢了的候选就是丢了，模型会被告知。
 - **重试可能多起一个子 agent。** 如果 `self-modify` 请求还在跑时响应丢了，重发的请求会另起一个 worktree/子 agent。两者最后都去建候选，supervisor 只保留一个（另一个被 `candidate-exists` 拒绝），但被拒那个的 worktree 成了孤儿。控制面没有请求 id 可去重，这是自动重试的真实代价，工具不掩饰。
 - **重试与超时都不可配置。** 重试次数、退避与控制超时都是模块常量，宿主无法改。
 - **没有流式进度。** 调用在候选建好或失败时才返回。

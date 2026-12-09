@@ -39,7 +39,7 @@ new SelfModifyTool(ctx, { selection: { provider: 'deepseek', model: 'deepseek-ch
 
 All three tools go through one `call()` that POSTs JSON to `${HARNESS_SUPERVISOR_URL}${path}` with a 30-minute timeout. That number is a budget, not a guess: the supervisor allows 20 minutes for the child agent, 3 minutes for the build, plus candidate freeze, boot and preview-health steps. A shorter timeout would cut a legitimate long build short, and a timeout is never “fixed” by retrying.
 
-A failure that produced no HTTP response at all is retried: up to three attempts with a 200 ms then 400 ms backoff. That covers only a brief connection blip. It does **not** make a supervisor restart safe: on startup the supervisor discards `state.candidate` (it removes the candidate home and journals a `discard`), so after a restart the tool reads `/candidate` as empty and reports that — it never claims a candidate survived.
+A failure that produced no HTTP response at all is retried: up to three attempts with a 200 ms then 400 ms backoff. That covers only a brief connection blip. A supervisor restart does not lose the candidate: on startup the supervisor resumes `state.candidate` — a shell candidate gets its read-only preview reopened, a world candidate gets its hostd rebooted and its read-write preview reopened — and only an unrecoverable candidate is cleaned up and journalled as `candidate-recovery-failed`. After a restart `/candidate` therefore usually still holds the same candidate, and the tool reports what it reads instead of claiming anything survived on its own.
 
 A `TimeoutError` or an `AbortError` is not retried: after 30 minutes the request was already delivered, and repeating `self-modify` could create a second candidate.
 
@@ -78,7 +78,7 @@ None on the child side: the child runs in its own session in the candidate workt
 ## Known Limitations
 
 - **The supervisor is the only backend.** There is no local fallback: without `HARNESS_SUPERVISOR_URL` there are no tools.
-- **A restart loses the candidate.** The supervisor discards `state.candidate` on startup, so a candidate prepared before a restart is gone; the tools report the empty state instead of pretending it survived.
+- **A restart resumes the candidate, or reports that it could not.** On startup the supervisor reopens the preview (shell) or reboots the candidate hostd and reopens the preview (world); a candidate that cannot be resumed is cleaned up and journalled as `candidate-recovery-failed`. The tool never retries `self_modify` to “get one back”: a lost candidate stays lost and the model is told so.
 - **A retry can start a second child agent.** If a `self-modify` request is still running when its response is lost, the retried request starts another worktree/child agent. Both eventually try to create a candidate and the supervisor keeps exactly one (`candidate-exists` rejects the loser), but the loser's worktree is orphaned. The control plane has no request id to deduplicate on, so this is a real cost of automatic retry, not something the tool hides.
 - **No retry or timeout overrides.** The retry count, backoff and control timeout are module constants; a host cannot configure different numbers.
 - **No streaming.** The call returns when the candidate is built or fails.

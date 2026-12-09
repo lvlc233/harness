@@ -100,8 +100,13 @@ export interface CandidateRef {
 export interface JournalEntry {
   /** 发生时间（毫秒）。 */
   readonly at: number
-  /** 动作。 */
-  readonly action: 'bootstrap' | 'boot' | 'fallback' | 'rollback' | 'hostd-exit' | 'candidate' | 'cancel' | 'keep' | 'discard' | 'build' | 'self-modify'
+  /**
+   * 动作。
+   *
+   * `discard` 只出现在旧 journal 里：候选现在是重启恢复，不再被丢弃；
+   * `candidate-resume` / `candidate-recovery-failed` 记录恢复的两种结局。
+   */
+  readonly action: 'bootstrap' | 'boot' | 'fallback' | 'rollback' | 'hostd-exit' | 'candidate' | 'cancel' | 'keep' | 'discard' | 'build' | 'self-modify' | 'candidate-resume' | 'candidate-recovery-failed'
   /** 结果。 */
   readonly outcome: 'switched' | 'failed'
   /** 换下的 release id；首启与无来源时省略。 */
@@ -272,7 +277,8 @@ export async function readSupervisorState(home: string): Promise<SupervisorState
   if (!Array.isArray(rawJournal)) {
     throw new SupervisorError('state-invalid', 'state.json.journal must be an array')
   }
-  const actions = ['bootstrap', 'boot', 'fallback', 'rollback', 'hostd-exit', 'candidate', 'cancel', 'keep', 'discard', 'build', 'self-modify']
+  // `discard` 保留在允许集合里：旧 journal 里可能写着它，读状态不能因此失败。
+  const actions = ['bootstrap', 'boot', 'fallback', 'rollback', 'hostd-exit', 'candidate', 'cancel', 'keep', 'discard', 'build', 'self-modify', 'candidate-resume', 'candidate-recovery-failed']
   const journal: JournalEntry[] = rawJournal.map((entry, index) => {
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
       throw new SupervisorError('state-invalid', `state.json.journal[${index}] must be an object`)

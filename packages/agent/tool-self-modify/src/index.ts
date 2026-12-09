@@ -17,9 +17,10 @@
  *   / `unknown` 连同真实状态交回模型。典型场景是“服务端已处理但响应丢了”。
  * - 重试用尽仍连不上时，把尝试次数与最后一次原因原文交回，不吞成空结果。
  *
- * supervisor 重启不保留候选：它在启动时会把 `state.candidate` 丢弃（删除候选
- * home 并记一条 discard）。工具只能覆盖几百毫秒级的连接抖动；重启后 `/candidate`
- * 通常已经为空，工具如实报告“没有候选”，不会声称候选还在。
+ * supervisor 重启不丢候选：启动时它会恢复 `state.candidate`——shell 候选重新起
+ * 只读预览，world 候选重新 boot 候选 hostd 并起读写预览；恢复成功就继续保留，
+ * 失败才清理并记一条 `candidate-recovery-failed`。所以重启后 `/candidate` 通常
+ * 还在；工具只报告它读到的状态，不重发写请求，也不假装候选还在。
  *
  * @module @new-harness/tool-self-modify
  */

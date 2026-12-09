@@ -11,6 +11,11 @@
  * - cancel：停候选、删候选 home、live 解冻；
  * - rollback：显式确认后切回 previous 的 artifact + home（数据随 world 回来）。
  *
+ * 重启不丢候选：启动时先恢复 `state.json` 里的 candidate——shell 候选重开只读
+ * 预览（指向 current hostd），world 候选重新 boot 候选 hostd 再开读写预览；恢复
+ * 成功记 `candidate-resume`，失败则清理（停进程、删候选 home、清指针）并记
+ * `candidate-recovery-failed`，不留不可用候选。
+ *
  * 失败一律明确：freeze 超时、复制失败、候选 boot 失败、schema 不匹配、候选 home
  * 不完整、keep 后新 current 启动失败都不会留下“半切换”的指针。
  *
@@ -750,16 +755,46 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     return preview.url
   }
 
-  // 启动：崩在上次候选流程里时，候选从未成为 current；丢弃它并明确记录。
-  if (state.candidate !== undefined) {
-    const discarded = state.candidate
-    if (discarded.kind === 'world') {
-      await removeCandidateHome(discarded).catch((error: unknown) => {
-        process.stderr.write(`supervisor: cannot remove stale candidate home ${discarded.home}: ${error instanceof Error ? error.message : String(error)}\n`)
-      })
+  /**
+   * 恢复上次进程留下的候选。
+   *
+   * shell 候选的 home 就是 current 的 home，恢复只重新起只读预览并指向 current
+   * hostd；world 候选要先把候选 hostd 重新 boot 起来（候选 home 与 marker 必须
+   * 仍然完整），再起读写预览指向它。任何一步失败都抛错，由启动流程统一清理。
+   * @param candidate - 上次持久化的候选。
+   * @returns 端口与地址已按本次运行重算的候选引用。
+   */
+  const resumeCandidate = async (candidate: CandidateRef): Promise<CandidateRef> => {
+    if (closed) throw new SupervisorError('shutting-down', 'supervisor is shutting down')
+    const release = await describeRelease(candidate.release.directory)
+    if (release.releaseId !== candidate.release.releaseId) {
+      throw new SupervisorError(
+        'candidate-identity-changed',
+        `candidate artifact content changed while the supervisor was down (state says ${candidate.release.releaseId.slice(0, 8)}, disk is ${release.releaseId.slice(0, 8)})`,
+      )
     }
-    state = { ...state, candidate: undefined }
-    await journal({ at: Date.now(), action: 'discard', outcome: 'switched', to: discarded.release.releaseId, error: 'candidate discarded during recovery because the supervisor did not finish it' })
+    if (candidate.kind === 'shell') {
+      if (state.current === null) {
+        throw new SupervisorError('no-current', 'a shell candidate needs a current world to proxy')
+      }
+      await assertShellOnly(release.directory, state.current.directory)
+      const preview = await openPreview(release, 'read-only', hostdUrl)
+      return { ...candidate, release, url: preview, previewUrl: preview, port: previewPort }
+    }
+    await verifyCandidateHome(candidate)
+    if (state.current !== null && release.schema !== state.current.schema) {
+      throw new SupervisorError('schema-mismatch', 'candidate schema no longer matches the live world')
+    }
+    await boot({
+      hostdEntry: release.hostdEntry,
+      home: candidate.home,
+      releaseId: release.releaseId,
+      port: candidatePort,
+      url: candidateUrl,
+      role: 'candidate',
+    })
+    const preview = await openPreview(release, 'read-write', candidateUrl)
+    return { ...candidate, release, url: candidateUrl, previewUrl: preview, port: candidatePort }
   }
 
   // 启动：boot current；失败回 previous；都失败就明确失败。
@@ -800,6 +835,36 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     await stopCandidateHostd()
     await lock.release()
     throw error
+  }
+
+  // 启动：上次进程留下的候选不丢弃——shell 重新起预览、world 重新 boot 候选 hostd，
+  // 恢复成功就保留并记 candidate-resume。恢复失败必须明确清理（停进程、删候选
+  // home、清 state）并记 candidate-recovery-failed，不能悄悄留下不可用的候选。
+  // 放在 current 起来之后：候选恢复失败只清理候选，不影响已经在服务的 current。
+  if (state.candidate !== undefined) {
+    const resumable = state.candidate
+    try {
+      const resumed = await resumeCandidate(resumable)
+      state = { ...state, candidate: resumed }
+      await writeSupervisorState(home, state)
+      await journal({ at: Date.now(), action: 'candidate-resume', outcome: 'switched', to: resumed.release.releaseId })
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      await closePreviewShell().catch((closeError: unknown) => {
+        process.stderr.write(`supervisor: closing preview after failed candidate recovery failed: ${closeError instanceof Error ? closeError.message : String(closeError)}\n`)
+      })
+      await stopCandidateHostd().catch((stopError: unknown) => {
+        process.stderr.write(`supervisor: stopping candidate hostd after failed recovery failed: ${stopError instanceof Error ? stopError.message : String(stopError)}\n`)
+      })
+      if (resumable.kind === 'world') {
+        await removeCandidateHome(resumable).catch((removeError: unknown) => {
+          process.stderr.write(`supervisor: cannot remove unrecoverable candidate home ${resumable.home}: ${removeError instanceof Error ? removeError.message : String(removeError)}\n`)
+        })
+      }
+      state = { ...state, candidate: undefined }
+      await writeSupervisorState(home, state)
+      await journal({ at: Date.now(), action: 'candidate-recovery-failed', outcome: 'failed', to: resumable.release.releaseId, error: reason })
+    }
   }
 
   /**
