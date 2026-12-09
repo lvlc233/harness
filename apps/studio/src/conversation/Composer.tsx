@@ -558,12 +558,20 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
       }
       onSend?.()
     } catch (failure) {
-      setRouteError(failure instanceof Error ? failure.message : String(failure))
+      const message = failure instanceof Error ? failure.message : String(failure)
+      if (/agent is busy|busy; wait|执行中/i.test(message)) {
+        // 上一轮还在跑：这不是“没听懂”，也不该让用户重说；直接排队。
+        setRouteError(undefined)
+        pushToast('上一轮还在跑，这条消息已排队', 'info')
+        queueCurrent()
+        return
+      }
+      setRouteError(message)
     } finally {
       routingRef.current = false
       setRouting(false)
     }
-  }, [draft, onSend, surfaces, capabilityHost, runCapabilityAction])
+  }, [draft, onSend, surfaces, capabilityHost, runCapabilityAction, pushToast, queueCurrent])
 
   const submit = useCallback(() => {
     if (routingRef.current || awaitingApproval) return
@@ -689,7 +697,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         <div className="dock-error" role="alert">
           <Icon name="alert" size={13} />
           <span className="dock-error-text">
-            没听懂这句，换个说法试试。
+            这条消息没有发出去。
             <span className="dock-error-detail">{routeError}</span>
           </span>
           <button
