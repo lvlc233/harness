@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { ensureHomeIdentity, readHomeIdentity } from '@new-harness/home-paths'
 import {
   SupervisorError,
   bootstrapSupervisor,
@@ -12,9 +13,7 @@ import {
   startSupervisor,
   writeSupervisorState,
 } from '../src/supervisor.ts'
-import type { ReleaseRef } from '../src/release.ts'
 import type { Supervisor } from '../src/supervisor.ts'
-import type { WorldRef } from '../src/state.ts'
 
 /**
  * 取一个空闲本地端口。
@@ -30,22 +29,27 @@ async function freePort(): Promise<number> {
 }
 
 /** 一个 hostd 入口的行为。 */
-type HostdBehavior = 'ok' | 'exit' | 'hang' | 'busy' | 'freeze-timeout'
+type HostdBehavior = 'ok' | 'exit' | 'hang'
 
 /**
  * 生成 fixture hostd 的源码。
+ *
+ * boot 失败由候选 artifact 根上的 `.fail-on-keep` 触发；它不在 release.json 声明的
+ * 内容目录里，因此不会改变 releaseId。
  * @param behavior - 行为。
  * @returns 源码。
  */
 function serverSource(behavior: HostdBehavior): string {
   const header = `import { createServer } from 'node:http'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 const args = process.argv.slice(2)
 const port = Number(args[args.indexOf('--port') + 1])
 const home = args[args.indexOf('--home') + 1]
-if (existsSync(join(home, '.fail-on-keep'))) {
-  process.stderr.write('fixture hostd refuses to boot with this home\\n')
+const artifactRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
+if (existsSync(join(artifactRoot, '.fail-on-keep'))) {
+  process.stderr.write('fixture hostd refuses to boot with this artifact marker\\n')
   process.exit(1)
 }
 `
@@ -59,55 +63,13 @@ process.exit(1)
 setInterval(() => {}, 1000)
 `
   }
-  if (behavior === 'busy') {
-    return `${header}const server = createServer((request, response) => {
-  if (request.url === '/api/status') {
-    response.writeHead(200, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ sessionId: 'fixture', home, accepting: false, frozen: false }))
-    return
-  }
-  response.writeHead(404)
-  response.end()
-})
-server.listen(port, '127.0.0.1', () => process.stdout.write('fixture hostd listening on ' + port + '\\n'))
-`
-  }
-  if (behavior === 'freeze-timeout') {
-    return `${header}const server = createServer((request, response) => {
-  if (request.url === '/api/status') {
-    response.writeHead(200, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ sessionId: 'fixture', home, accepting: true, frozen: false }))
-    return
-  }
-  if (request.url === '/api/home/freeze') {
-    response.writeHead(409, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ error: { code: 'freeze-timeout', message: 'writers still active' } }))
-    return
-  }
-  response.writeHead(404)
-  response.end()
-})
-server.listen(port, '127.0.0.1', () => process.stdout.write('fixture hostd listening on ' + port + '\\n'))
-`
-  }
-  return `${header}const state = { frozen: false }
-const server = createServer((request, response) => {
+  return `${header}const server = createServer((request, response) => {
   const send = (status, body) => {
     response.writeHead(status, { 'content-type': 'application/json' })
     response.end(JSON.stringify(body))
   }
   if (request.method === 'GET' && request.url === '/api/status') {
-    send(200, { sessionId: 'fixture', home, accepting: true, frozen: state.frozen })
-    return
-  }
-  if (request.method === 'POST' && request.url === '/api/home/freeze') {
-    state.frozen = true
-    send(200, { frozen: true })
-    return
-  }
-  if (request.method === 'POST' && request.url === '/api/home/unfreeze') {
-    state.frozen = false
-    send(200, { frozen: false })
+    send(200, { sessionId: 'fixture', home, accepting: true })
     return
   }
   send(404, { error: 'not found' })
@@ -151,40 +113,30 @@ async function makeArtifact(
 }
 
 /**
- * 造临时 home、release 根与候选根。
+ * 造临时 home、release 根与候选根；home 带 home.json 身份。
  * @param prefix - 目录前缀。
  * @returns 目录。
  */
 async function makeDirs(prefix: string): Promise<{ home: string; releaseRoot: string; candidateRoot: string }> {
+  const home = await mkdtemp(join(tmpdir(), `${prefix}-home-`))
+  await ensureHomeIdentity(home)
   return {
-    home: await mkdtemp(join(tmpdir(), `${prefix}-home-`)),
+    home,
     releaseRoot: await mkdtemp(join(tmpdir(), `${prefix}-releases-`)),
     candidateRoot: await mkdtemp(join(tmpdir(), `${prefix}-candidates-`)),
   }
 }
 
 /**
- * 给 live home 放一些数据，并放锁文件证明候选复制会跳过它们。
+ * 给 live home 放一点数据；不再有复制/冻结，这些文件只用来证明 live 不动。
  * @param home - home。
  */
 async function seedHome(home: string): Promise<void> {
+  await ensureHomeIdentity(home)
   await mkdir(join(home, 'sessions'), { recursive: true })
   await mkdir(join(home, 'records'), { recursive: true })
   await writeFile(join(home, 'sessions', 's1.jsonl'), '{"session":"s1"}\n', 'utf8')
   await writeFile(join(home, 'records', 'capabilities.jsonl'), '{"event":"capability/preview"}\n', 'utf8')
-  await writeFile(join(home, 'home.lock'), '{"pid":1}\n', 'utf8')
-  await writeFile(join(home, 'records', 'capabilities.lock'), '1\n', 'utf8')
-}
-
-/**
- * 建一个带 home 的 world 引用。
- * @param release - release。
- * @param home - home。
- * @param homeId - home 身份。
- * @returns world。
- */
-function worldOf(release: ReleaseRef, home: string, homeId = 'fixture-home-id'): WorldRef {
-  return { ...release, home, homeId }
 }
 
 /**
@@ -209,14 +161,12 @@ async function control(port: number, path: string, method: 'GET' | 'POST' = 'GET
 /**
  * 读 fixture hostd 的 status。
  * @param url - hostd 根地址。
- * @returns status JSON；不可达时为 undefined。
+ * @returns status JSON。
  */
-async function hostdStatus(url: string): Promise<any | undefined> {
-  try {
-    return await (await fetch(`${url}/api/status`, { signal: AbortSignal.timeout(1_000) })).json()
-  } catch {
-    return undefined
-  }
+async function hostdStatus(url: string): Promise<Record<string, unknown>> {
+  const response = await fetch(`${url}/api/status`, { signal: AbortSignal.timeout(1_000) })
+  assert.equal(response.ok, true, `hostd at ${url} is not healthy`)
+  return await response.json() as Record<string, unknown>
 }
 
 /**
@@ -247,53 +197,91 @@ async function launch(options: {
   return { supervisor, controlPort, hostdPort, candidatePort }
 }
 
-test('candidate copies the live home, freeze blocks writes, keep switches the whole pair, rollback restores it', async () => {
+/**
+ * 断言一个路径已经不存在。
+ * @param path - 路径。
+ */
+async function assertGone(path: string): Promise<void> {
+  assert.equal(await stat(path).then(() => 'exists').catch(() => 'gone'), 'gone')
+}
+
+test('bootstrap writes the home identity and refuses a second world pointer', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'supervisor-bootstrap-home-'))
+  const releaseRoot = await mkdtemp(join(tmpdir(), 'supervisor-bootstrap-releases-'))
+  const world = await makeArtifact(releaseRoot, 'world-bootstrap', 'ok')
+  assert.equal(await readHomeIdentity(home), undefined)
+  const state = await bootstrapSupervisor({ home, from: world, releaseRoot })
+  const identity = await readHomeIdentity(home)
+  assert.equal(identity?.format, 'harness.home/1')
+  assert.equal(state.current?.releaseId, (await describeRelease(world)).releaseId)
+  await assert.rejects(
+    () => bootstrapSupervisor({ home, from: world, releaseRoot }),
+    /already exists/,
+  )
+})
+
+test('world candidate runs on an empty scratch home; keep switches the artifact only; rollback returns the previous release', async () => {
   const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-a')
   const worldA = await makeArtifact(releaseRoot, 'world-a', 'ok')
   const worldB = await makeArtifact(releaseRoot, 'world-b', 'ok')
+  const releaseA = await describeRelease(worldA)
+  const releaseB = await describeRelease(worldB)
   await seedHome(home)
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
   const { supervisor, controlPort, hostdPort } = await launch({ home, releaseRoot, candidateRoot })
   try {
+    const identity = await readHomeIdentity(home)
+    const sessionsBefore = await readdir(join(home, 'sessions'))
+    const before = await control(controlPort, '/status')
+    assert.equal(before.body.state.current.releaseId, releaseA.releaseId)
+    assert.equal(before.body.state.current.home, undefined, 'world 指针不再带 home')
+    assert.equal(before.body.supervisor.home, home)
+    assert.equal(before.body.supervisor.homeId, identity?.homeId)
+
     const created = await control(controlPort, '/candidate', 'POST', { from: worldB })
-    assert.equal(created.status, 200)
-    const candidate = created.body.candidate as { id: string; home: string; release: { releaseId: string } }
-    assert.ok(candidate.id)
-    assert.equal(candidate.release.releaseId, (await describeRelease(worldB)).releaseId)
-    // 候选 home 有 live 数据，但没有锁文件与发现文件。
-    assert.equal(await readFile(join(candidate.home, 'sessions', 's1.jsonl'), 'utf8'), '{"session":"s1"}\n')
-    await assert.rejects(() => readFile(join(candidate.home, 'home.lock'), 'utf8'), /ENOENT/)
-    await assert.rejects(() => readFile(join(candidate.home, 'records', 'capabilities.lock'), 'utf8'), /ENOENT/)
-    // live 被冻结：fixture status 报 frozen=true。
-    assert.equal((await hostdStatus(`http://127.0.0.1:${hostdPort}`))?.frozen, true)
-    // 候选 hostd 健康。
+    assert.equal(created.status, 200, JSON.stringify(created.body))
+    const candidate = created.body.candidate as { id: string; kind: string; release: { releaseId: string }; url: string }
+    assert.equal(candidate.kind, 'world')
+    assert.equal(candidate.release.releaseId, releaseB.releaseId)
+    assert.equal('home' in candidate, false, '候选引用不再带 home')
+    // 候选 home 是空的 scratch：只有身份文件，没有 live 的 sessions/records。
+    const scratchHome = join(candidateRoot, candidate.id, 'home')
+    assert.deepEqual(await readdir(scratchHome), ['home.json'])
+    await assertGone(join(scratchHome, 'sessions'))
+    // 候选 hostd 真的跑在 scratch home 上；live 的会话列表没变。
+    assert.equal((await hostdStatus(candidate.url)).home, scratchHome)
+    assert.deepEqual(await readdir(join(home, 'sessions')), sessionsBefore)
     const candidateStatus = await control(controlPort, '/candidate')
     assert.equal(candidateStatus.body.hostd.health, 'healthy')
 
     const kept = await control(controlPort, '/candidate/keep', 'POST', {})
-    assert.equal(kept.status, 200)
-    assert.equal(kept.body.current.home, candidate.home)
-    assert.equal(kept.body.previous.home, home)
+    assert.equal(kept.status, 200, JSON.stringify(kept.body))
+    assert.equal(kept.body.current.releaseId, releaseB.releaseId)
+    assert.equal(kept.body.previous.releaseId, releaseA.releaseId)
+    assert.equal(kept.body.current.home, undefined)
+    assert.equal(kept.body.previous.home, undefined)
     const afterKeep = await control(controlPort, '/status')
-    assert.equal(afterKeep.body.state.current.releaseId, candidate.release.releaseId)
-    assert.equal(afterKeep.body.state.current.home, candidate.home)
-    assert.equal(afterKeep.body.state.previous.home, home)
+    assert.equal(afterKeep.body.state.current.releaseId, releaseB.releaseId)
+    assert.equal(afterKeep.body.state.previous.releaseId, releaseA.releaseId)
+    assert.equal(afterKeep.body.supervisor.home, home)
     assert.equal(afterKeep.body.hostd.health, 'healthy')
-    // 旧 home 完整保留（rollback 的数据来源）。
-    assert.equal(await readFile(join(home, 'sessions', 's1.jsonl'), 'utf8'), '{"session":"s1"}\n')
+    // 新 current 用的是 live home；候选 scratch 被删掉。
+    assert.equal((await hostdStatus(`http://127.0.0.1:${hostdPort}`)).home, home)
+    await assertGone(join(candidateRoot, candidate.id))
+    assert.deepEqual(await readdir(join(home, 'sessions')), sessionsBefore)
     assert.ok((afterKeep.body.state.journal as { action: string; outcome: string }[]).some((entry) => entry.action === 'keep' && entry.outcome === 'switched'))
 
-    // rollback 需要显式确认。
-    const noConfirm = await control(controlPort, '/rollback', 'POST', {})
-    assert.equal(noConfirm.status, 409)
-    assert.equal(noConfirm.body.error.code, 'confirmation-required')
-    const rolled = await control(controlPort, '/rollback', 'POST', { confirm: true })
-    assert.equal(rolled.status, 200)
-    assert.equal(rolled.body.current.home, home)
+    const rolled = await control(controlPort, '/rollback', 'POST', {})
+    assert.equal(rolled.status, 200, JSON.stringify(rolled.body))
+    assert.equal(rolled.body.current.releaseId, releaseA.releaseId)
+    assert.equal(rolled.body.previous.releaseId, releaseB.releaseId)
     const afterRollback = await control(controlPort, '/status')
-    assert.equal(afterRollback.body.state.current.home, home)
-    assert.equal(afterRollback.body.state.previous.home, candidate.home)
+    assert.equal(afterRollback.body.state.current.releaseId, releaseA.releaseId)
+    assert.equal(afterRollback.body.state.previous.releaseId, releaseB.releaseId)
     assert.equal(afterRollback.body.hostd.health, 'healthy')
+    assert.equal((await hostdStatus(`http://127.0.0.1:${hostdPort}`)).home, home)
+    // 回滚只切代码：会话文件列表全程不变。
+    assert.deepEqual(await readdir(join(home, 'sessions')), sessionsBefore)
   } finally {
     await supervisor.shutdown()
     await rm(home, { recursive: true, force: true })
@@ -302,25 +290,29 @@ test('candidate copies the live home, freeze blocks writes, keep switches the wh
   }
 })
 
-test('cancel stops the candidate, deletes its home and unfreezes the live home', async () => {
+test('cancel stops the candidate and deletes its whole scratch directory; the live home stays untouched', async () => {
   const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-cancel')
   const worldA = await makeArtifact(releaseRoot, 'world-a', 'ok')
   const worldB = await makeArtifact(releaseRoot, 'world-b', 'ok')
+  const releaseA = await describeRelease(worldA)
   await seedHome(home)
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
   const { supervisor, controlPort, hostdPort } = await launch({ home, releaseRoot, candidateRoot })
   try {
+    const sessionsBefore = await readdir(join(home, 'sessions'))
     const created = await control(controlPort, '/candidate', 'POST', { from: worldB })
     assert.equal(created.status, 200)
-    const candidateHome = created.body.candidate.home as string
-    assert.equal((await hostdStatus(`http://127.0.0.1:${hostdPort}`))?.frozen, true)
+    const candidateId = created.body.candidate.id as string
+    assert.equal(await stat(join(candidateRoot, candidateId, 'home')).then((info) => info.isDirectory()), true)
     const cancelled = await control(controlPort, '/candidate/cancel', 'POST', {})
     assert.equal(cancelled.status, 200)
-    assert.equal(await stat(candidateHome).then(() => 'exists').catch(() => 'gone'), 'gone')
-    assert.equal((await hostdStatus(`http://127.0.0.1:${hostdPort}`))?.frozen, false)
+    await assertGone(join(candidateRoot, candidateId))
+    assert.equal((await hostdStatus(`http://127.0.0.1:${hostdPort}`)).home, home)
     const status = await control(controlPort, '/status')
     assert.equal(status.body.state.candidate, undefined)
-    assert.equal(status.body.state.current.home, home)
+    assert.equal(status.body.state.current.releaseId, releaseA.releaseId)
+    assert.equal(status.body.hostd.health, 'healthy')
+    assert.deepEqual(await readdir(join(home, 'sessions')), sessionsBefore)
     assert.ok((status.body.state.journal as { action: string; outcome: string }[]).some((entry) => entry.action === 'cancel' && entry.outcome === 'switched'))
   } finally {
     await supervisor.shutdown()
@@ -330,11 +322,12 @@ test('cancel stops the candidate, deletes its home and unfreezes the live home',
   }
 })
 
-test('candidate failures never switch: schema mismatch, busy live, freeze timeout, boot failure and copy failure', async () => {
+test('candidate failures never switch: schema mismatch, boot failure and scratch-home failure', async () => {
   const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-a-fail')
   const worldA = await makeArtifact(releaseRoot, 'world-a', 'ok')
   const schemaB = await makeArtifact(releaseRoot, 'world-schema', 'ok', '{ "schemaVersion": "other" }\n')
   const worldBad = await makeArtifact(releaseRoot, 'world-bad', 'exit')
+  const releaseA = await describeRelease(worldA)
   await seedHome(home)
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
   const { supervisor, controlPort } = await launch({ home, releaseRoot, candidateRoot })
@@ -344,138 +337,110 @@ test('candidate failures never switch: schema mismatch, busy live, freeze timeou
     assert.equal(mismatch.body.error.code, 'schema-mismatch')
     let status = await control(controlPort, '/status')
     assert.equal(status.body.state.candidate, undefined)
-    assert.equal(status.body.state.current.home, home)
+    assert.equal(status.body.state.current.releaseId, releaseA.releaseId)
 
     const bootFail = await control(controlPort, '/candidate', 'POST', { from: worldBad })
     assert.notEqual(bootFail.status, 200)
     assert.equal(bootFail.body.error.code, 'boot-failed')
     status = await control(controlPort, '/status')
     assert.equal(status.body.state.candidate, undefined)
-
-    // freeze 失败：用 freeze-timeout 行为的 artifact 当 live。
-    await supervisor.shutdown()
-    const home2 = await mkdtemp(join(tmpdir(), 'supervisor-freeze-home-'))
-    await seedHome(home2)
-    await bootstrapSupervisor({ home: home2, from: await makeArtifact(releaseRoot, 'world-freeze', 'freeze-timeout'), releaseRoot })
-    const second = await launch({ home: home2, releaseRoot, candidateRoot })
-    try {
-      const frozen = await control(second.controlPort, '/candidate', 'POST', { from: worldA })
-      assert.notEqual(frozen.status, 200)
-      assert.equal(frozen.body.error.code, 'freeze-failed')
-      const state = await control(second.controlPort, '/status')
-      assert.equal(state.body.state.candidate, undefined)
-    } finally {
-      await second.supervisor.shutdown()
-      await rm(home2, { recursive: true, force: true })
-    }
-
-    // live 还在轮次里：候选直接拒绝，不冻结。
-    const homeBusy = await mkdtemp(join(tmpdir(), 'supervisor-busy-home-'))
-    await seedHome(homeBusy)
-    await bootstrapSupervisor({ home: homeBusy, from: await makeArtifact(releaseRoot, 'world-busy', 'busy'), releaseRoot })
-    const busy = await launch({ home: homeBusy, releaseRoot, candidateRoot })
-    try {
-      const refusedBusy = await control(busy.controlPort, '/candidate', 'POST', { from: worldA })
-      assert.notEqual(refusedBusy.status, 200)
-      assert.equal(refusedBusy.body.error.code, 'home-busy')
-      const busyState = await control(busy.controlPort, '/status')
-      assert.equal(busyState.body.state.candidate, undefined)
-    } finally {
-      await busy.supervisor.shutdown()
-      await rm(homeBusy, { recursive: true, force: true })
-    }
-
-    // 复制失败：candidateRoot 指向一个文件。
-    const fileRoot = join(candidateRoot, 'not-a-dir')
-    await writeFile(fileRoot, 'x', 'utf8')
-    const home3 = await mkdtemp(join(tmpdir(), 'supervisor-copy-home-'))
-    await seedHome(home3)
-    await bootstrapSupervisor({ home: home3, from: worldA, releaseRoot })
-    const third = await launch({ home: home3, releaseRoot, candidateRoot: fileRoot })
-    try {
-      const failed = await control(third.controlPort, '/candidate', 'POST', { from: worldA })
-      assert.notEqual(failed.status, 200)
-      assert.equal(failed.body.error.code, 'copy-failed')
-      const state = await control(third.controlPort, '/status')
-      assert.equal(state.body.state.candidate, undefined)
-      // 复制失败后 live 必须解冻（fixture status frozen=false）。
-      assert.equal((await hostdStatus(third.supervisor.hostdUrl))?.frozen, false)
-    } finally {
-      await third.supervisor.shutdown()
-      await rm(home3, { recursive: true, force: true })
-    }
+    assert.equal(status.body.state.current.releaseId, releaseA.releaseId)
+    assert.deepEqual(await readdir(candidateRoot), [], 'boot 失败的候选 scratch 必须被删掉')
   } finally {
-    await supervisor.shutdown().catch(() => undefined)
+    await supervisor.shutdown()
     await rm(home, { recursive: true, force: true })
     await rm(releaseRoot, { recursive: true, force: true })
     await rm(candidateRoot, { recursive: true, force: true })
   }
 })
 
-test('an incomplete candidate home is refused at keep; keep boot failure restores the pointer', async () => {
+test('a scratch home that cannot be created fails the candidate explicitly and keeps the current world', async () => {
+  const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-home-fail')
+  const worldA = await makeArtifact(releaseRoot, 'world-a', 'ok')
+  const releaseA = await describeRelease(worldA)
+  await seedHome(home)
+  await bootstrapSupervisor({ home, from: worldA, releaseRoot })
+  // 候选根指向一个文件：scratch home 建不出来。
+  const fileRoot = join(candidateRoot, 'not-a-dir')
+  await writeFile(fileRoot, 'x', 'utf8')
+  const second = await launch({ home, releaseRoot, candidateRoot: fileRoot })
+  try {
+    const failed = await control(second.controlPort, '/candidate', 'POST', { from: worldA })
+    assert.notEqual(failed.status, 200)
+    assert.equal(failed.body.error.code, 'candidate-home-failed')
+    const state = await control(second.controlPort, '/status')
+    assert.equal(state.body.state.candidate, undefined)
+    assert.equal(state.body.state.current.releaseId, releaseA.releaseId)
+    assert.equal(state.body.hostd.health, 'healthy')
+  } finally {
+    await second.supervisor.shutdown()
+    await rm(home, { recursive: true, force: true })
+    await rm(releaseRoot, { recursive: true, force: true })
+    await rm(candidateRoot, { recursive: true, force: true })
+  }
+})
+
+test('a failed keep restores the pointer and restarts the old release on the live home', async () => {
   const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-a-keepfail')
   const worldA = await makeArtifact(releaseRoot, 'world-a', 'ok')
   const worldB = await makeArtifact(releaseRoot, 'world-b', 'ok')
-  await seedHome(home)
-  await bootstrapSupervisor({ home, from: worldA, releaseRoot })
-  const { supervisor, controlPort } = await launch({ home, releaseRoot, candidateRoot })
-  try {
-    // 候选 home 不完整：删掉完成标记。
-    const first = await control(controlPort, '/candidate', 'POST', { from: worldB })
-    assert.equal(first.status, 200)
-    const firstHome = first.body.candidate.home as string
-    await rm(join(firstHome, '.candidate-complete'), { force: true })
-    const refused = await control(controlPort, '/candidate/keep', 'POST', {})
-    assert.notEqual(refused.status, 200)
-    assert.equal(refused.body.error.code, 'candidate-incomplete')
-    let status = await control(controlPort, '/status')
-    assert.equal(status.body.state.current.home, home)
-    assert.equal(status.body.hostd.health, 'healthy')
-    await control(controlPort, '/candidate/cancel', 'POST', {})
-
-    // keep 时新 current 启动失败：在候选 home 里放失败标记，指针必须回到旧 world。
-    const second = await control(controlPort, '/candidate', 'POST', { from: worldB })
-    assert.equal(second.status, 200)
-    const candidateHome = second.body.candidate.home as string
-    await writeFile(join(candidateHome, '.fail-on-keep'), 'x', 'utf8')
-    const keepFailed = await control(controlPort, '/candidate/keep', 'POST', {})
-    assert.notEqual(keepFailed.status, 200)
-    assert.equal(keepFailed.body.error.code, 'boot-failed')
-    status = await control(controlPort, '/status')
-    assert.equal(status.body.state.current.home, home)
-    assert.equal(status.body.hostd.health, 'healthy')
-    assert.ok((status.body.state.journal as { action: string; outcome: string }[]).some((entry) => entry.action === 'keep' && entry.outcome === 'failed'))
-    await control(controlPort, '/candidate/cancel', 'POST', {})
-  } finally {
-    await supervisor.shutdown()
-    await rm(home, { recursive: true, force: true })
-    await rm(releaseRoot, { recursive: true, force: true })
-    await rm(candidateRoot, { recursive: true, force: true })
-  }
-})
-
-test('boot, fallback, single instance and bad state still behave', async () => {
-  const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-base')
-  const worldA = await makeArtifact(releaseRoot, 'world-a', 'ok')
-  const worldBad = await makeArtifact(releaseRoot, 'world-bad', 'exit')
+  const releaseA = await describeRelease(worldA)
   await seedHome(home)
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
   const { supervisor, controlPort, hostdPort } = await launch({ home, releaseRoot, candidateRoot })
   try {
+    const sessionsBefore = await readdir(join(home, 'sessions'))
+    const created = await control(controlPort, '/candidate', 'POST', { from: worldB })
+    assert.equal(created.status, 200, JSON.stringify(created.body))
+    const candidateId = created.body.candidate.id as string
+    // 候选已经起来了；现在让它的 artifact 拒绝 boot，keep 必须回退指针。
+    await writeFile(join(worldB, '.fail-on-keep'), 'x', 'utf8')
+    const keepFailed = await control(controlPort, '/candidate/keep', 'POST', {})
+    assert.notEqual(keepFailed.status, 200)
+    assert.equal(keepFailed.body.error.code, 'boot-failed')
     const status = await control(controlPort, '/status')
-    assert.equal(status.body.state.current.home, home)
+    assert.equal(status.body.state.current.releaseId, releaseA.releaseId)
+    assert.equal(status.body.state.previous, null)
+    assert.equal(status.body.state.candidate?.id, candidateId, 'keep 失败时候选指针要还原')
     assert.equal(status.body.hostd.health, 'healthy')
-    assert.equal((await hostdStatus(`http://127.0.0.1:${hostdPort}`))?.sessionId, 'fixture')
+    assert.equal((await hostdStatus(`http://127.0.0.1:${hostdPort}`)).home, home)
+    assert.deepEqual(await readdir(join(home, 'sessions')), sessionsBefore)
+    assert.ok((status.body.state.journal as { action: string; outcome: string }[]).some((entry) => entry.action === 'keep' && entry.outcome === 'failed'))
+    await control(controlPort, '/candidate/cancel', 'POST', {})
+    assertGone(join(candidateRoot, candidateId))
+  } finally {
+    await supervisor.shutdown()
+    await rm(home, { recursive: true, force: true })
+    await rm(releaseRoot, { recursive: true, force: true })
+    await rm(candidateRoot, { recursive: true, force: true })
+  }
+})
+
+test('boot, fallback, single instance, v2 rejection and bad state still behave', async () => {
+  const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-base')
+  const worldA = await makeArtifact(releaseRoot, 'world-a', 'ok')
+  const worldBad = await makeArtifact(releaseRoot, 'world-bad', 'exit')
+  const releaseA = await describeRelease(worldA)
+  const releaseBad = await describeRelease(worldBad)
+  await seedHome(home)
+  await bootstrapSupervisor({ home, from: worldA, releaseRoot })
+  const { supervisor, controlPort, hostdPort } = await launch({ home, releaseRoot, candidateRoot })
+  try {
+    const identity = await readHomeIdentity(home)
+    const status = await control(controlPort, '/status')
+    assert.equal(status.body.state.current.releaseId, releaseA.releaseId)
+    assert.equal(status.body.supervisor.home, home)
+    assert.equal(status.body.supervisor.homeId, identity?.homeId)
+    assert.equal(status.body.hostd.health, 'healthy')
+    assert.equal((await hostdStatus(`http://127.0.0.1:${hostdPort}`)).sessionId, 'fixture')
     // hostd 不写指针：state.json 在 hostd 运行期间不变。
     const before = await readFile(join(home, 'supervisor', 'state.json'), 'utf8')
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 200))
     assert.equal(await readFile(join(home, 'supervisor', 'state.json'), 'utf8'), before)
     // 同 home 第二个 supervisor 被拒。
-    const lockedControl = await freePort()
-    const lockedHostd = await freePort()
-    const lockedCandidate = await freePort()
+    const secondPorts = { controlPort: await freePort(), hostdPort: await freePort(), candidatePort: await freePort() }
     await assert.rejects(
-      () => startSupervisor({ home, releaseRoot, candidateRoot, controlPort: lockedControl, hostdPort: lockedHostd, candidatePort: lockedCandidate, bootTimeoutMs: 1_000 }),
+      () => startSupervisor({ home, releaseRoot, candidateRoot, ...secondPorts, bootTimeoutMs: 1_000 }),
       (error: unknown) => {
         assert.ok(error instanceof SupervisorError)
         assert.equal(error.code, 'supervisor-locked')
@@ -486,30 +451,44 @@ test('boot, fallback, single instance and bad state still behave', async () => {
     await supervisor.shutdown()
   }
 
-  // fallback：current 是坏 artifact，previous 是好的。
+  // fallback：current 是坏 artifact，previous 是好的；两个 world 共用 live home。
   const state = await readSupervisorState(home)
-  const badRef = await describeRelease(worldBad)
-  await writeSupervisorState(home, {
-    ...state!,
-    current: worldOf(badRef, home, 'bad-home'),
-    previous: worldOf(await describeRelease(worldA), home, 'good-home'),
-  })
+  await writeSupervisorState(home, { ...state!, current: releaseBad, previous: releaseA })
   const fallback = await launch({ home, releaseRoot, candidateRoot, bootTimeoutMs: 2_000 })
   try {
     const status = await control(fallback.controlPort, '/status')
-    assert.equal(status.body.state.current.home, home)
+    assert.equal(status.body.state.current.releaseId, releaseA.releaseId)
+    assert.equal(status.body.hostd.health, 'healthy')
     assert.ok((status.body.state.journal as { action: string; outcome: string }[]).some((entry) => entry.action === 'fallback' && entry.outcome === 'switched'))
   } finally {
     await fallback.supervisor.shutdown()
   }
 
-  // 坏 state.json 明确失败。
-  await writeFile(join(home, 'supervisor', 'state.json'), '{not json', 'utf8')
-  const badControl = await freePort()
-  const badHostd = await freePort()
-  const badCandidate = await freePort()
+  // v2 state 明确拒绝：旧格式每个 world 带 home 副本，已不可读。
+  await writeFile(join(home, 'supervisor', 'state.json'), JSON.stringify({
+    format: 'harness.supervisor/2',
+    homeId: 'legacy-home-id',
+    current: { ...releaseA },
+    previous: null,
+    journal: [],
+  }, null, 2), 'utf8')
+  const v2Ports = { controlPort: await freePort(), hostdPort: await freePort(), candidatePort: await freePort() }
   await assert.rejects(
-    () => startSupervisor({ home, releaseRoot, candidateRoot, controlPort: badControl, hostdPort: badHostd, candidatePort: badCandidate, bootTimeoutMs: 1_000 }),
+    () => startSupervisor({ home, releaseRoot, candidateRoot, ...v2Ports, bootTimeoutMs: 1_000 }),
+    (error: unknown) => {
+      assert.ok(error instanceof SupervisorError)
+      assert.equal(error.code, 'state-invalid')
+      assert.match(error.message, /harness\.supervisor\/2/)
+      assert.match(error.message, /home copy/)
+      return true
+    },
+  )
+
+  // 坏 state.json 同样明确失败。
+  await writeFile(join(home, 'supervisor', 'state.json'), '{not json', 'utf8')
+  const badPorts = { controlPort: await freePort(), hostdPort: await freePort(), candidatePort: await freePort() }
+  await assert.rejects(
+    () => startSupervisor({ home, releaseRoot, candidateRoot, ...badPorts, bootTimeoutMs: 1_000 }),
     (error: unknown) => {
       assert.ok(error instanceof SupervisorError)
       assert.equal(error.code, 'state-invalid')

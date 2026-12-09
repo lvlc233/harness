@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { ensureHomeIdentity } from '@new-harness/home-paths'
 import {
   bootstrapSupervisor,
   describeRelease,
@@ -72,7 +73,7 @@ const home = args[args.indexOf('--home') + 1]
 const server = createServer((request, response) => {
   if (request.method === 'GET' && request.url === '/api/status') {
     response.writeHead(200, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ sessionId: 'fixture', home, accepting: true, frozen: false }))
+    response.end(JSON.stringify({ sessionId: 'fixture', home, accepting: true }))
     return
   }
   if (request.method === 'POST' && request.url === '/api/capability/attach') {
@@ -89,13 +90,15 @@ server.listen(port, '127.0.0.1', () => process.stdout.write('fixture hostd liste
 }
 
 /**
- * 造临时 home、release 根、候选根。
+ * 造临时 home、release 根、候选根；home 带身份文件。
  * @param prefix - 前缀。
  * @returns 目录。
  */
 async function makeDirs(prefix: string): Promise<{ home: string; releaseRoot: string; candidateRoot: string }> {
+  const home = await mkdtemp(join(tmpdir(), `${prefix}-home-`))
+  await ensureHomeIdentity(home)
   return {
-    home: await mkdtemp(join(tmpdir(), `${prefix}-home-`)),
+    home,
     releaseRoot: await mkdtemp(join(tmpdir(), `${prefix}-releases-`)),
     candidateRoot: await mkdtemp(join(tmpdir(), `${prefix}-candidates-`)),
   }
@@ -211,7 +214,9 @@ test('a shell candidate may only change the shell; keep swaps the shell only and
   try {
     const before = await control(controlPort, '/status')
     const hostdPid = before.body.hostd.pid as number
-    const currentHome = before.body.state.current.home as string
+    const currentReleaseId = before.body.state.current.releaseId as string
+    const releaseA = (await describeRelease(worldA)).releaseId
+    const releaseB = (await describeRelease(worldB)).releaseId
 
     const refusedHostd = await control(controlPort, '/candidate-shell', 'POST', { from: outside })
     assert.notEqual(refusedHostd.status, 200)
@@ -228,11 +233,11 @@ test('a shell candidate may only change the shell; keep swaps the shell only and
 
     const kept = await control(controlPort, '/candidate/keep', 'POST', {})
     assert.equal(kept.status, 200)
-    assert.equal(kept.body.current.home, currentHome)
-    assert.equal(kept.body.previous.home, currentHome)
+    assert.equal(kept.body.current.releaseId, releaseB)
+    assert.equal(kept.body.previous.releaseId, currentReleaseId)
+    assert.equal(kept.body.current.home, undefined)
     const afterKeep = await control(controlPort, '/status')
-    assert.equal(afterKeep.body.state.current.releaseId, (await describeRelease(worldB)).releaseId)
-    assert.equal(afterKeep.body.state.current.home, currentHome)
+    assert.equal(afterKeep.body.state.current.releaseId, releaseB)
     // B 不重启 hostd：对话/数据不动。
     assert.equal(afterKeep.body.hostd.pid, hostdPid)
     assert.equal(previewPidBeforeKeep, hostdPid)
@@ -240,13 +245,14 @@ test('a shell candidate may only change the shell; keep swaps the shell only and
     assert.equal(await fetch(`${previewUrl}/shell-health`).then((response) => response.status).catch(() => 0), 0)
     assert.equal(await readFile(join(home, 'sessions', 's1.jsonl'), 'utf8'), '{"session":"s1"}\n')
 
-    const rolled = await control(controlPort, '/rollback', 'POST', { confirm: true })
+    // rollback 只切 artifact 指针，用 live home 重启 hostd；数据不回滚。
+    const rolled = await control(controlPort, '/rollback', 'POST', {})
     assert.equal(rolled.status, 200)
-    assert.equal(rolled.body.current.home, currentHome)
+    assert.equal(rolled.body.current.releaseId, releaseA)
     const afterRollback = await control(controlPort, '/status')
-    assert.equal(afterRollback.body.state.current.releaseId, (await describeRelease(worldA)).releaseId)
-    assert.equal(afterRollback.body.hostd.pid, hostdPid)
+    assert.equal(afterRollback.body.state.current.releaseId, releaseA)
     assert.equal(afterRollback.body.hostd.health, 'healthy')
+    assert.equal(await readFile(join(home, 'sessions', 's1.jsonl'), 'utf8'), '{"session":"s1"}\n')
     assert.ok((afterRollback.body.state.journal as { action: string; outcome: string }[]).some((entry) => entry.action === 'rollback' && entry.outcome === 'switched'))
   } finally {
     await supervisor.shutdown()
@@ -280,14 +286,14 @@ test('apps/web serves the supervisor current shell and follows shell keep withou
     assert.equal(created.status, 200)
     const kept = await control(controlPort, '/candidate/keep', 'POST', {})
     assert.equal(kept.status, 200)
-    assert.equal(kept.body.current.home, home)
+    assert.equal(kept.body.current.releaseId, (await describeRelease(worldB)).releaseId)
     const pageB = await (await fetch(web.url + '/')).text()
     assert.match(pageB, /shell-b/)
     assert.match(await (await fetch(`${web.url}/assets/app.js`)).text(), /shell-b/)
-    assert.equal((await control(controlPort, '/status')).body.state.current.home, home)
+    assert.equal((await control(controlPort, '/status')).body.supervisor.home, home)
 
     // rollback 后页面回到旧 Studio。
-    await control(controlPort, '/rollback', 'POST', { confirm: true })
+    await control(controlPort, '/rollback', 'POST', {})
     const pageBack = await (await fetch(web.url + '/')).text()
     assert.match(pageBack, /shell-a/)
 

@@ -86,13 +86,13 @@ async function main(): Promise<void> {
     process.stdout.write(`new-harness-supervisor <command> [options]
 
   serve      --home <dir> --release-root <dir> [--repo <live-repo>] [--port 4175] [--candidate-port 4176]
-             [--preview-port 4177] [--candidate-root <dir>] [--control-port 4178] [--boot-timeout 30000] [--freeze-timeout 5000]
+             [--preview-port 4177] [--candidate-root <dir>] [--control-port 4178] [--boot-timeout 30000]
   bootstrap  --home <dir> --from <artifact-dir> [--release-root <dir>]
-  candidate  --from <artifact-dir> | --from-worktree <id> [--timeout 5000] [--control-port 4178]
+  candidate  --from <artifact-dir> | --from-worktree <id> [--control-port 4178]
   candidate-shell --from <artifact-dir> | --from-worktree <id> [--control-port 4178]
   build --from-worktree <id> [--kind shell|world] [--control-port 4178]
   keep|cancel [--control-port 4178]
-  rollback   --confirm [--control-port 4178]
+  rollback   [--control-port 4178]
   status|current|previous|candidate|stop  [--control-port 4178]
   worktree create [--id <id>] [--control-port 4178]
   worktree list | remove --id <id>       [--control-port 4178]
@@ -140,7 +140,6 @@ async function main(): Promise<void> {
     print(await control(controlPort, '/candidate', 'POST', {
       ...(fromWorktree === undefined ? {} : { fromWorktree }),
       ...(from === undefined ? {} : { from }),
-      ...(numberOf(args, '--timeout') === undefined ? {} : { timeoutMs: numberOf(args, '--timeout') }),
     }))
     return
   }
@@ -165,8 +164,7 @@ async function main(): Promise<void> {
     return
   }
   if (command === 'rollback') {
-    if (!args.includes('--confirm')) throw new Error('rollback loses data written after keep; pass --confirm to proceed')
-    print(await control(controlPort, '/rollback', 'POST', { confirm: true }))
+    print(await control(controlPort, '/rollback', 'POST', {}))
     return
   }
   if (command === 'stop') {
@@ -190,7 +188,6 @@ async function main(): Promise<void> {
     const previewPort = numberOf(args, '--preview-port')
     const controlPortOption = numberOf(args, '--control-port')
     const bootTimeout = numberOf(args, '--boot-timeout')
-    const freezeTimeout = numberOf(args, '--freeze-timeout')
     const candidateRoot = valueOf(args, '--candidate-root')
     const repo = valueOf(args, '--repo')
     const supervisor = await startSupervisor({
@@ -203,7 +200,6 @@ async function main(): Promise<void> {
       ...(candidateRoot === undefined ? {} : { candidateRoot }),
       ...(repo === undefined ? {} : { repo }),
       ...(bootTimeout === undefined ? {} : { bootTimeoutMs: bootTimeout }),
-      ...(freezeTimeout === undefined ? {} : { freezeTimeoutMs: freezeTimeout }),
     })
     process.stdout.write(`new-harness supervisor  control ${supervisor.controlUrl}  hostd ${supervisor.hostdUrl}  candidate ${supervisor.candidateUrl}\n`)
     const stop = async (): Promise<void> => {

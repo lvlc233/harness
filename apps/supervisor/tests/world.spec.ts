@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
-import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import test from 'node:test'
+import { ensureHomeIdentity } from '@new-harness/home-paths'
 import { buildWorldArtifact, BuildError } from '../src/build.ts'
 import { createWorktree } from '../src/worktree.ts'
 import { bootstrapSupervisor, startSupervisor } from '../src/supervisor.ts'
@@ -37,12 +38,9 @@ const args = process.argv.slice(2)
 const port = Number(args[args.indexOf('--port') + 1])
 const home = args[args.indexOf('--home') + 1]
 const marker = '${marker}'
-const state = { frozen: false }
 const server = createServer((request, response) => {
   const send = (status: number, body: unknown) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
-  if (request.method === 'GET' && request.url === '/api/status') { send(200, { sessionId: 'candidate-hostd', home, marker, pkg: exampleMarker, accepting: true, frozen: state.frozen }); return }
-  if (request.method === 'POST' && request.url === '/api/home/freeze') { state.frozen = true; send(200, { frozen: true }); return }
-  if (request.method === 'POST' && request.url === '/api/home/unfreeze') { state.frozen = false; send(200, { frozen: false }); return }
+  if (request.method === 'GET' && request.url === '/api/status') { send(200, { sessionId: 'candidate-hostd', home, marker, pkg: exampleMarker, accepting: true }); return }
   send(404, { error: 'not found' })
 })
 server.listen(port, '127.0.0.1', () => process.stdout.write('fixture candidate hostd listening\\n'))
@@ -101,12 +99,9 @@ async function makeCurrent(root: string, hostdMarker = 'current-hostd'): Promise
 const args = process.argv.slice(2)
 const port = Number(args[args.indexOf('--port') + 1])
 const home = args[args.indexOf('--home') + 1]
-const state = { frozen: false }
 const server = createServer((request, response) => {
   const send = (status, body) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
-  if (request.method === 'GET' && request.url === '/api/status') { send(200, { sessionId: 'current-hostd', home, marker: '${hostdMarker}', accepting: true, frozen: state.frozen }); return }
-  if (request.method === 'POST' && request.url === '/api/home/freeze') { state.frozen = true; send(200, { frozen: true }); return }
-  if (request.method === 'POST' && request.url === '/api/home/unfreeze') { state.frozen = false; send(200, { frozen: false }); return }
+  if (request.method === 'GET' && request.url === '/api/status') { send(200, { sessionId: 'current-hostd', home, marker: '${hostdMarker}', accepting: true }); return }
   send(404, { error: 'not found' })
 })
 server.listen(port, '127.0.0.1', () => process.stdout.write('current fixture hostd listening\\n'))
@@ -216,7 +211,7 @@ test('world build carries candidate packages and resolves @new-harness to them',
   }
 })
 
-test('worktree package → candidate → keep whole world → rollback; broken package never switches', async () => {
+test('worktree package → candidate → keep the artifact → rollback; live home never changes and broken package never switches', async () => {
   const repo = await makeHostdRepo('hostd-v1', 'pkg-v1')
   const home = await mkdtemp(join(tmpdir(), 'pkg-e2e-home-'))
   const artifactRoot = await mkdtemp(join(tmpdir(), 'pkg-e2e-current-'))
@@ -224,6 +219,7 @@ test('worktree package → candidate → keep whole world → rollback; broken p
   const current = await makeCurrent(artifactRoot)
   await mkdir(join(home, 'sessions'), { recursive: true })
   await writeFile(join(home, 'sessions', 's1.jsonl'), '{"session":"s1"}\n', 'utf8')
+  await ensureHomeIdentity(home)
   await symlink(resolve('node_modules'), join(repo, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir').catch(() => undefined)
   await bootstrapSupervisor({ home, from: current, releaseRoot: artifactRoot })
   const controlPort = await freePort()
@@ -241,22 +237,29 @@ test('worktree package → candidate → keep whole world → rollback; broken p
     buildTimeoutMs: 90_000,
   })
   try {
+    const sessionsBefore = await readdir(join(home, 'sessions'))
     const worktree = await control(controlPort, '/worktree', 'POST', { id: 'pkg-e2e' })
     assert.equal(worktree.status, 200)
     const worktreePath = worktree.body.worktree.path as string
     const packageFile = join(worktreePath, 'packages', 'example', 'example-lib', 'src', 'index.ts')
 
-    // 候选包 v1 → candidate → 候选 hostd 显示候选包行为。
+    // 候选包 v1 → candidate → 候选 hostd 显示候选包行为；候选 scratch home 是空的。
     const candidateV1 = await control(controlPort, '/candidate', 'POST', { fromWorktree: 'pkg-e2e' })
     assert.equal(candidateV1.status, 200, JSON.stringify(candidateV1.body))
     const candidateUrl = createdUrl(candidateV1)
-    const statusV1 = await (await fetch(`${candidateUrl}/api/status`)).json() as { pkg: string }
-    assert.equal(statusV1.pkg, 'pkg-v1')
+    const candidateId = candidateV1.body.candidate.id as string
+    const candidateStatus = await (await fetch(`${candidateUrl}/api/status`)).json() as { pkg: string; home: string }
+    assert.equal(candidateStatus.pkg, 'pkg-v1')
+    assert.equal(candidateStatus.home, join(candidateRoot, candidateId, 'home'))
+    assert.equal(await stat(join(candidateRoot, candidateId, 'home', 'sessions')).then(() => 'exists').catch(() => 'gone'), 'gone')
+    // live home 的会话列表在候选期间没变。
+    assert.deepEqual(await readdir(join(home, 'sessions')), sessionsBefore)
     const keptV1 = await control(controlPort, '/candidate/keep', 'POST', {})
     assert.equal(keptV1.status, 200)
     assert.equal((await (await fetch(`http://127.0.0.1:${hostdPort}/api/status`)).json() as { pkg: string }).pkg, 'pkg-v1')
+    assert.deepEqual(await readdir(join(home, 'sessions')), sessionsBefore)
 
-    // 改候选包 → 第二个 candidate → keep → rollback 回 v1。
+    // 改候选包 → 第二个 candidate → keep → rollback 回 v1；全程 live home 不变。
     await writeFile(packageFile, packageSource('pkg-v2'), 'utf8')
     const candidateV2 = await control(controlPort, '/candidate', 'POST', { fromWorktree: 'pkg-e2e' })
     assert.equal(candidateV2.status, 200, JSON.stringify(candidateV2.body))
@@ -265,9 +268,11 @@ test('worktree package → candidate → keep whole world → rollback; broken p
     const keptV2 = await control(controlPort, '/candidate/keep', 'POST', {})
     assert.equal(keptV2.status, 200)
     assert.equal((await (await fetch(`http://127.0.0.1:${hostdPort}/api/status`)).json() as { pkg: string }).pkg, 'pkg-v2')
-    const rolled = await control(controlPort, '/rollback', 'POST', { confirm: true })
+    assert.deepEqual(await readdir(join(home, 'sessions')), sessionsBefore)
+    const rolled = await control(controlPort, '/rollback', 'POST', {})
     assert.equal(rolled.status, 200)
     assert.equal((await (await fetch(`http://127.0.0.1:${hostdPort}/api/status`)).json() as { pkg: string }).pkg, 'pkg-v1')
+    assert.deepEqual(await readdir(join(home, 'sessions')), sessionsBefore)
 
     // 坏包语法：构建失败，不产生候选，current 仍是 v1。
     const currentBeforeBroken = await control(controlPort, '/status')
@@ -280,6 +285,7 @@ test('worktree package → candidate → keep whole world → rollback; broken p
     assert.equal(afterBroken.body.state.candidate, undefined)
     const statusAfterBroken = await (await fetch(`http://127.0.0.1:${hostdPort}/api/status`)).json() as { pkg: string }
     assert.equal(statusAfterBroken.pkg, 'pkg-v1')
+    assert.deepEqual(await readdir(join(home, 'sessions')), sessionsBefore)
   } finally {
     await supervisor.shutdown()
     await rm(home, { recursive: true, force: true })

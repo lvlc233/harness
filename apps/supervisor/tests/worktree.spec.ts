@@ -16,6 +16,7 @@ import { WindowsLowSubprocessProvider } from '@new-harness/subprocess-windows-lo
 import { LocalFsProvider } from '@new-harness/fs-local'
 import { mountFsTools } from '@new-harness/tool-fs'
 import { mountShellTool } from '@new-harness/tool-shell'
+import { ensureHomeIdentity } from '@new-harness/home-paths'
 import { WorktreeError, createWorktree, listWorktrees, removeWorktree } from '../src/worktree.ts'
 import { bootstrapSupervisor, startSupervisor } from '../src/supervisor.ts'
 import type { Supervisor } from '../src/supervisor.ts'
@@ -80,22 +81,9 @@ const args = process.argv.slice(2)
 const port = Number(args[args.indexOf('--port') + 1])
 const home = args[args.indexOf('--home') + 1]
 const server = createServer((request, response) => {
-  const state = { frozen: false }
   if (request.method === 'GET' && request.url === '/api/status') {
     response.writeHead(200, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ sessionId: 'fixture', home, accepting: true, frozen: state.frozen }))
-    return
-  }
-  if (request.method === 'POST' && request.url === '/api/home/freeze') {
-    state.frozen = true
-    response.writeHead(200, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ frozen: true }))
-    return
-  }
-  if (request.method === 'POST' && request.url === '/api/home/unfreeze') {
-    state.frozen = false
-    response.writeHead(200, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ frozen: false }))
+    response.end(JSON.stringify({ sessionId: 'fixture', home, accepting: true }))
     return
   }
   response.writeHead(404)
@@ -334,6 +322,7 @@ test('a broken candidate never switches or breaks the running current', async ()
   const brokenHostd = await makeArtifact(releaseRoot, 'world-broken-hostd', 'shell-broken', 'export const broken = {\n')
   await mkdir(join(home, 'sessions'), { recursive: true })
   await writeFile(join(home, 'sessions', 's1.jsonl'), '{"session":"s1"}\n', 'utf8')
+  await ensureHomeIdentity(home)
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
   const { supervisor, controlPort } = await launch({ home, releaseRoot, candidateRoot, repo })
   try {
@@ -367,10 +356,10 @@ test('a broken candidate never switches or breaks the running current', async ()
     assert.equal(shellCandidate.status, 200)
     const kept = await control(controlPort, '/candidate/keep', 'POST', {})
     assert.equal(kept.status, 200)
-    assert.equal(kept.body.current.home, afterBroken.body.state.current.home)
+    assert.equal(kept.body.previous.releaseId, currentBefore.body.state.current.releaseId)
     const afterKeep = await control(controlPort, '/status')
     assert.notEqual(afterKeep.body.state.current.releaseId, currentBefore.body.state.current.releaseId)
-    const rolled = await control(controlPort, '/rollback', 'POST', { confirm: true })
+    const rolled = await control(controlPort, '/rollback', 'POST', {})
     assert.equal(rolled.status, 200)
     assert.equal(rolled.body.current.releaseId, currentBefore.body.state.current.releaseId)
     assert.equal((await fetch(`http://127.0.0.1:${hostdPort}/api/status`)).status, 200)

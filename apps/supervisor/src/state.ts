@@ -1,9 +1,9 @@
 /**
- * supervisor 的状态与错误词汇：world 指针（artifact + home 整对）、候选、journal。
+ * supervisor 的状态与错误词汇：world 指针（只有 artifact）、候选、journal。
  *
- * `state.json` 是 supervisor 独占的：current/previous 各是一份 world（release
- * artifact 目录 + 它自己的 home 目录 + home 身份），candidate 是正在准备的候选
- * world。hostd 与壳都不写这个文件。
+ * `state.json` 是 supervisor 独占的：current/previous 各是一份 release artifact，
+ * candidate 是正在准备的候选。home 只有一个（`<home>`），它的身份在
+ * `<home>/home.json`，不在 world 指针里。hostd 与壳都不写这个文件。
  *
  * @module @new-harness/supervisor/state
  */
@@ -27,7 +27,7 @@ export type SupervisorErrorCode =
   | 'no-candidate'
   | 'candidate-exists'
   | 'candidate-not-ready'
-  | 'candidate-incomplete'
+  | 'candidate-home-failed'
   | 'candidate-unhealthy'
   | 'candidate-identity-changed'
   | 'shell-candidate-invalid'
@@ -37,12 +37,8 @@ export type SupervisorErrorCode =
   | 'self-modify-mixed-change'
   | 'self-modify-unsupported-change'
   | 'schema-mismatch'
-  | 'home-busy'
-  | 'freeze-failed'
-  | 'copy-failed'
   | 'boot-timeout'
   | 'boot-failed'
-  | 'confirmation-required'
   | 'keep-not-implemented'
   | 'shutting-down'
   | 'invalid-request'
@@ -64,17 +60,12 @@ export class SupervisorError extends Error {
 }
 
 /** 状态文件格式；旧格式直接报错，不迁移。 */
-export const SUPERVISOR_STATE_FORMAT = 'harness.supervisor/2'
+export const SUPERVISOR_STATE_FORMAT = 'harness.supervisor/3'
 
-/** 一个 world：release 内容 + 它拥有的 home。 */
-export interface WorldRef extends ReleaseRef {
-  /** 这个 world 的 home 目录绝对路径（数据随 world 切换）。 */
-  readonly home: string
-  /** home 快照身份；不是路径别名。 */
-  readonly homeId: string
-}
+/** 一个 world 就是一份 release artifact；home 不随 world 切换。 */
+export type WorldRef = ReleaseRef
 
-/** 一个候选：world（A，带自己的 home）或 shell（B，home 不变）。 */
+/** 一个候选：world（A，跑在独立的空 scratch home）或 shell（B，只换壳）。 */
 export interface CandidateRef {
   /** 候选 id。 */
   readonly id: string
@@ -82,10 +73,6 @@ export interface CandidateRef {
   readonly kind: 'world' | 'shell'
   /** 候选的 release artifact。 */
   readonly release: ReleaseRef
-  /** 候选 home 目录绝对路径。 */
-  readonly home: string
-  /** 候选 home 身份。 */
-  readonly homeId: string
   /** 候选 hostd 的健康检查地址。 */
   readonly url: string
   /** 候选 hostd 的端口。 */
@@ -103,10 +90,9 @@ export interface JournalEntry {
   /**
    * 动作。
    *
-   * `discard` 只出现在旧 journal 里：候选现在是重启恢复，不再被丢弃；
-   * `candidate-resume` / `candidate-recovery-failed` 记录恢复的两种结局。
+   * `candidate-resume` / `candidate-recovery-failed` 记录重启时候选恢复的两种结局。
    */
-  readonly action: 'bootstrap' | 'boot' | 'fallback' | 'rollback' | 'hostd-exit' | 'candidate' | 'cancel' | 'keep' | 'discard' | 'build' | 'self-modify' | 'candidate-resume' | 'candidate-recovery-failed'
+  readonly action: 'bootstrap' | 'boot' | 'fallback' | 'rollback' | 'hostd-exit' | 'candidate' | 'cancel' | 'keep' | 'build' | 'self-modify' | 'candidate-resume' | 'candidate-recovery-failed'
   /** 结果。 */
   readonly outcome: 'switched' | 'failed'
   /** 换下的 release id；首启与无来源时省略。 */
@@ -121,9 +107,7 @@ export interface JournalEntry {
 export interface SupervisorState {
   /** 状态格式；其他值直接报错。 */
   readonly format: typeof SUPERVISOR_STATE_FORMAT
-  /** 初始 home 快照身份；候选 home 继承它的谱系。 */
-  readonly homeId: string
-  /** 当前 world（artifact + home）。 */
+  /** 当前 world（只有 artifact；数据始终是 live home）。 */
   readonly current: WorldRef | null
   /** 上一可用 world。 */
   readonly previous: WorldRef | null
@@ -135,7 +119,7 @@ export interface SupervisorState {
 
 /**
  * supervisor 自己的目录：`<home>/supervisor`。
- * @param home - 初始 harness home。
+ * @param home - live harness home。
  * @returns 目录路径。
  */
 export function supervisorDir(home: string): string {
@@ -144,7 +128,7 @@ export function supervisorDir(home: string): string {
 
 /**
  * 状态文件路径。
- * @param home - 初始 harness home。
+ * @param home - live harness home。
  * @returns 路径。
  */
 export function stateFile(home: string): string {
@@ -153,7 +137,7 @@ export function stateFile(home: string): string {
 
 /**
  * 单实例锁文件路径。
- * @param home - 初始 harness home。
+ * @param home - live harness home。
  * @returns 路径。
  */
 export function lockFile(home: string): string {
@@ -191,8 +175,6 @@ function worldOf(value: unknown, where: string): WorldRef | null {
     directory: textAt(world.directory, `${where}.directory`),
     schema: textAt(world.schema, `${where}.schema`),
     hostdEntry: textAt(world.hostdEntry, `${where}.hostdEntry`),
-    home: textAt(world.home, `${where}.home`),
-    homeId: textAt(world.homeId, `${where}.homeId`),
   })
 }
 
@@ -231,8 +213,6 @@ function candidateOf(value: unknown): CandidateRef | undefined {
       schema: textAt(release.schema, 'state.json.candidate.release.schema'),
       hostdEntry: textAt(release.hostdEntry, 'state.json.candidate.release.hostdEntry'),
     }),
-    home: textAt(candidate.home, 'state.json.candidate.home'),
-    homeId: textAt(candidate.homeId, 'state.json.candidate.homeId'),
     url: textAt(candidate.url, 'state.json.candidate.url'),
     previewUrl: textAt(candidate.previewUrl, 'state.json.candidate.previewUrl'),
     port: candidate.port,
@@ -245,7 +225,7 @@ function candidateOf(value: unknown): CandidateRef | undefined {
  *
  * 文件不存在返回 undefined（由调用方决定是 bootstrap 还是报错）；坏 JSON、未知
  * 格式版本、字段缺失都明确失败，不补默认值。
- * @param home - 初始 harness home。
+ * @param home - live harness home。
  * @returns 状态；文件不存在时 undefined。
  */
 export async function readSupervisorState(home: string): Promise<SupervisorState | undefined> {
@@ -266,10 +246,15 @@ export async function readSupervisorState(home: string): Promise<SupervisorState
     throw new SupervisorError('state-invalid', 'state.json must contain an object')
   }
   const record = parsed as Record<string, unknown>
+  if (record.format === 'harness.supervisor/2') {
+    throw new SupervisorError(
+      'state-invalid',
+      'state.json uses harness.supervisor/2, where each world carried its own home copy (home/homeId); that format is no longer readable. Delete the old state and bootstrap a fresh one against the single live home.',
+    )
+  }
   if (record.format !== SUPERVISOR_STATE_FORMAT) {
     throw new SupervisorError('state-invalid', `state.json format must be ${SUPERVISOR_STATE_FORMAT}`)
   }
-  const homeId = textAt(record.homeId, 'state.json.homeId')
   const current = worldOf(record.current, 'state.json.current')
   const previous = worldOf(record.previous, 'state.json.previous')
   const candidate = candidateOf(record.candidate)
@@ -277,8 +262,9 @@ export async function readSupervisorState(home: string): Promise<SupervisorState
   if (!Array.isArray(rawJournal)) {
     throw new SupervisorError('state-invalid', 'state.json.journal must be an array')
   }
-  // `discard` 保留在允许集合里：旧 journal 里可能写着它，读状态不能因此失败。
-  const actions = ['bootstrap', 'boot', 'fallback', 'rollback', 'hostd-exit', 'candidate', 'cancel', 'keep', 'discard', 'build', 'self-modify', 'candidate-resume', 'candidate-recovery-failed']
+  // 旧 journal 里的 `discard` 只存在于 harness.supervisor/2；那一版已在上面拒绝，
+  // 所以当前格式的 action 集合里不再有它。
+  const actions = ['bootstrap', 'boot', 'fallback', 'rollback', 'hostd-exit', 'candidate', 'cancel', 'keep', 'build', 'self-modify', 'candidate-resume', 'candidate-recovery-failed']
   const journal: JournalEntry[] = rawJournal.map((entry, index) => {
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
       throw new SupervisorError('state-invalid', `state.json.journal[${index}] must be an object`)
@@ -304,7 +290,6 @@ export async function readSupervisorState(home: string): Promise<SupervisorState
   })
   return Object.freeze({
     format: SUPERVISOR_STATE_FORMAT,
-    homeId,
     current,
     previous,
     ...(candidate === undefined ? {} : { candidate }),
@@ -314,7 +299,7 @@ export async function readSupervisorState(home: string): Promise<SupervisorState
 
 /**
  * 原子写 state.json。
- * @param home - 初始 harness home。
+ * @param home - live harness home。
  * @param state - 新状态。
  */
 export async function writeSupervisorState(home: string, state: SupervisorState): Promise<void> {
@@ -327,7 +312,7 @@ export async function writeSupervisorState(home: string, state: SupervisorState)
 
 /**
  * 追加一条 journal 并落盘。
- * @param home - 初始 harness home。
+ * @param home - live harness home。
  * @param state - 当前状态。
  * @param entry - 新记录。
  * @returns 写入后的状态。

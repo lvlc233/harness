@@ -22,7 +22,7 @@ import type { AgentHandle } from '@new-harness/agent'
 import { DEFAULT_ROUTE } from '@new-harness/bundle-core'
 import type { BaseComposeInput, ModelSelection, SessionComposeInput } from '@new-harness/bundle-core'
 import type { CompactionOutcome } from '@new-harness/compaction'
-import { resolveHarnessHome } from '@new-harness/home-paths'
+import { ensureHomeIdentity, resolveHarnessHome } from '@new-harness/home-paths'
 import type { ModelRoute } from '@new-harness/llm'
 import { assertModeCapabilities } from '@new-harness/loop'
 import type { LoopBudgetState } from '@new-harness/loop'
@@ -305,6 +305,18 @@ function effectiveOptions<R>(options: HarnessOptions, rows: readonly RowMount<R>
 }
 
 /**
+ * 选项解析出的 home 目录。
+ *
+ * 显式 `home` 优先，否则按 `HARNESS_HOME` 与 `cwd` 解析。组装行与创建 home
+ * 身份都用这一个结果，不在两处各算一份。
+ * @param options - 已合成的入口选项。
+ * @returns home 绝对路径。
+ */
+function optionsHome(options: HarnessOptions): string {
+  return options.home ?? resolveHarnessHome(process.env, options.cwd ?? process.cwd())
+}
+
+/**
  * 按 profile 的 `bundles` / `compose` 把行挂进 context，不打开会话也不建 agent。
  *
  * bundle 名缺省或为空时用 {@link DEFAULT_BUNDLE_NAMES}（core → tools → host），
@@ -329,7 +341,7 @@ export async function composeHarness(
 ): Promise<ComposedHarness> {
   const resolvedOptions = assembleHarnessOptions(options)
   const cwd = resolvedOptions.cwd ?? process.cwd()
-  const home = resolvedOptions.home ?? resolveHarnessHome(process.env, cwd)
+  const home = optionsHome(resolvedOptions)
   const names = resolvedOptions.profile !== undefined && resolvedOptions.profile.bundles.length > 0
     ? resolvedOptions.profile.bundles
     : DEFAULT_BUNDLE_NAMES
@@ -421,8 +433,12 @@ export async function createHarness(options: CreateHarnessOptions = {}): Promise
   // 入口与 `{ profile }` 两种输入都先合成一遍：profile 行的能力开关、route 与
   // generation 在这里补上，入口不再各算一份。
   const resolvedOptions = assembleHarnessOptions(options)
+  // home 的身份由创建入口写一次：CLI/TUI/Web/hostd 都从这里创建 home。
+  // 在组装行之前落盘；写失败直接抛出，不带着没有身份的 home 继续。
+  const home = optionsHome(resolvedOptions)
+  await ensureHomeIdentity(home)
   const ctx = new Context()
-  const composed = await composeHarness(ctx, resolvedOptions)
+  const composed = await composeHarness(ctx, { ...resolvedOptions, home })
   // 模式由 core 的 `session` 行按 home 解析（内置 + `<home>/modes/*.md`）。
   // 没有 `session` 行就没有模式可执行：失败关闭，不猜缺省。
   const mode = composed.input.state.mode

@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import test from 'node:test'
 import { Context } from 'cordis'
+import { ensureHomeIdentity } from '@new-harness/home-paths'
 import ToolRegistry from '@new-harness/tools'
 import { SelfModifyTool } from '@new-harness/tool-self-modify'
 import { bootstrapSupervisor, startSupervisor } from '../src/supervisor.ts'
@@ -78,12 +79,9 @@ if (process.argv.includes('--help')) { process.stdout.write('fixture hostd\\n');
 const args = process.argv.slice(2)
 const port = Number(args[args.indexOf('--port') + 1])
 const home = args[args.indexOf('--home') + 1]
-const state = { frozen: false }
 const server = createServer((request, response) => {
   const send = (status: number, body: unknown) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
-  if (request.method === 'GET' && request.url === '/api/status') { send(200, { sessionId: 'candidate-hostd', home, pkg: exampleMarker, accepting: true, frozen: state.frozen }); return }
-  if (request.method === 'POST' && request.url === '/api/home/freeze') { state.frozen = true; send(200, { frozen: true }); return }
-  if (request.method === 'POST' && request.url === '/api/home/unfreeze') { state.frozen = false; send(200, { frozen: false }); return }
+  if (request.method === 'GET' && request.url === '/api/status') { send(200, { sessionId: 'candidate-hostd', home, pkg: exampleMarker, accepting: true }); return }
   send(404, { error: 'not found' })
 })
 server.listen(port, '127.0.0.1', () => process.stdout.write('fixture hostd listening\\n'))
@@ -134,12 +132,9 @@ async function makeCurrent(root: string): Promise<string> {
 const args = process.argv.slice(2)
 const port = Number(args[args.indexOf('--port') + 1])
 const home = args[args.indexOf('--home') + 1]
-const state = { frozen: false }
 const server = createServer((request, response) => {
   const send = (status, body) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
-  if (request.method === 'GET' && request.url === '/api/status') { send(200, { sessionId: 'current-hostd', home, pkg: 'pkg-v1', accepting: true, frozen: state.frozen }); return }
-  if (request.method === 'POST' && request.url === '/api/home/freeze') { state.frozen = true; send(200, { frozen: true }); return }
-  if (request.method === 'POST' && request.url === '/api/home/unfreeze') { state.frozen = false; send(200, { frozen: false }); return }
+  if (request.method === 'GET' && request.url === '/api/status') { send(200, { sessionId: 'current-hostd', home, pkg: 'pkg-v1', accepting: true }); return }
   send(404, { error: 'not found' })
 })
 server.listen(port, '127.0.0.1', () => process.stdout.write('current fixture hostd listening\\n'))
@@ -216,6 +211,7 @@ test('self_modify inherits parent provider/model; key stays in env only', async 
   const current = await makeCurrent(artifactRoot)
   await mkdir(join(home, 'sessions'), { recursive: true })
   await writeFile(join(home, 'sessions', 's1.jsonl'), '{"session":"s1"}\n', 'utf8')
+  await ensureHomeIdentity(home)
   await symlink(resolve('node_modules'), join(repo, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir').catch(() => undefined)
   await bootstrapSupervisor({ home, from: current, releaseRoot: artifactRoot })
   const probe = join(artifactRoot, 'child-probe.jsonl')
@@ -258,7 +254,7 @@ test('self_modify inherits parent provider/model; key stays in env only', async 
     assert.equal(worldProbe.keyInArgv, false)
     assert.equal(world.content.includes(secret), false)
     await invoke(ctx, 'self_modify_keep')
-    await controlCall(controlPort, '/rollback', { confirm: true })
+    await controlCall(controlPort, '/rollback', {})
 
     // 显式覆盖 provider/model。
     const overridden = await invoke(ctx, 'self_modify', { instruction: 'SHELL change copy', provider: 'alt-provider', model: 'alt-model' })

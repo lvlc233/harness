@@ -1,10 +1,11 @@
 /**
  * supervisor 重启后的候选恢复契约。
  *
- * 旧行为是启动时无条件 discard；现在候选必须被恢复：
  * - shell 候选：重新起只读预览（指向 current hostd），保留 state.candidate；
- * - world 候选：重新 boot 候选 hostd + 读写预览，保留 state.candidate；
- * - 恢复失败：明确清理并记 `candidate-recovery-failed`，不留不可用候选。
+ * - world 候选：校验 artifact 仍在、身份没变，scratch home 缺失就重建，再 boot
+ *   候选 hostd 并起读写预览；
+ * - 恢复失败（artifact 丢失/内容变化）：明确清理并记 `candidate-recovery-failed`，
+ *   不留不可用候选与 scratch。
  *
  * 每个用例都用真 supervisor + 真子进程 hostd；重启时换新端口，顺便证明恢复会
  * 按本次运行重算 url/port，而不是沿用崩溃前写入 state.json 的旧端口。
@@ -12,10 +13,11 @@
 
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { ensureHomeIdentity } from '@new-harness/home-paths'
 import { bootstrapSupervisor, describeRelease, readSupervisorState, startSupervisor } from '../src/supervisor.ts'
 import type { Supervisor } from '../src/supervisor.ts'
 
@@ -33,7 +35,7 @@ async function freePort(): Promise<number> {
 }
 
 /**
- * 生成 fixture hostd 源码：`/api/status`、freeze、unfreeze 三个端点。
+ * 生成 fixture hostd 源码：只有 `/api/status`。
  * @param comment - 追加到源码里的注释；用来让两份 artifact 的 hostd 内容不同。
  * @returns 源码。
  */
@@ -42,24 +44,13 @@ function serverSource(comment: string): string {
 ${comment === '' ? '' : `// ${comment}\n`}const args = process.argv.slice(2)
 const port = Number(args[args.indexOf('--port') + 1])
 const home = args[args.indexOf('--home') + 1]
-const state = { frozen: false }
 const server = createServer((request, response) => {
   const send = (status, body) => {
     response.writeHead(status, { 'content-type': 'application/json' })
     response.end(JSON.stringify(body))
   }
   if (request.method === 'GET' && request.url === '/api/status') {
-    send(200, { sessionId: 'fixture', home, accepting: true, frozen: state.frozen })
-    return
-  }
-  if (request.method === 'POST' && request.url === '/api/home/freeze') {
-    state.frozen = true
-    send(200, { frozen: true })
-    return
-  }
-  if (request.method === 'POST' && request.url === '/api/home/unfreeze') {
-    state.frozen = false
-    send(200, { frozen: false })
+    send(200, { sessionId: 'fixture', home, accepting: true })
     return
   }
   send(404, { error: 'not found' })
@@ -100,7 +91,7 @@ async function makeArtifact(releaseRoot: string, name: string, comment: string):
 }
 
 /**
- * 造临时 home、release 根与候选根，并给 home 放一点数据（候选复制需要非空）。
+ * 造临时 home、release 根与候选根；home 带身份文件与一点 live 数据。
  * @param prefix - 目录前缀。
  * @returns 目录。
  */
@@ -108,6 +99,7 @@ async function makeDirs(prefix: string): Promise<{ home: string; releaseRoot: st
   const home = await mkdtemp(join(tmpdir(), `${prefix}-home-`))
   await mkdir(join(home, 'sessions'), { recursive: true })
   await writeFile(join(home, 'sessions', 's1.jsonl'), '{"session":"s1"}\n', 'utf8')
+  await ensureHomeIdentity(home)
   return {
     home,
     releaseRoot: await mkdtemp(join(tmpdir(), `${prefix}-releases-`)),
@@ -184,6 +176,9 @@ test('1) world 候选在重启后被恢复：/candidate 非空、候选 hostd �
     await first.supervisor.shutdown()
     const persisted = await readSupervisorState(home)
     assert.equal(persisted?.candidate?.id, candidate.id)
+    // scratch home 被外力删掉：恢复时必须重建空目录再 boot 候选 hostd。
+    const scratch = join(candidateRoot, candidate.id, 'home')
+    await rm(join(candidateRoot, candidate.id), { recursive: true, force: true })
 
     const restarted = await launch({ home, releaseRoot, candidateRoot })
     resumed = restarted.supervisor
@@ -194,9 +189,15 @@ test('1) world 候选在重启后被恢复：/candidate 非空、候选 hostd �
     assert.equal(afterRestart.body.candidate?.id, candidate.id, '重启后候选应当被恢复而不是丢弃')
     assert.equal(afterRestart.body.candidate?.kind, 'world')
     assert.equal(afterRestart.body.candidate?.release.releaseId, candidate.release.releaseId)
+    assert.equal(afterRestart.body.candidate?.home, undefined, '候选引用不带 home')
     await assertPreviewHealthy(afterRestart.body.candidate?.previewUrl as string)
-    // 候选 hostd 真的重新起来了。
+    // scratch home 重建为空目录 + 身份文件；没有 live 的会话。
+    assert.deepEqual(await readdir(scratch), ['home.json'])
+    assert.equal(await stat(join(scratch, 'sessions')).then(() => 'exists').catch(() => 'gone'), 'gone')
+    // 候选 hostd 真的重新起来了，且跑在重建的 scratch 上。
     assert.equal(afterRestart.body.hostd?.health, 'healthy')
+    const candidateStatus = await (await fetch(`${afterRestart.body.candidate?.url as string}/api/status`)).json() as { home: string }
+    assert.equal(candidateStatus.home, scratch)
     const status = await control(secondControl, '/status')
     assert.equal(status.body.state.candidate?.id, candidate.id)
     assert.equal(status.body.candidateHostd?.health, 'healthy')
@@ -260,7 +261,7 @@ test('2) shell 候选在重启后被恢复：只读 preview 健康、cancel 可�
   }
 })
 
-test('3) 候选无法恢复时明确清理并记 candidate-recovery-failed，不留不可用候选', async () => {
+test('3) artifact 丢失时候选无法恢复：明确清理、记 candidate-recovery-failed、删 scratch', async () => {
   const { home, releaseRoot, candidateRoot } = await makeDirs('resume-fail')
   const worldA = await makeArtifact(releaseRoot, 'world-a', '')
   const worldB = await makeArtifact(releaseRoot, 'world-b', 'candidate hostd content')
@@ -270,11 +271,13 @@ test('3) 候选无法恢复时明确清理并记 candidate-recovery-failed，不
   try {
     const created = await control(first.controlPort, '/candidate', { from: worldB })
     assert.equal(created.status, 200)
-    const candidate = created.body.candidate as { id: string; home: string }
+    const candidate = created.body.candidate as { id: string; release: { directory: string } }
+    const scratch = join(candidateRoot, candidate.id, 'home')
+    assert.equal(await stat(scratch).then((info) => info.isDirectory()), true)
     await first.supervisor.shutdown()
 
-    // 破坏候选 home 的完成标记：恢复必须失败。
-    await rm(join(candidate.home, '.candidate-complete'), { force: true })
+    // 候选 artifact 被外力删掉：恢复必须失败并清理。
+    await rm(candidate.release.directory, { recursive: true, force: true })
 
     const restarted = await launch({ home, releaseRoot, candidateRoot })
     resumed = restarted.supervisor
@@ -287,9 +290,9 @@ test('3) 候选无法恢复时明确清理并记 candidate-recovery-failed，不
       .filter((entry) => entry.action === 'candidate-recovery-failed')
     assert.equal(failed.length, 1)
     assert.equal(failed[0]?.outcome, 'failed')
-    assert.match(String(failed[0]?.error), /marker/)
-    // 清理过：候选 home 不再留下。
-    assert.equal(await stat(candidate.home).then(() => 'exists').catch(() => 'gone'), 'gone')
+    assert.match(String(failed[0]?.error), /release/)
+    // 清理过：整个候选 scratch 目录不再留下。
+    assert.equal(await stat(join(candidateRoot, candidate.id)).then(() => 'exists').catch(() => 'gone'), 'gone')
     // 没有候选也能继续用：current 仍健康。
     assert.equal((await control(restarted.controlPort, '/status')).body.hostd.health, 'healthy')
   } finally {

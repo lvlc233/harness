@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import test from 'node:test'
+import { ensureHomeIdentity } from '@new-harness/home-paths'
 import { buildShellArtifact, BuildError } from '../src/build.ts'
 import { createWorktree } from '../src/worktree.ts'
 import { bootstrapSupervisor, startSupervisor } from '../src/supervisor.ts'
@@ -82,12 +83,9 @@ async function makeCurrentArtifact(root: string, shellMarker = 'old-shell'): Pro
 const args = process.argv.slice(2)
 const port = Number(args[args.indexOf('--port') + 1])
 const home = args[args.indexOf('--home') + 1]
-const state = { frozen: false }
 const server = createServer((request, response) => {
   const send = (status, body) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
-  if (request.method === 'GET' && request.url === '/api/status') { send(200, { sessionId: 'fixture', home, accepting: true, frozen: state.frozen }); return }
-  if (request.method === 'POST' && request.url === '/api/home/freeze') { state.frozen = true; send(200, { frozen: true }); return }
-  if (request.method === 'POST' && request.url === '/api/home/unfreeze') { state.frozen = false; send(200, { frozen: false }); return }
+  if (request.method === 'GET' && request.url === '/api/status') { send(200, { sessionId: 'fixture', home, accepting: true }); return }
   send(404, { error: 'not found' })
 })
 server.listen(port, '127.0.0.1', () => process.stdout.write('fixture hostd listening on ' + port + '\\n'))
@@ -261,6 +259,7 @@ test('worktree → build → preview → keep → rollback, and a broken build c
   await mkdir(join(repo, 'node_modules'), { recursive: true })
   await writeFile(join(repo, 'node_modules', 'stable-marker.txt'), 'stable-deps\n', 'utf8')
   const current = await makeCurrentArtifact(artifactRoot, 'old-shell')
+  await ensureHomeIdentity(home)
   await bootstrapSupervisor({ home, from: current, releaseRoot: artifactRoot })
   const controlPort = await freePort()
   const supervisor: Supervisor = await startSupervisor({
@@ -302,13 +301,15 @@ test('worktree → build → preview → keep → rollback, and a broken build c
 
     const kept = await control(controlPort, '/candidate/keep', 'POST', {})
     assert.equal(kept.status, 200)
-    assert.equal(kept.body.current.home, before.body.state.current.home)
+    assert.equal(kept.body.current.releaseId, candidate.body.build.releaseId)
     assert.match(await (await fetch(web.url + '/')).text(), /edited-by-agent/)
     assert.equal((await control(controlPort, '/status')).body.hostd.pid, hostdPid)
 
-    const rolled = await control(controlPort, '/rollback', 'POST', { confirm: true })
+    const rolled = await control(controlPort, '/rollback', 'POST', {})
     assert.equal(rolled.status, 200)
     assert.match(await (await fetch(web.url + '/')).text(), /old-shell/)
+    // rollback 用 live home 重启 hostd；失败候选不该再动它。
+    const pidAfterRollback = (await control(controlPort, '/status')).body.hostd.pid as number
 
     // 坏语法（构建失败）：不产生候选，current 不变。
     await writeFile(join(worktreePath, 'studio.txt'), 'FAIL\n', 'utf8')
@@ -319,7 +320,7 @@ test('worktree → build → preview → keep → rollback, and a broken build c
     assert.equal(after.body.state.current.releaseId, before.body.state.current.releaseId)
     assert.equal(after.body.state.candidate, undefined)
     assert.equal(after.body.hostd.health, 'healthy')
-    assert.equal(after.body.hostd.pid, hostdPid)
+    assert.equal(after.body.hostd.pid, pidAfterRollback)
     assert.match(await (await fetch(web.url + '/')).text(), /old-shell/)
   } finally {
     await web?.close()
