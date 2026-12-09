@@ -24,6 +24,8 @@
   overflow-x: hidden;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
+  /* 关掉浏览器滚动锚定：内容在视口上方长高时它会自己改 scrollTop，把「贴底」误判成用户上滚。 */
+  overflow-anchor: none;
 }
 
 .conversation-content {

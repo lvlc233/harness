@@ -9,8 +9,8 @@ const FOLLOW_SLACK = 64
 export interface StickToBottom {
   /** 滚动视口（overflow: auto 的那个元素）。 */
   readonly viewportRef: RefObject<HTMLDivElement | null>
-  /** 滚动内容（用于观察内容尺寸变化，例如图片加载完成后）。 */
-  readonly contentRef: RefObject<HTMLDivElement | null>
+  /** 滚动内容：挂上即开始观察尺寸，卸载即断开观察。 */
+  readonly contentRef: (node: HTMLDivElement | null) => void
   /** 当前是否跟随到底部；离开底部后为 false。 */
   readonly following: boolean
   /** 绑到视口的 onScroll。 */
@@ -45,14 +45,17 @@ export function useStickToBottom(
   status: SessionStatus | undefined,
 ): StickToBottom {
   const viewportRef = useRef<HTMLDivElement | null>(null)
-  const contentRef = useRef<HTMLDivElement | null>(null)
+  const observerRef = useRef<ResizeObserver | null>(null)
   const followingRef = useRef(true)
+  // 上一次归位的落点：滚动位置停在落点、底部却仍有间距，说明归位之后内容又长高了，不是用户上滚。
+  const pinnedTopRef = useRef<number | null>(null)
   const [following, setFollowing] = useState(true)
 
   const scrollToEnd = useCallback(() => {
     const viewport = viewportRef.current
     if (viewport === null) return
     viewport.scrollTop = viewport.scrollHeight
+    pinnedTopRef.current = viewport.scrollTop
   }, [])
 
   const jumpToLatest = useCallback(() => {
@@ -77,21 +80,25 @@ export function useStickToBottom(
     const viewport = viewportRef.current
     if (viewport === null) return
     const gap = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
-    const next = gap < FOLLOW_SLACK
+    const pinned = pinnedTopRef.current
+    const next = gap < FOLLOW_SLACK || (pinned !== null && Math.abs(viewport.scrollTop - pinned) < FOLLOW_SLACK)
     if (next === followingRef.current) return
     followingRef.current = next
     setFollowing(next)
   }, [])
 
-  // 内容长高（图片、代码块、展开工具卡）时，只有仍贴底才继续贴底。
-  useEffect(() => {
-    const content = contentRef.current
-    if (content === null) return
+  // 内容长高（图片、代码块、展开工具卡、输入区撑开的底部留白）时，只有仍贴底才继续贴底。
+  // 用回调 ref 观察：会话在组件挂载之后才出现，观察器要跟着真正的滚动内容挂上；
+  // border-box 才看得到 padding 变化，只观察内容盒会漏掉输入区高度撑开的底部留白。
+  const contentRef = useCallback((node: HTMLDivElement | null) => {
+    observerRef.current?.disconnect()
+    observerRef.current = null
+    if (node === null) return
     const observer = new ResizeObserver(() => {
       if (followingRef.current) scrollToEnd()
     })
-    observer.observe(content)
-    return () => observer.disconnect()
+    observer.observe(node, { box: 'border-box' })
+    observerRef.current = observer
   }, [scrollToEnd])
 
   // 窗口尺寸变化会改行宽与折行，贴底状态要重新对齐。
