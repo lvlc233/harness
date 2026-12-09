@@ -690,6 +690,13 @@ export const useUIStore = create<UIState>()((set, get) => {
       if (current !== undefined) activateSession(current)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      // 宿主已经没有这个会话（常见于 home/release 重建后留下的本地旧行）：
+      // 不要只把它标红，直接从列表移除，避免用户反复点开一个不存在的会话。
+      if ((error as { status?: unknown }).status === 404) {
+        removeSessionLocally(session.id)
+        notify('这个会话已经不存在，已从列表移除', 'info')
+        return
+      }
       // 只标记这一行：不动 activeSessionId、不动视图，也不改 updatedAt 的排序。
       set((state) => ({
         sessions: state.sessions.map((entry) =>
