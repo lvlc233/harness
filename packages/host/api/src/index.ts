@@ -845,8 +845,6 @@ export interface ModeRouteResult {
     plan?: boolean
     /** 会话的 Agent 模式 id。 */
     mode?: string
-    /** 会话级模式切换策略；省略表示跟随宿主默认。 */
-    switchPolicy?: 'hybrid' | 'dynamic'
     /** 用户显式固定的模式；省略表示跟随策略路由。 */
     pinnedMode?: string
   }[]>
@@ -878,26 +876,12 @@ export interface ModeRouteResult {
     mode: string,
     options: { readonly pin: boolean },
   ) => Promise<{ sessionId: string; mode: string; pinnedMode?: string }>
-  /** 宿主级默认模式切换策略；会话没有覆盖时用它。 */
-  readonly defaultSwitchPolicy?: 'hybrid' | 'dynamic'
   /**
-   * 读会话的模式策略与固定方式；提供时 `GET /api/session` 带这两个字段。
+   * 读会话的用户固定方式；提供时 `GET /api/session` 带 `pinnedMode`。
    *
-   * 省略的字段表示会话没有覆盖；客户端不把缺字段当成默认值。
+   * 省略的字段表示没有固定；客户端不把缺字段当成默认值。
    */
-  readonly readSessionPolicy?: (sessionId: string) => Promise<{
-    switchPolicy?: 'hybrid' | 'dynamic'
-    pinnedMode?: string
-  }>
-  /**
-   * 写会话级的模式切换策略；提供时启用 `POST /api/session/policy`。
-   *
-   * 元数据是独立原子写，立即落盘；只影响下一次判定，不追改正在跑的轮。
-   */
-  readonly setSessionPolicy?: (
-    sessionId: string,
-    policy: 'hybrid' | 'dynamic',
-  ) => Promise<{ switchPolicy: 'hybrid' | 'dynamic' }>
+  readonly readSessionPin?: (sessionId: string) => Promise<{ pinnedMode?: string }>
   /**
    * 固定或清除会话的固定方式；提供时启用 `POST /api/session/pin`。
    *
@@ -1532,8 +1516,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             plan: harness.planning,
             // 会话的 Agent 模式 id：模式本身不是可变状态，客户端只拿 id 展示与选择。
             mode: harness.mode.id,
-            ...(options.defaultSwitchPolicy === undefined ? {} : { defaultSwitchPolicy: options.defaultSwitchPolicy }),
-            ...(options.readSessionPolicy === undefined ? {} : await options.readSessionPolicy(harness.sessionId)),
+            ...(options.readSessionPin === undefined ? {} : await options.readSessionPin(harness.sessionId)),
             ...budgetFields(harness),
           })
           return
@@ -1656,37 +1639,6 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
               json(response, 409, { error: error.message })
               return
             }
-            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
-          }
-          return
-        }
-        if (request.method === 'POST' && url.pathname === '/api/session/policy' && options.setSessionPolicy !== undefined) {
-          // 策略是元数据：运行中也能写，只影响下一次判定，不追改正在跑的轮。
-          const harness = harnessForRequest(request, url)
-          if (harness === undefined) {
-            json(response, 404, { error: 'session not open' })
-            return
-          }
-          let policy: 'hybrid' | 'dynamic'
-          try {
-            const text = (await bodyOf(request, maxBodyBytes)).trim()
-            if (text === '') {
-              json(response, 400, { error: 'body must be { "policy": "hybrid" | "dynamic" }' })
-              return
-            }
-            const parsed = JSON.parse(text) as { policy?: unknown }
-            if (parsed.policy !== 'hybrid' && parsed.policy !== 'dynamic') {
-              json(response, 400, { error: 'policy must be "hybrid" or "dynamic"' })
-              return
-            }
-            policy = parsed.policy
-          } catch (error) {
-            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
-            return
-          }
-          try {
-            json(response, 200, { sessionId: harness.sessionId, ...await options.setSessionPolicy(harness.sessionId, policy) })
-          } catch (error) {
             json(response, 500, { error: error instanceof Error ? error.message : String(error) })
           }
           return

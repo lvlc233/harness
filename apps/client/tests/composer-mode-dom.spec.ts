@@ -190,8 +190,8 @@ async function mountComposer(
 test('1) 首屏可选新会话模式：菜单列出服务端模式，选中后写入 draftMode', async () => {
   const view = await mountComposer({
     modes: [
-      { id: 'react', description: '工具循环', builtin: true },
-      { id: 'review', description: '只读评审', builtin: false },
+      { id: 'react', description: '工具循环', builtin: true, routable: true },
+      { id: 'review', description: '只读评审', builtin: false, routable: false },
     ],
     modesLoaded: true,
   })
@@ -231,7 +231,7 @@ test('2) 模式列表加载/失败/空态分开，失败可重试', async () => 
   }, (url) => {
     if (url === '/api/modes') {
       return new Response(JSON.stringify({
-        modes: [{ id: 'react', description: '工具循环', builtin: true }],
+        modes: [{ id: 'react', description: '工具循环', builtin: true, routable: true }],
       }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     return undefined

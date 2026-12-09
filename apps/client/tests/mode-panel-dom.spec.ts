@@ -127,7 +127,7 @@ async function mountPanel(initialRespond?: (request: Captured) => Response | und
   const fallback = (request: Captured): Response => {
     if (request.url === '/api/modes' && request.method === 'GET') {
       return new Response(JSON.stringify({
-        modes: [{ id: 'react', description: 'tool loop', builtin: true }],
+        modes: [{ id: 'react', description: 'tool loop', builtin: true, routable: true }],
       }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     if (request.url === '/api/modes/react' && request.method === 'GET') {
@@ -368,8 +368,8 @@ test('5) 删除自定义模式：确认后走 DELETE，列表回落到剩余模�
     if (request.url === '/api/modes' && request.method === 'GET') {
       return new Response(JSON.stringify({
         modes: [
-          { id: 'react', description: 'tool loop', builtin: true },
-          ...(deleted ? [] : [{ id: 'react-copy', description: '副本', builtin: false }]),
+          { id: 'react', description: 'tool loop', builtin: true, routable: true },
+          ...(deleted ? [] : [{ id: 'react-copy', description: '副本', builtin: false, routable: false }]),
         ],
       }), { status: 200, headers: { 'content-type': 'application/json' } })
     }

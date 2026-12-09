@@ -49,7 +49,12 @@ const DETAIL: ModeDetail = {
 function loadedState(detail: ModeDetail = DETAIL): ModePanelState {
   const listed = modePanelReducer(INITIAL_MODE_PANEL_STATE, {
     type: 'listed',
-    list: [{ id: detail.id, ...(detail.description === undefined ? {} : { description: detail.description }), builtin: detail.builtin }],
+    list: [{
+      id: detail.id,
+      ...(detail.description === undefined ? {} : { description: detail.description }),
+      builtin: detail.builtin,
+      routable: true,
+    }],
   })
   return modePanelReducer(listed, {
     type: 'loaded',
@@ -165,9 +170,9 @@ test('6) deleted 清空选择并保留其它列表项；副本 id 不与现有�
   assert.deepEqual(state.list, [])
 
   const list = [
-    { id: 'chat', builtin: true },
-    { id: 'react-copy', builtin: false },
-    { id: 'react-copy-2', builtin: false },
+    { id: 'chat', builtin: true, routable: true },
+    { id: 'react-copy', builtin: false, routable: false },
+    { id: 'react-copy-2', builtin: false, routable: false },
   ]
   assert.equal(suggestCopyId('react', list), 'react-copy-3')
   assert.equal(suggestCopyId('', list), 'custom-mode')

@@ -220,7 +220,8 @@ test('GET /api/modes lists built-ins and GET /api/modes/:id exposes the mode con
       const row = byId.get(id)
       assert.ok(row, `built-in ${id} must be listed`)
       assert.equal(row.builtin, true)
-      assert.deepEqual(Object.keys(row).sort(), ['builtin', 'description', 'id'])
+      assert.equal(typeof row.routable, 'boolean', `built-in ${id} must report routable`)
+      assert.deepEqual(Object.keys(row).sort(), ['builtin', 'description', 'id', 'routable'])
     }
 
     const chat = await api(host.base, '/api/modes/chat')

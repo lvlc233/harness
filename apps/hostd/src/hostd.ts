@@ -36,7 +36,6 @@ import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { searchSessions } from '@new-harness/session-query'
 import { forkSession, listSessions, readSessionMeta, writeSessionMeta } from '@new-harness/session-persistence-jsonl'
-import type { SessionSwitchPolicy } from '@new-harness/session-persistence-jsonl'
 import { readTrace } from '@new-harness/session-trace'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import { measureContext } from '@new-harness/llm-token-meter'
@@ -72,12 +71,6 @@ export interface HostdOptions extends Omit<HarnessOptions, 'profile'> {
    * 其它 profile 落在 `<home>/profiles/<name>`，`profile.json` 也在同一目录。
    */
   readonly home?: string
-  /**
-   * 宿主级默认模式切换策略；缺省 `hybrid`。
-   *
-   * 会话没有自己的 `switchPolicy` 时用它；Studio 只读展示来源，不提供全局写入口。
-   */
-  readonly switchPolicy?: SessionSwitchPolicy
 }
 
 /** 一个运行中的 Web host。 */
@@ -1427,20 +1420,9 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     harness: () => sessionHost.active,
     requireLoopbackHost: loopbackBind,
     authorize: authorized,
-    defaultSwitchPolicy: options.switchPolicy ?? 'hybrid',
-    readSessionPolicy: async (sessionId) => {
+    readSessionPin: async (sessionId) => {
       const meta = await readSessionMeta(dataHome, sessionId)
-      return {
-        ...(meta.switchPolicy === undefined ? {} : { switchPolicy: meta.switchPolicy }),
-        ...(meta.pinnedMode === undefined ? {} : { pinnedMode: meta.pinnedMode }),
-      }
-    },
-    setSessionPolicy: async (sessionId, policy) => {
-      const harness = sessionHost.get(sessionId)
-      if (harness === undefined) throw new Error(`session "${sessionId}" is not open`)
-      // 元数据是独立原子写：立刻落盘，但只影响下一次判定，不追改正在跑的轮。
-      await writeSessionMeta(dataHome, sessionId, { switchPolicy: policy })
-      return { switchPolicy: policy }
+      return meta.pinnedMode === undefined ? {} : { pinnedMode: meta.pinnedMode }
     },
     setSessionPin: async (sessionId, mode) => {
       const harness = sessionHost.get(sessionId)
@@ -1467,7 +1449,6 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         return {
           ...row,
           ...(meta?.mode === undefined ? {} : { mode: meta.mode }),
-          ...(meta?.switchPolicy === undefined ? {} : { switchPolicy: meta.switchPolicy }),
           ...(meta?.pinnedMode === undefined ? {} : { pinnedMode: meta.pinnedMode }),
         }
       }))

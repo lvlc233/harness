@@ -76,12 +76,17 @@ test('1) listModes 要求每行带 builtin，不再按内置 id 猜', async () =
   }
 
   const listed = intercept(() => ({
-    body: { modes: [{ id: 'react', builtin: true }, { id: 'review', description: '审查', builtin: false }] },
+    body: {
+      modes: [
+        { id: 'react', builtin: true, routable: true },
+        { id: 'review', description: '审查', builtin: false, routable: false },
+      ],
+    },
   }))
   try {
     assert.deepEqual(await runtime.listModes(), [
-      { id: 'react', builtin: true },
-      { id: 'review', description: '审查', builtin: false },
+      { id: 'react', builtin: true, routable: true },
+      { id: 'review', description: '审查', builtin: false, routable: false },
     ])
   } finally {
     listed.restore()
@@ -322,13 +327,13 @@ test('6) 任务动作打 /tasks/<id>/start|retry|cancel；409 原文抛出', asy
 })
 
 test('7) store.refreshModes 区分 loaded/error，不用空列表冒充成功', async () => {
-  const ok = intercept(() => ({ body: { modes: [{ id: 'chat', builtin: true }] } }))
+  const ok = intercept(() => ({ body: { modes: [{ id: 'chat', builtin: true, routable: true }] } }))
   try {
     await useUIStore.getState().refreshModes()
     const state = useUIStore.getState()
     assert.equal(state.modesLoaded, true)
     assert.equal(state.modesError, undefined)
-    assert.deepEqual(state.modes, [{ id: 'chat', builtin: true }])
+    assert.deepEqual(state.modes, [{ id: 'chat', builtin: true, routable: true }])
   } finally {
     ok.restore()
   }
@@ -340,7 +345,7 @@ test('7) store.refreshModes 区分 loaded/error，不用空列表冒充成功', 
     assert.equal(state.modesLoaded, true)
     assert.match(state.modesError ?? '', /modes directory unreadable/)
     // 失败不黑掉旧列表，但错误必须可读。
-    assert.deepEqual(state.modes, [{ id: 'chat', builtin: true }])
+    assert.deepEqual(state.modes, [{ id: 'chat', builtin: true, routable: true }])
   } finally {
     failed.restore()
   }

@@ -1088,12 +1088,8 @@ export interface HarnessSessionHeader {
   readonly mode?: string
   /** 会话头里的计划状态。 */
   readonly plan?: boolean
-  /** 会话级模式切换策略；省略表示跟随宿主默认。 */
-  readonly switchPolicy?: 'hybrid' | 'dynamic'
   /** 用户固定的方式；省略表示按策略路由。 */
   readonly pinnedMode?: string
-  /** 宿主级默认策略；会话没有覆盖时用它。 */
-  readonly defaultSwitchPolicy?: 'hybrid' | 'dynamic'
 }
 
 /**
@@ -1110,22 +1106,13 @@ export async function readHarnessSessionHeader(sessionId?: string): Promise<Harn
     sessionId?: unknown
     mode?: unknown
     plan?: unknown
-    switchPolicy?: unknown
     pinnedMode?: unknown
-    defaultSwitchPolicy?: unknown
   }>('/session', sessionId === undefined ? {} : { headers: { 'x-session-id': sessionId } })
-  const policyOf = (value: unknown): 'hybrid' | 'dynamic' | undefined => (
-    value === 'hybrid' || value === 'dynamic' ? value : undefined
-  )
-  const switchPolicy = policyOf(body.switchPolicy)
-  const defaultSwitchPolicy = policyOf(body.defaultSwitchPolicy)
   return {
     ...(typeof body.sessionId === 'string' && body.sessionId !== '' ? { sessionId: body.sessionId } : {}),
     ...(typeof body.mode === 'string' && body.mode !== '' ? { mode: body.mode } : {}),
     ...(typeof body.plan === 'boolean' ? { plan: body.plan } : {}),
-    ...(switchPolicy === undefined ? {} : { switchPolicy }),
     ...(typeof body.pinnedMode === 'string' && body.pinnedMode !== '' ? { pinnedMode: body.pinnedMode } : {}),
-    ...(defaultSwitchPolicy === undefined ? {} : { defaultSwitchPolicy }),
   }
 }
 

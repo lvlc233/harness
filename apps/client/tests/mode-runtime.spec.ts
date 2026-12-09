@@ -57,12 +57,12 @@ function intercept(handler: (request: Captured) => { status?: number; body: unkn
   return { calls, restore: () => { globalThis.fetch = original } }
 }
 
-test('1) GET /api/modes 解析 id/说明/builtin；服务端漏 builtin 直接报错', async () => {
+test('1) GET /api/modes 解析 id/说明/builtin/routable；服务端漏 builtin 直接报错', async () => {
   const { calls, restore } = intercept(() => ({
     body: {
       modes: [
-        { id: 'chat', description: 'chat 模式', builtin: true },
-        { id: 'review', description: '自定义', builtin: false },
+        { id: 'chat', description: 'chat 模式', builtin: true, routable: true },
+        { id: 'review', description: '自定义', builtin: false, routable: false },
       ],
     },
   }))
@@ -70,8 +70,8 @@ test('1) GET /api/modes 解析 id/说明/builtin；服务端漏 builtin 直接�
     const modes = await runtime.listModes()
     assert.equal(calls[0]?.url, '/api/modes')
     assert.deepEqual(modes, [
-      { id: 'chat', description: 'chat 模式', builtin: true },
-      { id: 'review', description: '自定义', builtin: false },
+      { id: 'chat', description: 'chat 模式', builtin: true, routable: true },
+      { id: 'review', description: '自定义', builtin: false, routable: false },
     ])
   } finally {
     restore()
@@ -82,6 +82,13 @@ test('1) GET /api/modes 解析 id/说明/builtin；服务端漏 builtin 直接�
     await assert.rejects(() => runtime.listModes(), /缺少 builtin/)
   } finally {
     missingBuiltin.restore()
+  }
+
+  const missingRoutable = intercept(() => ({ body: { modes: [{ id: 'broken', builtin: true }] } }))
+  try {
+    await assert.rejects(() => runtime.listModes(), /缺少 routable/)
+  } finally {
+    missingRoutable.restore()
   }
 })
 

@@ -166,7 +166,7 @@ export function ModeInfoSurface({ close }: SurfaceRenderProps) {
   const detailState = useModeDetail(hasSession ? modeId : undefined)
   const status = useAsync((signal) => request<HostStatusPayload>('/status', { signal }))
   const modes = useAsync<readonly ModeSummary[]>((signal) => listModes(signal))
-  // 策略与固定方式是会话头事实：每次打开核对卡都重读，不拿本地缓存的默认值顶替。
+  // 固定方式是会话头事实：每次打开核对卡都重读，不拿本地缓存的默认值顶替。
   const header = useAsync(async () => await readHarnessSessionHeader())
   const [switching, setSwitching] = useState<string>()
   const [policyBusy, setPolicyBusy] = useState<string>()
@@ -269,7 +269,7 @@ export function ModeInfoSurface({ close }: SurfaceRenderProps) {
   }
 
   /**
-   * 清掉固定方式，回到按策略判定。
+   * 清掉固定方式，回到空闲提交时判定。
    */
   const followSystem = async (): Promise<void> => {
     setPolicyBusy('follow')
@@ -285,17 +285,9 @@ export function ModeInfoSurface({ close }: SurfaceRenderProps) {
   }
 
   const alternatives = (modes.data ?? []).filter((entry) => entry.id !== modeId)
-  // 策略与固定方式只认会话头：读不到就说读不到，不拿本地默认值顶替。
+  // 固定方式只认会话头：读不到就说读不到，不拿本地默认值顶替。
   const headerMatches = header.data !== undefined && header.data.sessionId === activeSessionId
-  const sessionPolicy = headerMatches ? header.data?.switchPolicy : undefined
-  const defaultPolicy = header.data?.defaultSwitchPolicy
-  const effectivePolicy = sessionPolicy ?? defaultPolicy
   const pinnedMode = headerMatches ? header.data?.pinnedMode : undefined
-  const policySource = sessionPolicy !== undefined
-    ? '会话设置'
-    : defaultPolicy === undefined
-      ? '宿主没有报告默认值'
-      : '宿主默认'
 
   return (
     <div className="sf-root sf-mode-info">
@@ -332,26 +324,10 @@ export function ModeInfoSurface({ close }: SurfaceRenderProps) {
         )}
       </Section>
 
-      <Section title="判定策略">
-        {header.loading && header.data === undefined ? <p className="sf-note">正在读取会话策略…</p> : null}
-        {header.error === undefined ? null : <Failure message={header.error} onRetry={header.reload} />}
-        {header.data === undefined || header.error !== undefined ? null : (
-          <>
-            <p className="sf-note">
-              {effectivePolicy === undefined
-                ? '读不到当前策略：宿主没有报告会话策略，也没有报告默认值。'
-                : effectivePolicy === 'hybrid'
-                  ? `当前：Hybrid（${policySource}）——空闲提交时判一次方式。`
-                  : `当前：Dynamic（${policySource}）——等同 Hybrid（未实现）。`}
-            </p>
-            {effectivePolicy !== 'dynamic' ? null : (
-              <p className="sf-note" data-tone="warning">
-                Dynamic 没有独立行为：与 Hybrid 相同，排队消息同样不参与判定。
-              </p>
-            )}
-            <p className="sf-note">界面不提供策略开关；策略与固定方式都来自宿主会话头。</p>
-          </>
-        )}
+      <Section title="方式判定">
+        <p className="sf-note">
+          空闲提交时判一次方式（Hybrid）；运行中排队的消息不重新判定，各自成为一轮。
+        </p>
       </Section>
 
       <Section title="固定方式">
