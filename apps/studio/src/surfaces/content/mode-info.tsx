@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
-import { listModes, readMode, request } from '@new-harness/client-ui-core/harness-runtime'
+import {
+  listModes,
+  readMode,
+  request,
+  readHarnessSessionHeader,
+  setSessionPin,
+} from '@new-harness/client-ui-core/harness-runtime'
 import type { ModeDetail, ModeSummary } from '@new-harness/client-ui-core/types'
 import { useSurfaces, type SurfaceRenderProps } from '../../runtime/surfaces'
-import { switchToMode } from '../../runtime/router'
+import { switchToMode, followAutomaticMode } from '../../runtime/router'
 import { hasToolLoop, phasesOf } from '../../runtime/mode'
 import { modeDisplayName } from '../../conversation/mode-name'
 import {
@@ -155,11 +161,15 @@ export function ModeInfoSurface({ close }: SurfaceRenderProps) {
   const modeId = useUIStore(
     (state) => state.sessions.find((entry) => entry.id === state.activeSessionId)?.mode,
   )
+  const activeSessionId = useUIStore((state) => state.activeSessionId)
   const pushToast = useUIStore((state) => state.pushToast)
   const detailState = useModeDetail(hasSession ? modeId : undefined)
   const status = useAsync((signal) => request<HostStatusPayload>('/status', { signal }))
   const modes = useAsync<readonly ModeSummary[]>((signal) => listModes(signal))
+  // 策略与固定方式是会话头事实：每次打开核对卡都重读，不拿本地缓存的默认值顶替。
+  const header = useAsync(async () => await readHarnessSessionHeader())
   const [switching, setSwitching] = useState<string>()
+  const [policyBusy, setPolicyBusy] = useState<string>()
 
   if (!hasSession) {
     return (
@@ -231,8 +241,9 @@ export function ModeInfoSurface({ close }: SurfaceRenderProps) {
   const changeMode = async (id: string): Promise<void> => {
     setSwitching(id)
     try {
-      await switchToMode(id)
-      pushToast(`已换成${modeDisplayName(id)}`, 'success')
+      await switchToMode(id, { pin: true })
+      header.reload()
+      pushToast(`已换成${modeDisplayName(id)}，并固定为这个方式`, 'success')
     } catch (error) {
       pushToast(`没换成：${errorText(error)}`, 'error')
     } finally {
@@ -240,7 +251,51 @@ export function ModeInfoSurface({ close }: SurfaceRenderProps) {
     }
   }
 
+  /**
+   * 固定当前方式：不换方式，只写 pinnedMode；之后消息不再判定。
+   * 这是元数据写，不重建 harness。
+   */
+  const pinCurrent = async (): Promise<void> => {
+    setPolicyBusy('pin')
+    try {
+      await setSessionPin(modeId, activeSessionId)
+      header.reload()
+      pushToast(`已固定为${modeDisplayName(modeId)}；消息不再判定`, 'success')
+    } catch (error) {
+      pushToast(`没有固定：${errorText(error)}`, 'error')
+    } finally {
+      setPolicyBusy(undefined)
+    }
+  }
+
+  /**
+   * 清掉固定方式，回到按策略判定。
+   */
+  const followSystem = async (): Promise<void> => {
+    setPolicyBusy('follow')
+    try {
+      await followAutomaticMode()
+      header.reload()
+      pushToast('已取消固定；下一条消息重新参与判定', 'success')
+    } catch (error) {
+      pushToast(`没有取消固定：${errorText(error)}`, 'error')
+    } finally {
+      setPolicyBusy(undefined)
+    }
+  }
+
   const alternatives = (modes.data ?? []).filter((entry) => entry.id !== modeId)
+  // 策略与固定方式只认会话头：读不到就说读不到，不拿本地默认值顶替。
+  const headerMatches = header.data !== undefined && header.data.sessionId === activeSessionId
+  const sessionPolicy = headerMatches ? header.data?.switchPolicy : undefined
+  const defaultPolicy = header.data?.defaultSwitchPolicy
+  const effectivePolicy = sessionPolicy ?? defaultPolicy
+  const pinnedMode = headerMatches ? header.data?.pinnedMode : undefined
+  const policySource = sessionPolicy !== undefined
+    ? '会话设置'
+    : defaultPolicy === undefined
+      ? '宿主没有报告默认值'
+      : '宿主默认'
 
   return (
     <div className="sf-root sf-mode-info">
@@ -274,6 +329,52 @@ export function ModeInfoSurface({ close }: SurfaceRenderProps) {
               </Action>
             ))}
           </div>
+        )}
+      </Section>
+
+      <Section title="判定策略">
+        {header.loading && header.data === undefined ? <p className="sf-note">正在读取会话策略…</p> : null}
+        {header.error === undefined ? null : <Failure message={header.error} onRetry={header.reload} />}
+        {header.data === undefined || header.error !== undefined ? null : (
+          <>
+            <p className="sf-note">
+              {effectivePolicy === undefined
+                ? '读不到当前策略：宿主没有报告会话策略，也没有报告默认值。'
+                : effectivePolicy === 'hybrid'
+                  ? `当前：Hybrid（${policySource}）——空闲提交时判一次方式。`
+                  : `当前：Dynamic（${policySource}）——等同 Hybrid（未实现）。`}
+            </p>
+            {effectivePolicy !== 'dynamic' ? null : (
+              <p className="sf-note" data-tone="warning">
+                Dynamic 没有独立行为：与 Hybrid 相同，排队消息同样不参与判定。
+              </p>
+            )}
+            <p className="sf-note">界面不提供策略开关；策略与固定方式都来自宿主会话头。</p>
+          </>
+        )}
+      </Section>
+
+      <Section title="固定方式">
+        {header.data === undefined || header.error !== undefined ? (
+          <p className="sf-note">读不到固定方式：会话头没有读到。</p>
+        ) : pinnedMode === undefined ? (
+          <>
+            <p className="sf-note">没有固定；空闲提交时由路由器判断方式。</p>
+            <div className="sf-mode-actions">
+              <Action busy={policyBusy === 'pin'} disabled={policyBusy !== undefined} onClick={() => void pinCurrent()}>
+                固定为{modeDisplayName(modeId)}
+              </Action>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="sf-note">已固定为{modeDisplayName(pinnedMode)}；消息不再判定方式。</p>
+            <div className="sf-mode-actions">
+              <Action busy={policyBusy === 'follow'} disabled={policyBusy !== undefined} onClick={() => void followSystem()}>
+                跟随系统选择
+              </Action>
+            </div>
+          </>
         )}
       </Section>
 

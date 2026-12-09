@@ -18,6 +18,7 @@
     "@new-harness/host-sessions": "*",
     "@new-harness/llm-pricing": "*",
     "@new-harness/llm-token-meter": "*",
+    "@new-harness/loop": "*",
     "@new-harness/mode": "*",
     "@new-harness/profile": "*",
     "@new-harness/session-persistence-jsonl": "*",

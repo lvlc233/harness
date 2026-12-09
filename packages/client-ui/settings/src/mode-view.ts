@@ -91,14 +91,15 @@ function localIssues(draft: ModeDraft): readonly ModeIssue[] {
  * @returns 新列表。
  */
 function mergeSummary(list: readonly ModeSummary[], detail: ModeDetail): readonly ModeSummary[] {
+  const existing = list.find((entry) => entry.id === detail.id)
   const summary: ModeSummary = {
     id: detail.id,
     ...(detail.description === undefined ? {} : { description: detail.description }),
     builtin: detail.builtin,
+    // 保存详情不带路由候选；同名行已有的 routable 是宿主事实，保留；新行等列表重读。
+    ...(existing?.routable === undefined ? {} : { routable: existing.routable }),
   }
-  return list.some((entry) => entry.id === detail.id)
-    ? list.map((entry) => entry.id === detail.id ? summary : entry)
-    : [...list, summary]
+  return existing === undefined ? [...list, summary] : list.map((entry) => entry.id === detail.id ? summary : entry)
 }
 
 /**

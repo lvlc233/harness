@@ -483,12 +483,16 @@ export async function listModes(signal?: AbortSignal): Promise<ModeSummary[]> {
     if (typeof record.builtin !== 'boolean') {
       throw new Error(`模式 ${record.id} 缺少 builtin 标记。`)
     }
+    if (typeof record.routable !== 'boolean') {
+      throw new Error(`模式 ${record.id} 缺少 routable 标记。`)
+    }
     modes.push({
       id: record.id,
       ...(typeof record.description === 'string' && record.description !== ''
         ? { description: record.description }
         : {}),
       builtin: record.builtin,
+      routable: record.routable,
     })
   }
   return modes
@@ -1084,19 +1088,78 @@ export interface HarnessSessionHeader {
   readonly mode?: string
   /** 会话头里的计划状态。 */
   readonly plan?: boolean
+  /** 会话级模式切换策略；省略表示跟随宿主默认。 */
+  readonly switchPolicy?: 'hybrid' | 'dynamic'
+  /** 用户固定的方式；省略表示按策略路由。 */
+  readonly pinnedMode?: string
+  /** 宿主级默认策略；会话没有覆盖时用它。 */
+  readonly defaultSwitchPolicy?: 'hybrid' | 'dynamic'
 }
 
 /**
- * 读当前会话头。
- * @returns 会话头里的 sessionId / mode / plan；任一项缺失时省略该字段。
+ * 读一个会话的头：`GET /api/session`。
+ *
+ * 带上 `sessionId` 时按 `x-session-id` 读指定会话（宿主只认它真开着的会话）；
+ * 省略时读运行时当前会话。策略、固定方式与当前方式都只来自这里，客户端不维护
+ * 第二份。
+ * @param sessionId - 指定会话；省略时读运行时当前会话。
+ * @returns 会话头里的 sessionId / mode / plan / 策略与固定方式；缺失的字段省略。
  */
-export async function readHarnessSessionHeader(): Promise<HarnessSessionHeader> {
-  const body = await request<{ sessionId?: unknown; mode?: unknown; plan?: unknown }>('/session')
+export async function readHarnessSessionHeader(sessionId?: string): Promise<HarnessSessionHeader> {
+  const body = await request<{
+    sessionId?: unknown
+    mode?: unknown
+    plan?: unknown
+    switchPolicy?: unknown
+    pinnedMode?: unknown
+    defaultSwitchPolicy?: unknown
+  }>('/session', sessionId === undefined ? {} : { headers: { 'x-session-id': sessionId } })
+  const policyOf = (value: unknown): 'hybrid' | 'dynamic' | undefined => (
+    value === 'hybrid' || value === 'dynamic' ? value : undefined
+  )
+  const switchPolicy = policyOf(body.switchPolicy)
+  const defaultSwitchPolicy = policyOf(body.defaultSwitchPolicy)
   return {
     ...(typeof body.sessionId === 'string' && body.sessionId !== '' ? { sessionId: body.sessionId } : {}),
     ...(typeof body.mode === 'string' && body.mode !== '' ? { mode: body.mode } : {}),
     ...(typeof body.plan === 'boolean' ? { plan: body.plan } : {}),
+    ...(switchPolicy === undefined ? {} : { switchPolicy }),
+    ...(typeof body.pinnedMode === 'string' && body.pinnedMode !== '' ? { pinnedMode: body.pinnedMode } : {}),
+    ...(defaultSwitchPolicy === undefined ? {} : { defaultSwitchPolicy }),
   }
+}
+
+/**
+ * 确认宿主已经打开某个会话：`GET /api/session`（带 `x-session-id`）失败时
+ * 用 `POST /api/session` 打开。发消息前的宿主事实读取要先经过它，否则会读到
+ * 另一个会话。
+ * @param sessionId - 目标会话；undefined 时什么都不做。
+ */
+export async function ensureHarnessSession(sessionId: string | undefined): Promise<void> {
+  await ensureSession(sessionId)
+}
+
+/**
+ * 固定或清除会话的固定方式：`POST /api/session/pin`。
+ *
+ * `null` 表示“跟随系统选择”；固定一个非当前方式会被宿主拒绝（那是切换方式）。
+ * @param mode - 要固定的方式 id，或 null 清除。
+ * @param sessionId - 指定会话；省略时用运行时当前会话。
+ * @returns 写回后的固定方式；清除时为 undefined。
+ */
+export async function setSessionPin(mode: string | null, sessionId?: string): Promise<string | undefined> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  if (sessionId !== undefined) headers['x-session-id'] = sessionId
+  const body = await request<{ pinnedMode?: unknown }>('/session/pin', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ mode }),
+  })
+  if (body.pinnedMode === undefined) return undefined
+  if (typeof body.pinnedMode !== 'string' || body.pinnedMode === '') {
+    throw new Error('宿主返回了无法解析的固定方式。')
+  }
+  return body.pinnedMode
 }
 
 export async function createHarnessSession(

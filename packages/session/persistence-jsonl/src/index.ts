@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import { brandString } from '@new-harness/brand'
 import { SessionPersistenceService, repairDanglingToolCalls } from '@new-harness/session-persistence'
 import { withFileLock, writeFileAtomic } from '@new-harness/atomic-write'
-import type { OpenedSession, OpenSessionOptions, SessionMeta } from '@new-harness/session-persistence'
+import type { OpenedSession, OpenSessionOptions, SessionMeta, SessionSwitchPolicy } from '@new-harness/session-persistence'
 import type { Context } from 'cordis'
 import { sessionFile } from '@new-harness/home-paths'
 import type {
@@ -24,7 +24,7 @@ import type {
 } from '@new-harness/record'
 
 // 类型定义在 seam 包；这里再导出，保持既有 import 不必改动。
-export type { OpenedSession, SessionMeta }
+export type { OpenedSession, SessionMeta, SessionSwitchPolicy }
 
 /**
  * 当前会话文件格式版本。

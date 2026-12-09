@@ -123,29 +123,58 @@ export class SessionHost {
   }
 
   /**
-   * 在同一个会话上切换 Agent 模式。
+   * 在同一个会话上切换 Agent 模式（两阶段提交）。
    *
-   * 会话数据属于会话，不属于模式：模式切换时释放旧 harness、用同一个 sessionId
-   * 和新模式重新 resume，消息与记录留在原会话里。调用方负责保证当前没有在跑的
-   * 一轮；这里不做空闲判断。
+   * 阶段：
+   * 1. 用同一个 sessionId + 新模式建一个 **staging** harness；它还没有进入
+   *    sessions 表，也没有成为 active，因此失败时旧会话完全不受影响；
+   * 2. 调 `commit` 把模式/pin 元数据原子落盘（宿主把它和会话头写在同一次
+   *    writeSessionMeta 里）；commit 失败就释放 staging，旧会话继续可用；
+   * 3. 激活 staging（进入 sessions 表并成为 active）；
+   * 4. 释放旧 harness；释放失败不回滚切换，新 harness 已经能服务同一个会话，
+   *    失败作为可观察结果抛给调用方。
+   *
+   * 调用方负责在会话锁里保证当前没有在跑的一轮；这里不做空闲判断。
    *
    * @param sessionId - 已打开的会话 id。
    * @param mode - 目标模式 id。
+   * @param options - 可选的元数据提交回调（两阶段提交的第二阶段）。
    * @returns 新模式下的 harness。
    */
-  async switchMode(sessionId: string, mode: string): Promise<Harness> {
+  async switchMode(
+    sessionId: string,
+    mode: string,
+    options: { readonly commit?: (next: Harness) => Promise<void> } = {},
+  ): Promise<Harness> {
     const existing = this.sessions.get(sessionId)
     if (existing === undefined) throw new Error(`session "${sessionId}" is not open`)
     if (existing.mode.id === mode) {
       this.activeId = sessionId
       return existing
     }
-    // 先释放旧 harness（落盘、停止监听），再按新模式恢复同一个会话。
-    this.sessions.delete(sessionId)
-    await existing.dispose()
+    // 阶段 1：只建 staging，不进入 sessions、不成为 active。
     const next = await this.create({ sessionId, mode })
-    this.sessions.set(next.sessionId, next)
-    this.activeId = next.sessionId
+    try {
+      // 阶段 2：原子写模式/pin 元数据；失败释放 staging，旧会话仍可用。
+      await options.commit?.(next)
+    } catch (error) {
+      await next.dispose().catch((disposeError: unknown) => {
+        throw new Error(
+          `mode switch metadata commit failed (${error instanceof Error ? error.message : String(error)}); `
+          + `staging harness also failed to dispose: ${disposeError instanceof Error ? disposeError.message : String(disposeError)}`,
+        )
+      })
+      throw error
+    }
+    // 阶段 3：激活。
+    this.sessions.set(sessionId, next)
+    this.activeId = sessionId
+    // 阶段 4：释放旧 harness；失败不回滚。
+    try {
+      await existing.dispose()
+    } catch (error) {
+      throw error
+    }
     return next
   }
 

@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent, KeyboardEvent } from 'react'
 import { formatAttachmentBytes } from '@new-harness/client-ui-core/attachments'
 import {
+  ensureHarnessSession,
   queueHarnessMessage,
+  readHarnessSessionHeader,
   steerHarnessMessage,
   uploadFileAttachment,
   uploadImageAttachment,
@@ -11,7 +13,8 @@ import { modKey } from '@new-harness/client-ui-core/platform'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { useStudioMode, hasToolLoop, useModeContract } from '../runtime/mode'
 import { useSurfaces } from '../runtime/surfaces'
-import { routeMessage, routerContextOf } from '../runtime/router'
+import { switchToMode, routeMessage, routerContextOf } from '../runtime/router'
+import { modeDisplayName } from './mode-name'
 import { useCapabilityHost } from '../runtime/capability-host'
 import type { CapabilityHostFacts } from '../runtime/capability-host'
 import { activationIn } from '../runtime/capability-host'
@@ -197,6 +200,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const [composing, setComposing] = useState(false)
   const [routing, setRouting] = useState(false)
   const [routeError, setRouteError] = useState<string | undefined>(undefined)
+  const [modeNotice, setModeNotice] = useState<{ title: string; detail?: string }>()
   const [capabilityNotice, setCapabilityNotice] = useState<CapabilityNoticeModel>()
   const [clearPending, setClearPending] = useState(false)
 
@@ -445,8 +449,43 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         await runCapabilityAction(intent)
         return
       }
-      // pass / unsupported 都不是能力动作，继续按原来的模式路由发送。
-      const route = await routeMessage(text, context, surfaceChoices)
+      // pass / unsupported 都不是能力动作，继续按模式策略决定：pin / 候选集 / 路由。
+      const beforeSend = useUIStore.getState()
+      if (beforeSend.modesError !== undefined) {
+        // 模式列表读失败过：这次发送先重读一次，仍失败就按“判断失败”处理，不悄悄发。
+        await beforeSend.refreshModes()
+      }
+      const modesState = useUIStore.getState()
+      if (modesState.modesError !== undefined) {
+        throw new Error(`读不到可用方式，这条消息没有发出去：${modesState.modesError}`)
+      }
+      const routable = modesState.modes.filter((mode) => mode.routable)
+      // 固定方式与当前方式都读宿主会话事实（GET /api/session），不读本地会话缓存：
+      // 另一个客户端刚设的 pin、刷新前留下的 pin 都必须在这里生效。
+      let hostMode: string | undefined
+      let pinnedMode: string | undefined
+      if (sessionId !== undefined) {
+        await ensureHarnessSession(sessionId)
+        const header = await readHarnessSessionHeader(sessionId)
+        if (header.sessionId !== undefined && header.sessionId !== sessionId) {
+          throw new Error(
+            `宿主把这条消息解析成了另一个会话（${header.sessionId}），它没有发出去。`,
+          )
+        }
+        if (header.mode === undefined) {
+          throw new Error('宿主没有报告这个会话当前的方式，这条消息没有发出去。')
+        }
+        hostMode = header.mode
+        pinnedMode = header.pinnedMode
+      }
+      if (pinnedMode !== undefined || routable.length === 0) {
+        // pin 存在时路由次数为 0；候选集为空是“没有选择”，不是判断失败，也不调路由器。
+        const current = useUIStore.getState()
+        current.sendMessage(text)
+        onSend?.()
+        return
+      }
+      const route = await routeMessage(text, context, surfaceChoices, sessionId)
       if (route.ui !== undefined) {
         // 界面请求不交给 agent。清空会话在输入区上方问一次，输入保留到用户回答。
         if (route.ui.kind === 'clear-sessions') {
@@ -464,6 +503,11 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         }
         return
       }
+      const candidateIds = routable.map((mode) => mode.id)
+      if (!candidateIds.includes(route.mode)) {
+        // 路由器给了候选集之外的方式：按路由失败处理，不切、不发。
+        throw new Error(`模式路由给出了候选集之外的方式：${route.mode}`)
+      }
       const current = useUIStore.getState()
       const stillHere = current.sessions.find((entry) => entry.id === current.activeSessionId)?.id
       // 路由期间切了会话：不把这条消息发到另一条会话里，输入保留。
@@ -471,8 +515,17 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
       if (sessionId === undefined) {
         current.setDraftMode(route.mode)
         current.sendMessage(text)
+      } else if (hostMode === route.mode) {
+        // 宿主报告的方式与判定相同：直接发送，不调用 /api/session/mode。
+        current.sendMessage(text)
       } else {
-        // 已有会话不再按每条消息重选模式：当前方式由用户显式切换，消息不偷偷换掉它。
+        // 先切成功再发送；切失败保留输入、显示原文，会话保持可用。
+        // 这是路由器自动切，不写 pin：pin 只能来自用户的显式动作。
+        await switchToMode(route.mode)
+        setModeNotice({
+          title: `方式换成${modeDisplayName(route.mode)}`,
+          ...(route.reason === undefined ? {} : { detail: route.reason }),
+        })
         useUIStore.getState().sendMessage(text)
       }
       onSend?.()
@@ -574,6 +627,26 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         />
       ) : null}
 
+      {modeNotice === undefined ? null : (
+        <div className="capability-notice" data-tone="trial" role="status">
+          <Icon name="bolt" size={14} />
+          <div className="capability-notice-body">
+            <span className="capability-notice-title">{modeNotice.title}</span>
+            {modeNotice.detail === undefined ? null : (
+              <span className="capability-notice-detail">{modeNotice.detail}</span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            onClick={() => setModeNotice(undefined)}
+            aria-label="收起"
+          >
+            <Icon name="close" size={13} />
+          </button>
+        </div>
+      )}
+
       {capabilityNotice === undefined ? null : (
         <CapabilityNotice
           notice={capabilityNotice}
@@ -611,7 +684,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
               <div className="queue-head">
                 <Icon name="clock" size={12} />
                 <span>{queue.entries.length} 条消息排队中</span>
-                <span className="queue-hint">当前轮结束后按顺序执行</span>
+                <span className="queue-hint">当前轮结束后按顺序执行；不重新判定方式</span>
               </div>
               <ol className="queue-list">
                 {queue.entries.map((entry) => (

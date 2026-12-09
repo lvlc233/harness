@@ -386,7 +386,7 @@ export interface ModeContract {
   policies?: ModePolicies
 }
 
-/** `GET /api/modes` 里的一条模式摘要；列表行只带 id、说明与是否内置。 */
+/** `GET /api/modes` 里的一条模式摘要；列表行带 id、说明、是否内置与能否路由。 */
 export interface ModeSummary {
   /** 模式 id。 */
   id: string
@@ -394,6 +394,13 @@ export interface ModeSummary {
   description?: string
   /** 是否仓库内置；内置模式只读。 */
   builtin: boolean
+  /**
+   * 当前宿主能力下这个模式能否被路由到；列表接口一定带它，其它来源的摘要
+   * （例如设置面板刚保存的模式）不知道时不写，界面不拿缺省值顶替。
+   *
+   * 宿主按 harness 的运行时能力算：挂不上工具面时，需要工具的模式这里是 false。
+   */
+  routable?: boolean
 }
 
 /** `GET /api/modes/:id` 的模式详情，多出文件原文。 */

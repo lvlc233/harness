@@ -64,6 +64,12 @@ export function normalizeSessionBudget(value: unknown): SessionBudget {
   })
 }
 
+/**
+ * 模式切换策略：`hybrid` 是缺省（只有空闲提交的消息参与判定），`dynamic` 是
+ * 会话级覆盖（当前实现同样只对空闲消息生效，排队消息不改变方式）。
+ */
+export type SessionSwitchPolicy = 'hybrid' | 'dynamic'
+
 /** 会话元数据；随会话头一起持久化。 */
 export interface SessionMeta {
   /** 显示标题。 */
@@ -87,6 +93,17 @@ export interface SessionMeta {
    * 没有显式模式时沿用这里的值；两者都没有才回落到缺省模式。
    */
   readonly mode?: string
+  /**
+   * 会话级模式切换策略；省略表示跟随宿主默认。由用户显式动作写入，只影响
+   * 后续判定，不追改正在跑的轮。
+   */
+  readonly switchPolicy?: SessionSwitchPolicy
+  /**
+   * 用户显式固定的模式 id；存在时消息不再经过路由，直接进入这个模式。
+   *
+   * 只有用户显式切换方式能设置（切换成功即固定）；“跟随系统选择”清掉它。
+   */
+  readonly pinnedMode?: string
   /** 父会话 id；subagent 子会话使用。 */
   readonly parent?: string
   /**

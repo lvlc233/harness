@@ -1,5 +1,5 @@
 import { useUIStore } from '@new-harness/client-ui-core/store'
-import { request } from '@new-harness/client-ui-core/harness-runtime'
+import { request, setSessionPin } from '@new-harness/client-ui-core/harness-runtime'
 import type { ChatItem } from '@new-harness/client-ui-core/types'
 
 /** 路由器可以顺带执行的一个界面动作。 */
@@ -66,21 +66,28 @@ function uiOf(value: unknown): ModeRouteUi | undefined {
  * 让宿主的路由器判定这条消息该由哪个模式接，或该执行哪个界面动作。
  *
  * 这是模型判定，不是前端关键词规则；失败抛服务端原文，由界面显示与重试。
+ * 带上 `sessionId` 时按 `x-session-id` 对指定会话判定（宿主的模式候选与模型
+ * 选择都来自那个会话）。
  * @param message - 用户消息。
  * @param context - 可选的最近对话摘要。
  * @param surfaces - 当前可召唤的表面，供“看会话”这类界面请求匹配。
+ * @param sessionId - 指定会话；省略时用运行时当前会话。
  * @returns 选中模式、理由与可选的界面动作。
  */
 export async function routeMessage(
   message: string,
   context?: string,
   surfaces?: readonly SurfaceChoice[],
+  sessionId?: string,
 ): Promise<ModeRoute> {
   let body: { mode?: unknown; reason?: unknown; ui?: unknown }
   try {
     body = await request<{ mode?: unknown; reason?: unknown; ui?: unknown }>('/session/route', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        ...(sessionId === undefined ? {} : { 'x-session-id': sessionId }),
+      },
       body: JSON.stringify({
         message,
         ...(context === undefined ? {} : { context }),
@@ -106,21 +113,29 @@ export async function routeMessage(
 }
 
 /**
- * 在当前会话上切换模式（宿主重建同一会话的 harness），并同步本地会话的 mode。
+ * 在指定会话上切换模式（宿主重建同一会话的 harness），并同步界面里的 mode。
  *
  * 只在空闲时调用；运行中切模式由界面阻止。没有会话时只记草稿模式。
+ * `pin: true` 表示用户显式换方式（写 pinnedMode，之后不再路由）；路由器自动
+ * 切方式必须用 `pin: false`，不能把一次自动判定变成用户的固定。
  * @param mode - 目标模式 id。
+ * @param options - `pin` 是否为用户显式动作；缺省 false。
  */
-export async function switchToMode(mode: string): Promise<void> {
+export async function switchToMode(
+  mode: string,
+  options: { readonly pin?: boolean } = {},
+): Promise<void> {
   const state = useUIStore.getState()
   if (state.activeSessionId === '') {
     state.setDraftMode(mode)
     return
   }
+  const pin = options.pin === true
+  // 显式钉住这次请求的会话：宿主的模式端点按 x-session-id 找会话，不看 active。
   const body = await request<{ mode?: unknown }>('/session/mode', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ mode }),
+    headers: { 'content-type': 'application/json', 'x-session-id': state.activeSessionId },
+    body: JSON.stringify({ mode, pin }),
   })
   if (typeof body.mode !== 'string' || body.mode === '') {
     throw new Error('宿主没有返回切换后的模式')
@@ -131,6 +146,16 @@ export async function switchToMode(mode: string): Promise<void> {
       session.id === current.activeSessionId ? { ...session, mode: applied } : session,
     ),
   }))
+}
+
+/**
+ * 清掉会话的固定方式（“跟随系统选择”），之后消息重新参与路由。
+ *
+ * 只写元数据，不切换当前方式；固定方式本身不入本地缓存，界面下次从会话头读。
+ */
+export async function followAutomaticMode(): Promise<void> {
+  const sessionId = useUIStore.getState().activeSessionId
+  await setSessionPin(null, sessionId === '' ? undefined : sessionId)
 }
 
 /**

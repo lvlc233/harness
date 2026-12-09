@@ -51,6 +51,7 @@ async function main(): Promise<void> {
   --mode <id>      agent mode id (builtin or <home>/modes/<id>.md; default react)
   --profile <name> capability profile from <home>/profiles/<name>/profile.json (default: default)
   --title <text>   session title
+  --switch-policy <hybrid|dynamic>  default mode-switch policy (default hybrid)
   --yes            allow shell commands without approval
   --token <secret> require Bearer token (or HARNESS_HOSTD_TOKEN)
   --dump-profile   print the resolved profile as JSON and exit
@@ -63,6 +64,10 @@ async function main(): Promise<void> {
     throw new Error(`invalid --port ${portText}`)
   }
   const profileName = valueOf(args, '--profile') ?? DEFAULT_PROFILE_NAME
+  const switchPolicyText = valueOf(args, '--switch-policy')
+  if (switchPolicyText !== undefined && switchPolicyText !== 'hybrid' && switchPolicyText !== 'dynamic') {
+    throw new Error(`invalid --switch-policy ${switchPolicyText}; expected hybrid or dynamic`)
+  }
   if (args.includes('--dump-profile')) {
     const home = valueOf(args, '--home')
       ?? resolveHarnessHome(process.env, valueOf(args, '--cwd') ?? process.cwd())
@@ -78,6 +83,7 @@ async function main(): Promise<void> {
     ...(valueOf(args, '--model') === undefined ? {} : { route: { provider: 'deepseek', model: valueOf(args, '--model')! } }),
     ...(valueOf(args, '--mode') === undefined ? {} : { mode: valueOf(args, '--mode')! }),
     ...(profileName === DEFAULT_PROFILE_NAME ? {} : { profile: profileName }),
+    ...(switchPolicyText === undefined ? {} : { switchPolicy: switchPolicyText }),
     ...(valueOf(args, '--title') === undefined ? {} : { title: valueOf(args, '--title') }),
     ...(args.includes('--yes') ? { yes: true } : {}),
     ...(valueOf(args, '--token') === undefined

@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Studio 模式切换：方案对比</title>
+<style>
+  :root {
+    --paper: #f7f7f5;
+    --card: #ffffff;
+    --ink: #1d1d1f;
+    --muted: #6e6e73;
+    --line: #d9d9d6;
+    --blue: #0a84ff;
+    --green: #1f8a4c;
+    --amber: #a05a00;
+    --red: #b3261e;
+    --purple: #6b4eff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font: 15px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  .page { max-width: 1180px; margin: 0 auto; padding: 56px 28px 80px; }
+  header { max-width: 880px; margin-bottom: 34px; }
+  .eyebrow { color: var(--muted); font-size: 12px; letter-spacing: .12em; text-transform: uppercase; margin-bottom: 10px; }
+  h1 { font-size: 34px; line-height: 1.2; letter-spacing: -.02em; margin: 0 0 12px; }
+  .lede { font-size: 17px; color: var(--muted); max-width: 820px; margin: 0; }
+  .callout {
+    margin: 28px 0 42px;
+    padding: 18px 20px;
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--blue);
+    background: rgba(10,132,255,.045);
+    border-radius: 10px;
+    max-width: 960px;
+  }
+  .callout strong { color: var(--ink); }
+  h2 { font-size: 22px; letter-spacing: -.01em; margin: 48px 0 14px; }
+  h3 { font-size: 16px; margin: 0 0 6px; }
+  p { margin: 8px 0; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  .grid { display: grid; gap: 14px; }
+  .g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 18px;
+  }
+  .card h3 { display: flex; align-items: center; gap: 8px; }
+  .tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: .02em; }
+  .tag.intent { background: rgba(10,132,255,.1); color: #0055b3; }
+  .tag.impl { background: rgba(107,78,255,.1); color: #4a33c9; }
+  .tag.good { background: rgba(31,138,76,.1); color: var(--green); }
+  .tag.warn { background: rgba(160,90,0,.1); color: var(--amber); }
+  .tag.bad { background: rgba(179,38,30,.1); color: var(--red); }
+  .matrix { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 18px 0 8px; }
+  .cell { border: 1px solid var(--line); border-radius: 12px; padding: 16px; background: var(--card); min-height: 132px; }
+  .cell .axis { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .cell strong { display: block; font-size: 16px; margin-bottom: 6px; }
+  .cell p { font-size: 13.5px; color: var(--muted); }
+  .matrix-labels { display: grid; grid-template-columns: 92px 1fr 1fr; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: 13.5px; }
+  th, td { padding: 12px 12px; border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; }
+  th { background: #f1f1ee; font-size: 12px; letter-spacing: .02em; color: #3a3a3c; }
+  td:first-child { font-weight: 600; width: 140px; }
+  tr:last-child td { border-bottom: 0; }
+  .recommend { border: 1px solid rgba(31,138,76,.35); background: rgba(31,138,76,.045); }
+  .recommend th { background: rgba(31,138,76,.08); }
+  .note { font-size: 12.5px; color: var(--muted); margin-top: 10px; }
+  .kv { display: grid; grid-template-columns: 120px 1fr; gap: 6px 12px; font-size: 13.5px; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; }
+  code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: 12.5px; background: #efefec; padding: 1px 5px; border-radius: 4px; }
+  pre { background: #1d1d1f; color: #f5f5f7; padding: 14px 16px; border-radius: 10px; overflow: auto; font-size: 12.5px; line-height: 1.55; }
+  .quote { border-left: 3px solid var(--line); padding-left: 14px; color: var(--muted); font-size: 13.5px; }
+  .pill-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+  .footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; }
+  @media (max-width: 900px) {
+    .g4, .g2, .matrix { grid-template-columns: 1fr; }
+    h1 { font-size: 27px; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div class="eyebrow">Studio · mode routing · comparison</div>
+    <h1>“根据情况动态切换模式”到底该怎么做？</h1>
+    <p class="lede">把“意图”和“实现”拆开看：原方案可能是好意图配坏实现，当前版本可能是好实现配坏意图。下面不站队，逐项对比。</p>
+  </header>
+
+  <div class="callout">
+    <strong>先给结论：</strong>你最初要的是“根据情况动态切换”，这个意图是对的；现在“会话开始后固定”不是 bug，是提交 <code>a08e1e8</code> 有意改成显式切换。它解决了切换混乱，但把“因情境自适应”一起删掉了。更合理的落点是 <strong>Hybrid：每个 idle 消息都判断，但只在 turn 边界切换、可见、可固定</strong>。
+  </div>
+
+  <h2>一、先分清两件事</h2>
+  <div class="grid g2">
+    <div class="card">
+      <h3><span class="tag intent">意图</span> 用户要什么</h3>
+      <p>“同一个对话里，情况变了，做法也应该跟着变；但不要让我每次手动选，也不要在我不注意时偷偷换。”</p>
+      <div class="pill-row">
+        <span class="tag good">自适应</span>
+        <span class="tag good">少操作</span>
+        <span class="tag good">可预期</span>
+      </div>
+      <p class="small muted">这是产品目标，不是实现细节。</p>
+    </div>
+    <div class="card">
+      <h3><span class="tag impl">实现</span> 系统怎么做</h3>
+      <p>路由模型判定当前消息属于哪种模式；什么时候切、切完怎么告诉用户、工具/上下文怎么跟着变。</p>
+      <div class="pill-row">
+        <span class="tag warn">边界</span>
+        <span class="tag warn">可见性</span>
+        <span class="tag warn">抖动</span>
+      </div>
+      <p class="small muted">实现可以坏，但不等于意图坏；反过来也一样。</p>
+    </div>
+  </div>
+
+  <h2>二、四种方案，一张矩阵</h2>
+  <div class="matrix">
+    <div class="cell recommend">
+      <div class="axis">意图高 · 实现好</div>
+      <strong>C. Hybrid（推荐）</strong>
+      <p>每条 idle 消息都路由；只在 turn 边界切；变化可见、可固定；有防抖和切换原因。</p>
+    </div>
+    <div class="cell">
+      <div class="axis">意图高 · 实现有风险</div>
+      <strong>A. 原方案：每条消息立即切</strong>
+      <p>路由完立刻 <code>switchToMode</code>；意图对，但可能在会话中间、工具运行中、用户没注意时换掉做法。</p>
+    </div>
+    <div class="cell">
+      <div class="axis">意图低 · 实现好</div>
+      <strong>B. 当前：会话固定 + 显式切换</strong>
+      <p>实现干净、可预测；但不再“根据情况”，用户必须自己发现并手动换。对你最初的需求是意图漂移。</p>
+    </div>
+    <div class="cell">
+      <div class="axis">意图低 · 实现简单</div>
+      <strong>D. 始终 react / 无模式</strong>
+      <p>不做路由，所有消息都进工具循环；实现最简单，但闲聊、问答也会被工具面拖重，对话体验变差。</p>
+    </div>
+  </div>
+
+  <h2>三、逐项对比</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>维度</th>
+        <th>A. 原方案：每条消息立即切</th>
+        <th>B. 当前：会话固定</th>
+        <th class="recommend">C. Hybrid（推荐）</th>
+        <th>D. 始终 react</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>核心意图</td>
+        <td>让做法跟着情境变，用户不用管模式。</td>
+        <td>让用户明确控制，避免模式被偷偷改。</td>
+        <td>既跟情境，又不让切换失控。</td>
+        <td>不区分任务类型，统一用工具循环。</td>
+      </tr>
+      <tr>
+        <td>何时选模式</td>
+        <td>每条消息都路由。</td>
+        <td>新会话第一条消息选一次；之后固定。</td>
+        <td>每条 idle 消息都路由，但只在安全边界生效。</td>
+        <td>不选，固定 react。</td>
+      </tr>
+      <tr>
+        <td>何时切</td>
+        <td>路由返回后立即切，可能在 turn 中。</td>
+        <td>只有用户显式点“换一种方式”。</td>
+        <td>turn 结束、下一条消息发送前；运行中不切。</td>
+        <td>不切。</td>
+      </tr>
+      <tr>
+        <td>用户是否看见</td>
+        <td>旧实现有“已换一种方式”提示；但如果不看提示，会感觉突然。</td>
+        <td>看不见，因为不切；只能自己查“当前方式”。</td>
+        <td>切时给一行可见提示，不写模式名也可，点开看原因。</td>
+        <td>不需要。</td>
+      </tr>
+      <tr>
+        <td>工具/能力</td>
+        <td>模式一变，工具面立刻变；可能打断正在进行的工具调用。</td>
+        <td>稳定；但 chat 模式没有工具，用户问“你能改自己吗”会得到“不能”。</td>
+        <td>在边界重建工具面；当前 turn 用当前模式跑完，不 mid-turn 换。</td>
+        <td>始终有工具；闲聊也可能触发工具/审批。</td>
+      </tr>
+      <tr>
+        <td>会话/record</td>
+        <td>同一会话、同一 record 继续；但模式变化点需要被记录。</td>
+        <td>同一会话、同一 record 继续；模式不随消息变。</td>
+        <td>同一会话/record；记录“何时、为什么、从什么切到什么”。</td>
+        <td>无模式记录。</td>
+      </tr>
+      <tr>
+        <td>模式抖动</td>
+        <td>高：一句“谢谢”可能切回 chat，下一句又切 react。</td>
+        <td>无抖动，但可能长期用错模式。</td>
+        <td>有防抖：只有意图稳定变化才切；可固定；限制切换频率。</td>
+        <td>无抖动，但对话被工具面拖重。</td>
+      </tr>
+      <tr>
+        <td>失败/回退</td>
+        <td>路由失败时消息可能丢/卡；切换失败没有明确回退。</td>
+        <td>路由失败只影响新会话；已有会话不受影响。</td>
+        <td>路由失败保留输入、不切；切换失败保留旧模式并显示原因。</td>
+        <td>无路由失败。</td>
+      </tr>
+      <tr>
+        <td>实现成本</td>
+        <td>低：已有 <code>switchToMode</code>，回滚即可。</td>
+        <td>低：当前就是。</td>
+        <td>中：要加边界、防抖、pin、提示、记录。</td>
+        <td>低。</td>
+      </tr>
+      <tr>
+        <td>适合</td>
+        <td>短对话、模式差异小、用户能接受突然变化。</td>
+        <td>用户明确知道自己要什么、模式切换是重操作。</td>
+        <td>长期对话、任务类型会变、又不想频繁手动切。</td>
+        <td>纯编码/工具型产品。</td>
+      </tr>
+      <tr>
+        <td>最大风险</td>
+        <td>在错误时机切，打断工具/上下文，用户不知道发生了什么。</td>
+        <td>用户以为系统会自适应，实际不会；能力被模式锁死。</td>
+        <td>规则太多变复杂；需要把“边界/防抖/可见”做对。</td>
+        <td>聊天体验变差，简单问题也走工具。</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>四、用具体场景看差别</h2>
+  <table>
+    <thead>
+      <tr><th>场景</th><th>A. 每条消息立即切</th><th>B. 当前固定</th><th class="recommend">C. Hybrid</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>先说“你好”，再说“帮我改 Studio 标题”</td>
+        <td>第一条 chat；第二条路由到 react 并立即切，能改。</td>
+        <td>第一条 chat 后固定；第二条仍在 chat，没有工具，改不了。</td>
+        <td>第二条在发送前切到 react，能改；给一行“换了一种做法”。</td>
+      </tr>
+      <tr>
+        <td>正在跑一个长工具任务，用户插一句“顺便解释下”</td>
+        <td>可能在 turn 中切模式，打断工具。</td>
+        <td>不切，稳定。</td>
+        <td>当前 turn 不切；等 turn 结束再判断，必要时切。</td>
+      </tr>
+      <tr>
+        <td>写代码后闲聊一句“谢谢”</td>
+        <td>可能切回 chat，下一句又切 react，抖动。</td>
+        <td>保持 react；闲聊也带工具面。</td>
+        <td>意图不够稳定就不切；或切到 chat 但保留“随时切回”。</td>
+      </tr>
+      <tr>
+        <td>用户明确说“以后都用 react”</td>
+        <td>下一条路由仍可能改掉，违背用户。</td>
+        <td>满足；要手动固定。</td>
+        <td>pin 住；路由只建议，不覆盖 pin。</td>
+      </tr>
+      <tr>
+        <td>路由模型判断错了</td>
+        <td>已经切了，用户被动承受。</td>
+        <td>不会错切，但可能根本不切。</td>
+        <td>不 mid-turn 切；提示可撤销；保留旧模式直到确认。</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>五、意图 / 实现分离的判断</h2>
+  <div class="grid g2">
+    <div class="card">
+      <h3>A. 原方案：好意图，坏实现风险</h3>
+      <dl class="kv">
+        <dt>意图</dt><dd>自适应，不要求用户管理模式。</dd>
+        <dt>实现问题</dt><dd>路由后立即切；没有 turn 边界、没有防抖、没有“为什么切”的可见记录；旧提交里甚至把切换提示也删了。</dd>
+        <dt>结论</dt><dd>不能简单回滚。要保留意图，重做实现。</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h3>B. 当前：好实现，意图漂移</h3>
+      <dl class="kv">
+        <dt>意图</dt><dd>用户显式控制，避免偷偷切换。</dd>
+        <dt>实现</dt><dd>干净、稳定、可预测；但对你最初“根据情况动态切换”的需求是背离。</dd>
+        <dt>结论</dt><dd>不是 bug；是需求被实现方式替换了。要么接受新意图，要么改回自适应。</dd>
+      </dl>
+    </div>
+    <div class="card recommend">
+      <h3>C. Hybrid：意图和实现都保留</h3>
+      <dl class="kv">
+        <dt>意图</dt><dd>根据情境变，但用户不被偷袭。</dd>
+        <dt>实现</dt><dd>idle 路由 + turn 边界切换 + 防抖 + 可见提示 + pin + 记录原因。</dd>
+        <dt>结论</dt><dd>推荐；它不是“折中”，是把两个目标都当约束。</dd>
+      </dl>
+    </div>
+    <div class="card">
+      <h3>D. 始终 react：意图不成立</h3>
+      <dl class="kv">
+        <dt>意图</dt><dd>不区分任务，统一工具循环。</dd>
+        <dt>实现</dt><dd>最简单；但闲聊/问答也被工具面拖重。</dd>
+        <dt>结论</dt><dd>适合纯编码工具，不适合“对话是唯一操作面”的 Studio。</dd>
+      </dl>
+    </div>
+  </div>
+
+  <h2>六、当前为什么会固定</h2>
+  <div class="card">
+    <p>提交：<code>a08e1e8 studio: 恢复显式方式切换并让会话保持所选方式</code>（2026-12-07 22:59）</p>
+    <p>它删掉了已有会话里的这段逻辑：</p>
+    <pre>const target = current.sessions.find(...)
+if (target !== undefined &amp;&amp; target.mode !== route.mode) {
+  await switchToMode(route.mode)
+  showModeNotice()
+}
+</pre>
+    <p>换成了：</p>
+    <pre>// 已有会话不再按每条消息重选模式：当前方式由用户显式切换，消息不偷偷换掉它。
+useUIStore.getState().sendMessage(text)
+</pre>
+    <p class="small muted">所以“会话一开始模式就固定”是那次提交的直接结果；不是最近 supervisor/worktree 改动造成的。</p>
+  </div>
+
+  <h2>七、我的推荐</h2>
+  <div class="card recommend">
+    <h3>C. Hybrid，但先定三条硬规则</h3>
+    <ol>
+      <li><strong>只在 turn 边界切</strong>：正在跑工具、正在等审批、正在流式输出时，不切。</li>
+      <li><strong>可见、可撤销</strong>：切了给一行提示；用户可 pin 当前模式；不写模式名也能点开看“为什么”。</li>
+      <li><strong>防抖</strong>：只有连续/稳定的意图变化才切；一句“谢谢”不触发切换；切换记录进 record。</li>
+    </ol>
+    <p class="small muted">如果只想要最快恢复，可以先回滚 <code>switchToMode</code>，但那会回到“好意图、坏实现”的 A；不建议停在 A。</p>
+  </div>
+
+  <div class="footer">
+    对比文档，不是实现声明。当前代码仍以 <code>a08e1e8</code> 的“已有会话不重选模式”为准；Hybrid 尚未实现。证据：<code>apps/studio/src/conversation/Composer.tsx</code> 与提交 <code>a08e1e8</code>。
+  </div>
+</div>
+</body>
+</html>

@@ -21,6 +21,7 @@ import { DEFAULT_ROUTE, assembleHarnessOptions, createHarness } from '@new-harne
 import type { Harness, HarnessOptions } from '@new-harness/base'
 import { assertOrganizationCapabilities, builtinMode, formatMode, loadModes, modeFile, parseModeText, writeMode } from '@new-harness/mode'
 import type { AgentMode } from '@new-harness/mode'
+import { assertModeCapabilities } from '@new-harness/loop'
 import { resolveHarnessHome, sessionFile } from '@new-harness/home-paths'
 import { DEFAULT_PROFILE_NAME, loadBundles, loadProfile, profileDataHome, profileOverrides, resolveComposeRows, watchProfile } from '@new-harness/profile'
 import type { ResolvedProfile } from '@new-harness/profile'
@@ -34,7 +35,8 @@ import type { ContextPressurePayload, FilePayload, ModeRouteResult, ModeRouteUi,
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { searchSessions } from '@new-harness/session-query'
-import { forkSession, listSessions, readSessionMeta } from '@new-harness/session-persistence-jsonl'
+import { forkSession, listSessions, readSessionMeta, writeSessionMeta } from '@new-harness/session-persistence-jsonl'
+import type { SessionSwitchPolicy } from '@new-harness/session-persistence-jsonl'
 import { readTrace } from '@new-harness/session-trace'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import { measureContext } from '@new-harness/llm-token-meter'
@@ -70,6 +72,12 @@ export interface HostdOptions extends Omit<HarnessOptions, 'profile'> {
    * 其它 profile 落在 `<home>/profiles/<name>`，`profile.json` 也在同一目录。
    */
   readonly home?: string
+  /**
+   * 宿主级默认模式切换策略；缺省 `hybrid`。
+   *
+   * 会话没有自己的 `switchPolicy` 时用它；Studio 只读展示来源，不提供全局写入口。
+   */
+  readonly switchPolicy?: SessionSwitchPolicy
 }
 
 /** 一个运行中的 Web host。 */
@@ -1020,11 +1028,30 @@ function usageOf(events: readonly RecordEvent[], dataHome: string, sessionId: st
 }
 
 /**
+ * 模式的组织方式要求的运行时能力，在这个 harness 上是否真的可用。
+ *
+ * `assertModeCapabilities` 的拒绝在这里是“不可路由”这个答案，不是要绕过的异常：
+ * 探测失败就返回 false，由调用方决定候选集。
+ * @param harness - 当前 harness（提供 ctx 与能力 service）。
+ * @param mode - 模式。
+ * @returns 可路由时为 true。
+ */
+function canMountMode(harness: Harness, mode: AgentMode): boolean {
+  try {
+    assertModeCapabilities(harness.ctx, mode)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * 用当前会话的模型做一次模式路由：把一条用户消息（连同可选的最近对话）判给
  * 某个已定义的模式。
  *
  * 路由是一次真实的模型调用，不是关键词匹配；它不写会话记录，也不产生助手
- * 消息。模型回复里找不到已知模式时直接报错，不默默回落。
+ * 消息。候选集先按宿主能力过滤：当前 harness 挂不上工具面时，react 根本不进
+ * 候选。模型回复里找不到候选集内的模式时直接报错，不默默回落。
  * @param harness - 提供 LLM 与当前模型选择的 harness。
  * @param home - 数据根，模式文件所在目录。
  * @param message - 用户的新消息。
@@ -1039,7 +1066,7 @@ async function routeModeIntent(
   context?: string,
   surfaces?: readonly { readonly id: string; readonly title: string }[],
 ): Promise<ModeRouteResult> {
-  const modes = await loadModes(home)
+  const modes = (await loadModes(home)).filter((mode) => canMountMode(harness, mode))
   if (modes.length === 0) throw new Error('没有可路由的 Agent 模式')
   const list = modes.map((mode) => `- ${mode.id}${mode.description === undefined ? '' : `：${mode.description}`}`).join('\n')
   const surfaceList = surfaces === undefined || surfaces.length === 0
@@ -1399,21 +1426,61 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     harness: () => sessionHost.active,
     requireLoopbackHost: loopbackBind,
     authorize: authorized,
+    defaultSwitchPolicy: options.switchPolicy ?? 'hybrid',
+    readSessionPolicy: async (sessionId) => {
+      const meta = await readSessionMeta(dataHome, sessionId)
+      return {
+        ...(meta.switchPolicy === undefined ? {} : { switchPolicy: meta.switchPolicy }),
+        ...(meta.pinnedMode === undefined ? {} : { pinnedMode: meta.pinnedMode }),
+      }
+    },
+    setSessionPolicy: async (sessionId, policy) => {
+      const harness = sessionHost.get(sessionId)
+      if (harness === undefined) throw new Error(`session "${sessionId}" is not open`)
+      // 元数据是独立原子写：立刻落盘，但只影响下一次判定，不追改正在跑的轮。
+      await writeSessionMeta(dataHome, sessionId, { switchPolicy: policy })
+      return { switchPolicy: policy }
+    },
+    setSessionPin: async (sessionId, mode) => {
+      const harness = sessionHost.get(sessionId)
+      if (harness === undefined) throw new Error(`session "${sessionId}" is not open`)
+      if (mode === null) {
+        // 显式 undefined 让 header 合并时删掉这个键；pinnedMode 因此被清空。
+        await writeSessionMeta(dataHome, sessionId, { pinnedMode: undefined })
+        return {}
+      }
+      if (mode !== harness.mode.id) {
+        // 固定一个不是当前方式的模式等于切换方式，必须走 POST /api/session/mode。
+        throw new Error(
+          `pinning "${mode}" is a mode switch; POST /api/session/mode with {"mode":"${mode}"} instead`,
+        )
+      }
+      await writeSessionMeta(dataHome, sessionId, { pinnedMode: mode })
+      return { pinnedMode: mode }
+    },
     listSessions: async () => {
       const rows = await listSessions(dataHome)
-      // 会话列表行来自 SessionSummary，它不带模式；模式在会话头里，逐条补上。
+      // 会话列表行来自 SessionSummary，它不带模式策略；这些字段在会话头里，逐条补上。
       return await Promise.all(rows.map(async (row) => {
         const meta = await readSessionMeta(dataHome, row.id).catch(() => undefined)
-        return { ...row, ...(meta?.mode === undefined ? {} : { mode: meta.mode }) }
+        return {
+          ...row,
+          ...(meta?.mode === undefined ? {} : { mode: meta.mode }),
+          ...(meta?.switchPolicy === undefined ? {} : { switchPolicy: meta.switchPolicy }),
+          ...(meta?.pinnedMode === undefined ? {} : { pinnedMode: meta.pinnedMode }),
+        }
       }))
     },
     listModes: async () => {
       const modes = await loadModes(dataHome)
+      const harness = sessionHost.active
       // 有同名文件就是磁盘定义（builtin=false）；否则是内置模式。
+      // routable 来自这个 harness 的运行时能力检查：挂不上工具面时 react 不在候选集里。
       return await Promise.all(modes.map(async (mode) => ({
         id: mode.id,
         ...(mode.description === undefined ? {} : { description: mode.description }),
         builtin: !(await stat(modeFile(dataHome, mode.id)).then((info) => info.isFile()).catch(() => false)),
+        routable: canMountMode(harness, mode),
       })))
     },
     readMode: (id) => readModeDetail(dataHome, id),
@@ -1445,11 +1512,30 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       const next = await sessionHost.switch(target)
       return { sessionId: next.sessionId }
     },
-    switchMode: async (mode) => {
-      const next = await sessionHost.switchMode(sessionHost.active.sessionId, mode)
-      return { sessionId: next.sessionId, mode: next.mode.id }
+    switchMode: async (sessionId, mode, switchOptions) => {
+      // 两阶段提交：staging harness 建好后才原子写 mode/pin 元数据，再激活并释放旧
+      // harness；commit 失败时 staging 被释放，旧会话仍可用。
+      const next = await sessionHost.switchMode(sessionId, mode, {
+        commit: async (staged) => {
+          // 只有用户显式换方式才写 pin（“我定的方式”）；路由器自动切不写。
+          // mode 与 pin 在同一次 writeSessionMeta 里落盘，重载后不会只生效一半。
+          await writeSessionMeta(dataHome, sessionId, {
+            mode: staged.mode.id,
+            ...(switchOptions.pin ? { pinnedMode: staged.mode.id } : {}),
+          })
+        },
+      })
+      return {
+        sessionId: next.sessionId,
+        mode: next.mode.id,
+        ...(switchOptions.pin ? { pinnedMode: next.mode.id } : {}),
+      }
     },
-    routeMode: async (message, context, surfaces) => await routeModeIntent(sessionHost.active, dataHome, message, context, surfaces),
+    routeMode: async (sessionId, message, context, surfaces) => {
+      const harness = sessionHost.get(sessionId)
+      if (harness === undefined) throw new Error(`session "${sessionId}" is not open`)
+      return await routeModeIntent(harness, dataHome, message, context, surfaces)
+    },
     clearSessions: async () => {
       // 先建好新的空会话，再释放旧 host 与删除旧记录；新会话不在待删列表里。
       const rows = await listSessions(dataHome)

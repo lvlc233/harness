@@ -1,4 +1,4 @@
-/**
+﻿/**
  * harness HTTP API：只处理 `/api/*`，不拥有页面、端口或 harness 组装。
  *
  * 客户端（Web/桌面/SDK）可以复用这些路由；鉴权、并发与 SSE 生命周期都在
@@ -845,6 +845,10 @@ export interface ModeRouteResult {
     plan?: boolean
     /** 会话的 Agent 模式 id。 */
     mode?: string
+    /** 会话级模式切换策略；省略表示跟随宿主默认。 */
+    switchPolicy?: 'hybrid' | 'dynamic'
+    /** 用户显式固定的模式；省略表示跟随策略路由。 */
+    pinnedMode?: string
   }[]>
   /**
    * 会话全文搜索；提供时启用 `GET /api/sessions/search?q=&limit=`。
@@ -866,9 +870,43 @@ export interface ModeRouteResult {
    * 在已达成的同一会话上切换 Agent 模式；提供时启用 `POST /api/session/mode`。
    *
    * 调用方保证当前没有在跑的一轮。实现负责释放旧 harness 并用同一个会话恢复新
-   * 模式；会话数据不丢。
+   * 模式；会话数据不丢。`pin` 表示这次切换是用户显式动作（要把会话固定到新
+   * 方式）；路由器自动切方式时是 false，不能把自动判定变成 pin。
    */
-  readonly switchMode?: (mode: string) => Promise<{ sessionId: string; mode: string }>
+  readonly switchMode?: (
+    sessionId: string,
+    mode: string,
+    options: { readonly pin: boolean },
+  ) => Promise<{ sessionId: string; mode: string; pinnedMode?: string }>
+  /** 宿主级默认模式切换策略；会话没有覆盖时用它。 */
+  readonly defaultSwitchPolicy?: 'hybrid' | 'dynamic'
+  /**
+   * 读会话的模式策略与固定方式；提供时 `GET /api/session` 带这两个字段。
+   *
+   * 省略的字段表示会话没有覆盖；客户端不把缺字段当成默认值。
+   */
+  readonly readSessionPolicy?: (sessionId: string) => Promise<{
+    switchPolicy?: 'hybrid' | 'dynamic'
+    pinnedMode?: string
+  }>
+  /**
+   * 写会话级的模式切换策略；提供时启用 `POST /api/session/policy`。
+   *
+   * 元数据是独立原子写，立即落盘；只影响下一次判定，不追改正在跑的轮。
+   */
+  readonly setSessionPolicy?: (
+    sessionId: string,
+    policy: 'hybrid' | 'dynamic',
+  ) => Promise<{ switchPolicy: 'hybrid' | 'dynamic' }>
+  /**
+   * 固定或清除会话的固定方式；提供时启用 `POST /api/session/pin`。
+   *
+   * `null` 表示清除固定；固定一个与当前方式不同的模式等于切换方式，实现必须拒绝。
+   */
+  readonly setSessionPin?: (
+    sessionId: string,
+    mode: string | null,
+  ) => Promise<{ pinnedMode?: string }>
   /**
    * 判定一条用户消息应该由哪个 Agent 模式接；提供时启用 `POST /api/session/route`。
    *
@@ -878,6 +916,7 @@ export interface ModeRouteResult {
    * 请求可以返回 `ui: { kind: 'open-surface', surface }`。
    */
   readonly routeMode?: (
+    sessionId: string,
     message: string,
     context?: string,
     surfaces?: readonly { readonly id: string; readonly title: string }[],
@@ -1065,6 +1104,14 @@ function json(response: ServerResponse, status: number, value: unknown): void {
   response.end(JSON.stringify(value) + '\n')
 }
 
+/** 会话正忙：模式切换/路由/开轮共用同一个会话级判定。 */
+class SessionBusyError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'SessionBusyError'
+  }
+}
+
 /**
  * 创建 API 处理器。
  * @param options - harness、目录、鉴权与大小限制。
@@ -1076,6 +1123,30 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
   const maxBodyBytes = options.maxBodyBytes ?? 1024 * 1024
   const authorize = options.authorize ?? (() => true)
   const busySessions = new Set<string>()
+  // 会话级串行队列：busy 检查 + busy 置位 / 模式切换 / 路由判定必须原子。
+  // 没有这把锁时两个请求都能先看到“空闲”再各自动作（TOCTOU），dispose 正在跑的轮。
+  const sessionQueues = new Map<string, Promise<unknown>>()
+
+  /**
+   * 在某个会话的临界区里执行一次动作。
+   * @param sessionId - 会话 id。
+   * @param task - 临界区动作。
+   * @returns 动作结果。
+   */
+  const withSessionLock = async <T>(sessionId: string, task: () => Promise<T>): Promise<T> => {
+    const previous = sessionQueues.get(sessionId) ?? Promise.resolve()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const tail = previous.then(() => gate, () => gate)
+    sessionQueues.set(sessionId, tail)
+    await previous.catch(() => undefined)
+    try {
+      return await task()
+    } finally {
+      release()
+      if (sessionQueues.get(sessionId) === tail) sessionQueues.delete(sessionId)
+    }
+  }
 
   /**
    * 从 header 或 query 取请求指定的会话 id。
@@ -1113,13 +1184,8 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       json(response, 404, { error: 'session not open' })
       return
     }
-    if (busySessions.has(harness.sessionId)) {
-      // 忙碌时不再只回 409：调用方应改用 queue（下一条消息）或 steer（当前轮下一步）。
-      json(response, 409, {
-        error: 'agent is busy; queue the message with POST /api/session/queue or inject it into the running turn with POST /api/session/steer',
-      })
-      return
-    }
+    const requestedId = harness.sessionId
+    if (process.env.DEBUG_CHAT === '1') process.stderr.write('chat:resolved\\n')
     let message: string
     let blocks: readonly ChatRequestBlock[] | undefined
     try {
@@ -1145,13 +1211,41 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       return
     }
 
-    busySessions.add(harness.sessionId)
+    if (process.env.DEBUG_CHAT === '1') process.stderr.write('chat:body-parsed\\n')
+    let active: Harness
+    try {
+      active = await withSessionLock(requestedId, async () => {
+        // 锁内重新解析：模式切换可能刚把会话替换成新 harness。
+        const current = harnessForRequest(request, url)
+        if (current === undefined) throw new Error('session not open')
+        if (busySessions.has(current.sessionId)) {
+          // 忙碌时不再只回 409：调用方应改用 queue（下一条消息）或 steer（当前轮下一步）。
+          throw new SessionBusyError(
+            'agent is busy; queue the message with POST /api/session/queue or inject it into the running turn with POST /api/session/steer',
+          )
+        }
+        busySessions.add(current.sessionId)
+        return current
+      })
+    } catch (error) {
+      if (error instanceof SessionBusyError) {
+        json(response, 409, { error: error.message })
+        return
+      }
+      if (error instanceof Error && error.message === 'session not open') {
+        json(response, 404, { error: 'session not open' })
+        return
+      }
+      throw error
+    }
+    if (process.env.DEBUG_CHAT === '1') process.stderr.write('chat:locked\\n')
     try {
     response.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
       'cache-control': 'no-cache',
       connection: 'keep-alive',
     })
+    response.flushHeaders()
     const disposers: Array<() => void> = []
     let finished = false
     const onClose = (): void => {
@@ -1165,7 +1259,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     }
     response.on('close', onClose)
     const offApproval = options.approvalBroker?.onPrompt((prompt) => {
-      if (!finished && (prompt.sessionId === undefined || prompt.sessionId === harness.sessionId)) {
+      if (!finished && (prompt.sessionId === undefined || prompt.sessionId === active.sessionId)) {
         sse(response, 'approval', prompt)
       }
     })
@@ -1436,6 +1530,8 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             plan: harness.planning,
             // 会话的 Agent 模式 id：模式本身不是可变状态，客户端只拿 id 展示与选择。
             mode: harness.mode.id,
+            ...(options.defaultSwitchPolicy === undefined ? {} : { defaultSwitchPolicy: options.defaultSwitchPolicy }),
+            ...(options.readSessionPolicy === undefined ? {} : await options.readSessionPolicy(harness.sessionId)),
             ...budgetFields(harness),
           })
           return
@@ -1513,38 +1609,129 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           return
         }
         if (request.method === 'POST' && url.pathname === '/api/session/mode' && options.switchMode !== undefined) {
-          // 模式切换要重建 harness；有正在跑的一轮时拒绝，避免把执行中的上下文换掉。
-          if (busySessions.has(getHarness().sessionId)) {
-            json(response, 409, { error: 'agent is busy; wait for the current turn to finish before switching mode' })
+          // 模式切换要重建 harness；按请求的 x-session-id 找到会话，不用宿主 active。
+          const requestedHarness = harnessForRequest(request, url)
+          if (requestedHarness === undefined) {
+            json(response, 404, { error: 'session not open' })
             return
           }
           let mode: string
+          let pin = false
           try {
             const text = (await bodyOf(request, maxBodyBytes)).trim()
             if (text === '') {
               json(response, 400, { error: 'body must be { "mode": "<id>" }' })
               return
             }
-            const parsed = JSON.parse(text) as { mode?: unknown }
+            const parsed = JSON.parse(text) as { mode?: unknown; pin?: unknown }
             if (typeof parsed.mode !== 'string' || parsed.mode.trim() === '') {
               json(response, 400, { error: 'mode must be a non-empty string' })
               return
             }
+            if (parsed.pin !== undefined && typeof parsed.pin !== 'boolean') {
+              json(response, 400, { error: 'pin must be a boolean or omitted' })
+              return
+            }
             mode = parsed.mode.trim()
+            pin = parsed.pin === true
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          const switchMode = options.switchMode
+          try {
+            // busy 检查 + 模式切换在同一把会话锁里：聊天请求不可能在这里插进来开轮，
+            // 也不会把正在跑的轮 dispose 掉。
+            const result = await withSessionLock(requestedHarness.sessionId, async () => {
+              if (busySessions.has(requestedHarness.sessionId)) {
+                throw new SessionBusyError('agent is busy; wait for the current turn to finish before switching mode')
+              }
+              return await switchMode(requestedHarness.sessionId, mode, { pin })
+            })
+            json(response, 200, result)
+          } catch (error) {
+            if (error instanceof SessionBusyError) {
+              json(response, 409, { error: error.message })
+              return
+            }
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/session/policy' && options.setSessionPolicy !== undefined) {
+          // 策略是元数据：运行中也能写，只影响下一次判定，不追改正在跑的轮。
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          let policy: 'hybrid' | 'dynamic'
+          try {
+            const text = (await bodyOf(request, maxBodyBytes)).trim()
+            if (text === '') {
+              json(response, 400, { error: 'body must be { "policy": "hybrid" | "dynamic" }' })
+              return
+            }
+            const parsed = JSON.parse(text) as { policy?: unknown }
+            if (parsed.policy !== 'hybrid' && parsed.policy !== 'dynamic') {
+              json(response, 400, { error: 'policy must be "hybrid" or "dynamic"' })
+              return
+            }
+            policy = parsed.policy
           } catch (error) {
             json(response, 400, { error: error instanceof Error ? error.message : String(error) })
             return
           }
           try {
-            json(response, 200, await options.switchMode(mode))
+            json(response, 200, { sessionId: harness.sessionId, ...await options.setSessionPolicy(harness.sessionId, policy) })
           } catch (error) {
             json(response, 500, { error: error instanceof Error ? error.message : String(error) })
           }
           return
         }
+        if (request.method === 'POST' && url.pathname === '/api/session/pin' && options.setSessionPin !== undefined) {
+          // 固定/清除固定方式只写元数据；固定成另一种方式属于切换方式，走 /api/session/mode。
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          let mode: string | null
+          try {
+            const text = (await bodyOf(request, maxBodyBytes)).trim()
+            if (text === '') {
+              json(response, 400, { error: 'body must be { "mode": "<id>" | null }' })
+              return
+            }
+            const parsed = JSON.parse(text) as { mode?: unknown }
+            if (parsed.mode === null) {
+              mode = null
+            } else if (typeof parsed.mode === 'string' && parsed.mode.trim() !== '') {
+              mode = parsed.mode.trim()
+            } else {
+              json(response, 400, { error: 'mode must be a non-empty string or null' })
+              return
+            }
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          try {
+            json(response, 200, { sessionId: harness.sessionId, ...await options.setSessionPin(harness.sessionId, mode) })
+          } catch (error) {
+            // 固定成非当前方式是请求语义错误（等价于切换方式），按 400 回给调用方。
+            if (error instanceof Error && /is a mode switch/.test(error.message)) {
+              json(response, 400, { error: error.message })
+              return
+            }
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
         if (request.method === 'POST' && url.pathname === '/api/session/route' && options.routeMode !== undefined) {
-          if (busySessions.has(getHarness().sessionId)) {
-            json(response, 409, { error: 'agent is busy; wait for the current turn to finish before routing' })
+          const routedHarness = harnessForRequest(request, url)
+          if (routedHarness === undefined) {
+            json(response, 404, { error: 'session not open' })
             return
           }
           let message: string
@@ -1595,7 +1782,12 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             return
           }
           try {
-            const routed = await options.routeMode(message, context, surfaces)
+            const routed = await withSessionLock(routedHarness.sessionId, async () => {
+              if (busySessions.has(routedHarness.sessionId)) {
+                throw new SessionBusyError('agent is busy; wait for the current turn to finish before routing')
+              }
+              return await options.routeMode!(routedHarness.sessionId, message, context, surfaces)
+            })
             if (typeof routed.mode !== 'string' || routed.mode.trim() === '') {
               json(response, 500, { error: 'mode router returned an empty mode' })
               return
@@ -2444,3 +2636,4 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     },
   }
 }
+
