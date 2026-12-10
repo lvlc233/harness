@@ -51,7 +51,10 @@ npm run chat -- profile sync --profile coder
 npm run chat -- profile list --profile coder
 npm run chat -- profile remove @scope/bundle-x --profile coder
 npm run chat -- attachments gc --profile coder
-npm run chat -- run "explain the build" --json
+npm run chat -- up
+npm run chat -- up --port 4190 --no-browser
+npm run chat -- run "explain the build"
+npm run chat -- run "explain the build" --json   # one JSON event per line
 npm run chat -- rpc --home .harness
 npm run chat -- browser open https://example.com/
 npm run chat -- browser open https://example.com/ --json
@@ -59,6 +62,41 @@ npm run chat -- browser shot https://example.com/ --out example.png
 ```
 
 Set `DEEPSEEK_API_KEY` before the first real turn. `AGENTS.md` files from the working directory and its ancestors are loaded into the system prompt. The agent can read/write files and asks before each shell command.
+
+### Product startup
+
+`new-harness up` (here `npm run chat -- up`) starts the whole product in one process tree and stays in the foreground:
+
+- it reads `<home>/supervisor/supervisor.lock`: when the lock names a live process the control plane is already running for that home and is left alone, otherwise it starts `new-harness-supervisor up` for the home;
+- it starts `new-harness-web` on `--port`, waits for both entries to print their ready lines, then prints the address and opens the default browser.
+
+When something already answers on `--port`, `up` starts nothing and only prints/opens the address; when only the control plane is missing it starts just that. Ctrl+C / SIGTERM stops the entries it started: each gets a grace period to shut down on the signal, then the whole process tree is ended (on Windows `taskkill /T /F`, so the hostd started by the supervisor goes with it). If either entry exits on its own, `up` stops the rest and exits 1; a tree it could not stop is reported and also exits 1.
+
+| Option | Meaning |
+|---|---|
+| `--port <n>` | web shell port, default 4173; `0` lets the web shell pick a free one |
+| `--home <dir>` | base home shared by the supervisor and the web shell, default `.harness` |
+| `--control-port <n>` | control port of the supervisor it starts, default 4178 |
+| `--hostd-port <n>` | hostd port of that supervisor, default 4175; its candidate and preview ports derive from it |
+| `--no-browser` | do not open a browser once the address is ready |
+| `--model <name>` | model name passed to the web shell |
+
+`up` never builds or bootstraps a release artifact: a home without `<home>/supervisor/state.json` and a current world makes the supervisor fail and name the `bootstrap` command. It also reads no `env` file, so gateway variables come from the process environment it inherits.
+
+### Machine-readable run
+
+`run --json` writes one JSON object per line and nothing else on stdout (diagnostics go to stderr); plain `run` is unchanged and still prints the final text.
+
+| Event | Shape |
+|---|---|
+| `delta` | `{ "type": "delta", "text": "…" }` — one model text increment |
+| `tool` | call `{ "type": "tool", "phase": "call", "callId", "name", "arguments" }`; result `{ "type": "tool", "phase": "result", "callId", "content", "isError" }` |
+| `present` | `{ "type": "present", "ok": true, "by", "reason", "form", "blocks" }` or `{ "type": "present", "ok": false, "error" }` |
+| `action` | `{ "type": "action", "ok": true, "action", "title", "args", "receipt"?, "result"?, "stateVersion"? }` or `{ "type": "action", "ok": false, "error" }` |
+| `error` | `{ "type": "error", "message" }` |
+| `done` | `{ "type": "done", "ok", "exitCode", "text", "sessionId"? }` — final assistant text and exit status |
+
+Every run ends with `done`; a failed turn writes `error` first, `done` carries `ok:false` and `exitCode:1`, and the process exits 1. Only events written by this turn are emitted, so `--resume` does not replay history.
 
 ### Profile entries
 

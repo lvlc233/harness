@@ -1,4 +1,4 @@
-﻿/**
+/**
  * supervisor：独立的 world 监护进程。
  *
  * 它拥有 `state.json` 里的 world 指针：current/previous 各是一份 release
@@ -47,6 +47,8 @@ import type { PreviewShell } from './preview-shell.ts'
 import { createWorktree, listWorktrees, removeWorktree, WorktreeError } from './worktree.ts'
 import { buildShellArtifact, buildWorldArtifact, BuildError, defaultBuildCommand, DEFAULT_BUILD_OUTPUT, DEFAULT_BUILD_TIMEOUT_MS, runChildProcess } from './build.ts'
 import type { BuildArtifactResult } from './build.ts'
+import { RolloutError, syncRepoWorkingTree } from './rollout.ts'
+import type { RolloutResult, RolloutRelease, RolloutStep } from './rollout.ts'
 import { readReleaseIdentity } from '../../../packages/release/src/index.ts'
 
 /** 默认 boot 超时：30 秒。 */
@@ -206,6 +208,11 @@ export interface Supervisor {
   createShellCandidate(request: CandidateRequest): Promise<CandidateRef>
   /** 从候选 worktree 构建 artifact；kind 缺省 shell。 */
   buildFromWorktree(selector: string, kind?: 'shell' | 'world'): Promise<BuildArtifactResult>
+  /**
+   * 把 live repo 的当前工作区发布成 current release：先 world 后 shell，
+   * 每一种变更各走 build → candidate → keep。
+   */
+  rolloutFromRepo(request: { readonly repo: string; readonly home: string }): Promise<RolloutResult>
   /** agent 自动自我修改：worktree → 子 agent → build → candidate。 */
   selfModify(request: {
     readonly instruction: string
@@ -815,6 +822,20 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
             : 500
       return { status, body: { error: { code: error.code, message: error.message } } }
     }
+    if (error instanceof RolloutError) {
+      // 步骤名与已完成步骤随错误体返回，调用方能判断失败停在哪、已切到哪个 release。
+      return {
+        status: 500,
+        body: {
+          error: {
+            code: error.code,
+            message: error.message,
+            step: error.step,
+            completed: error.completed,
+          },
+        },
+      }
+    }
     if (error instanceof WorktreeError) {
       const status = error.code === 'worktree-unknown'
         ? 404
@@ -1020,12 +1041,17 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
   }
 
   /**
-   * 在候选 worktree 里构建 artifact。
+   * 在候选 worktree 里构建 artifact；调用方必须已经持有串行链。
    * @param selector - worktree id 或路径。
    * @param kind - 'shell' 构建 Studio 壳；'world' 构建 hostd 源码 artifact。
+   * @param options - `allowSameHostd`：world 内容与 current 相同时返回结果而不是失败。
    * @returns 构建结果。
    */
-  const buildFromWorktree = async (selector: string, kind: 'shell' | 'world' = 'shell'): Promise<BuildArtifactResult> => await run(async () => {
+  const buildArtifact = async (
+    selector: string,
+    kind: 'shell' | 'world' = 'shell',
+    options?: { readonly allowSameHostd?: boolean },
+  ): Promise<BuildArtifactResult> => {
     if (closed) throw new SupervisorError('shutting-down', 'supervisor is shutting down')
     const currentWorld = state.current
     if (currentWorld === null) throw new SupervisorError('no-current', 'supervisor has no current world to compare against')
@@ -1041,6 +1067,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
           ...(hostdCheckCommand === undefined ? {} : { checkCommand: hostdCheckCommand }),
           timeoutMs: buildTimeoutMs,
           nodeModulesSource,
+          ...(options?.allowSameHostd === true ? { allowSameHostd: true } : {}),
         })
         : await buildShellArtifact({
           home,
@@ -1060,14 +1087,23 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     }
     await journal({ at: Date.now(), action: 'build', outcome: 'switched', to: built.releaseId })
     return built
-  })
+  }
 
   /**
-   * 创建一个 Studio 壳候选（B：只换 artifact 的壳，hostd/home 不动）。
+   * 在候选 worktree 里构建 artifact。
+   * @param selector - worktree id 或路径。
+   * @param kind - 'shell' 构建 Studio 壳；'world' 构建 hostd 源码 artifact。
+   * @returns 构建结果。
+   */
+  const buildFromWorktree = async (selector: string, kind: 'shell' | 'world' = 'shell'): Promise<BuildArtifactResult> =>
+    await run(async () => await buildArtifact(selector, kind))
+
+  /**
+   * 创建一个 Studio 壳候选；调用方必须已经持有串行链。
    * @param request - 候选 artifact。
    * @returns 候选引用。
    */
-  const createShellCandidate = async (request: CandidateRequest): Promise<CandidateRef> => await run(async () => {
+  const createShellCandidateNow = async (request: CandidateRequest): Promise<CandidateRef> => {
     if (closed) throw new SupervisorError('shutting-down', 'supervisor is shutting down')
     if (state.candidate !== undefined) {
       throw new SupervisorError('candidate-exists', `candidate ${state.candidate.id} is already preparing; keep or cancel it first`)
@@ -1094,14 +1130,22 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     await writeSupervisorState(home, state)
     await journal({ at: Date.now(), action: 'candidate', outcome: 'switched', to: release.releaseId })
     return candidateRef
-  })
+  }
 
   /**
-   * 创建一个 world 候选：候选 hostd 跑在空的 scratch home 上，不复制、不冻结 live。
+   * 创建一个 Studio 壳候选（B：只换 artifact 的壳，hostd/home 不动）。
    * @param request - 候选 artifact。
    * @returns 候选引用。
    */
-  const createCandidate = async (request: CandidateRequest): Promise<CandidateRef> => await run(async () => {
+  const createShellCandidate = async (request: CandidateRequest): Promise<CandidateRef> =>
+    await run(async () => await createShellCandidateNow(request))
+
+  /**
+   * 创建一个 world 候选；调用方必须已经持有串行链。候选 hostd 跑在空的 scratch home 上，不复制、不冻结 live。
+   * @param request - 候选 artifact。
+   * @returns 候选引用。
+   */
+  const createCandidateNow = async (request: CandidateRequest): Promise<CandidateRef> => {
     if (closed) throw new SupervisorError('shutting-down', 'supervisor is shutting down')
     if (state.candidate !== undefined) {
       throw new SupervisorError('candidate-exists', `candidate ${state.candidate.id} is already preparing; keep or cancel it first`)
@@ -1157,13 +1201,21 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     await writeSupervisorState(home, state)
     await journal({ at: Date.now(), action: 'candidate', outcome: 'switched', to: release.releaseId })
     return candidateRef
-  })
+  }
 
   /**
-   * 保留候选：切 current 到候选 artifact；world 候选用 live home 启动新 current。
+   * 创建一个 world 候选：候选 hostd 跑在空的 scratch home 上，不复制、不冻结 live。
+   * @param request - 候选 artifact。
+   * @returns 候选引用。
+   */
+  const createCandidate = async (request: CandidateRequest): Promise<CandidateRef> =>
+    await run(async () => await createCandidateNow(request))
+
+  /**
+   * 保留候选；调用方必须已经持有串行链。切 current 到候选 artifact；world 候选用 live home 启动新 current。
    * @returns 切换后的 current 与 previous。
    */
-  const keepCandidate = async (): Promise<{ current: WorldRef; previous: WorldRef | null }> => await run(async () => {
+  const keepCandidateNow = async (): Promise<{ current: WorldRef; previous: WorldRef | null }> => {
     if (closed) throw new SupervisorError('shutting-down', 'supervisor is shutting down')
     const candidate = state.candidate
     if (candidate === undefined) throw new SupervisorError('no-candidate', 'no candidate is preparing')
@@ -1254,6 +1306,96 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
         'boot-failed',
         `new current failed to boot (${failure}); current pointer was restored to ${oldCurrent.releaseId.slice(0, 8)}`,
       )
+    }
+  }
+
+  /**
+   * 保留候选：切 current 到候选 artifact；world 候选用 live home 启动新 current。
+   * @returns 切换后的 current 与 previous。
+   */
+  const keepCandidate = async (): Promise<{ current: WorldRef; previous: WorldRef | null }> =>
+    await run(async () => await keepCandidateNow())
+
+  /**
+   * 执行 rollout 的一个步骤；失败时带上步骤名与已完成步骤。
+   * @param step - 步骤名。
+   * @param completed - 已完成步骤，成功后就地追加。
+   * @param task - 步骤动作。
+   * @returns 步骤结果。
+   */
+  const rolloutStep = async <T>(step: RolloutStep, completed: RolloutStep[], task: () => Promise<T>): Promise<T> => {
+    try {
+      const result = await task()
+      completed.push(step)
+      return result
+    } catch (error) {
+      throw error instanceof RolloutError ? error : new RolloutError(step, completed, error)
+    }
+  }
+
+  /**
+   * 把 live repo 的当前工作区发布成 current：先 world 后 shell，每种变更各自
+   * build → candidate → keep。
+   *
+   * 是否发布由构建产物与 current 的内容身份决定：world 构建比较 hostd 内容，
+   * shell 构建比较壳内容；相同就不建候选、不切指针。world 在前，所以 world
+   * 构建沿用当前壳、shell 构建沿用新 world。
+   *
+   * 任一步失败都不切换 current（此前已经 keep 的步骤保留，错误里列出已完成的步骤）。
+   * @param request - 目标 home 与 repo；必须就是本 supervisor 的 live home/repo。
+   * @returns 发布结果。
+   */
+  const rolloutFromRepo = async (request: { readonly repo: string; readonly home: string }): Promise<RolloutResult> => await run(async () => {
+    if (closed) throw new SupervisorError('shutting-down', 'supervisor is shutting down')
+    if (state.candidate !== undefined) {
+      throw new SupervisorError('candidate-exists', `candidate ${state.candidate.id} is already preparing; keep or cancel it first`)
+    }
+    const startCurrent = state.current
+    if (startCurrent === null) throw new SupervisorError('no-current', 'supervisor has no current world')
+    const requestedHome = resolve(request.home)
+    if (requestedHome !== home) {
+      throw new SupervisorError('invalid-request', `rollout target home ${requestedHome} is not this supervisor's home ${home}`)
+    }
+    const requestedRepo = resolve(request.repo)
+    if (requestedRepo !== repo) {
+      throw new SupervisorError('invalid-request', `rollout target repo ${requestedRepo} is not this supervisor's live repo ${repo}`)
+    }
+    const completed: RolloutStep[] = []
+    const worktree = await rolloutStep('worktree', completed, () =>
+      createWorktree({ home, repo, id: `rollout-${randomUUID().slice(0, 8)}` }))
+    await rolloutStep('sync', completed, () => syncRepoWorkingTree(repo, worktree.path))
+    const releases: RolloutRelease[] = []
+    let current = startCurrent
+    const world = await rolloutStep('world-build', completed, async () => {
+      const result = await buildArtifact(worktree.id, 'world', { allowSameHostd: true })
+      // hostd 内容与 current 相同：这份构建不是要发布的 world，删掉重复 artifact。
+      if (result.sameHostd === true) await removeLinkedTree(result.artifactDir)
+      return result
+    })
+    if (world.sameHostd !== true) {
+      await rolloutStep('world-candidate', completed, () => createCandidateNow({ from: world.artifactDir }))
+      const kept = await rolloutStep('world-keep', completed, () => keepCandidateNow())
+      current = kept.current
+      releases.push({ kind: 'world', releaseId: world.releaseId, artifactDir: world.artifactDir })
+    }
+    const shell = await rolloutStep('shell-build', completed, async () => {
+      const result = await buildArtifact(worktree.id, 'shell')
+      // 壳内容与 current 相同：不是有效候选，删掉重复 artifact。
+      if (result.sameShell) await removeLinkedTree(result.artifactDir)
+      return result
+    })
+    if (!shell.sameShell) {
+      await rolloutStep('shell-candidate', completed, () => createShellCandidateNow({ from: shell.artifactDir }))
+      const kept = await rolloutStep('shell-keep', completed, () => keepCandidateNow())
+      current = kept.current
+      releases.push({ kind: 'shell', releaseId: shell.releaseId, artifactDir: shell.artifactDir })
+    }
+    return {
+      shellChanged: releases.some((release) => release.kind === 'shell'),
+      worldChanged: releases.some((release) => release.kind === 'world'),
+      releases,
+      current,
+      worktree: { id: worktree.id, path: worktree.path },
     }
   })
 
@@ -1424,6 +1566,19 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
         })
         return
       }
+      if (path === '/rollout' && method === 'POST') {
+        const body = await readBody(request)
+        const repo = body.repo
+        const targetHome = body.home
+        if (typeof repo !== 'string' || repo === '') {
+          throw new SupervisorError('invalid-request', 'rollout needs repo: <dir>')
+        }
+        if (typeof targetHome !== 'string' || targetHome === '') {
+          throw new SupervisorError('invalid-request', 'rollout needs home: <dir>')
+        }
+        sendJson(response, 200, await rolloutFromRepo({ repo, home: targetHome }))
+        return
+      }
       if (path === '/build' && method === 'POST') {
         const body = await readBody(request)
         const fromWorktree = body.fromWorktree
@@ -1566,6 +1721,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     createCandidate,
     createShellCandidate,
     buildFromWorktree,
+    rolloutFromRepo,
     selfModify,
     keepCandidate,
     cancelCandidate,
@@ -1635,4 +1791,6 @@ export { SupervisorError, appendJournal, readSupervisorState, writeSupervisorSta
 export type { CandidateRef, JournalEntry, SupervisorErrorCode, SupervisorState, WorldRef } from './state.ts'
 export { describeRelease, scanReleaseRoot } from './release.ts'
 export type { ReleaseRef, ReleaseRootScan } from './release.ts'
+export { RolloutError, syncRepoWorkingTree } from './rollout.ts'
+export type { RolloutRelease, RolloutResult, RolloutStep } from './rollout.ts'
 

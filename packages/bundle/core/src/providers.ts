@@ -2,8 +2,8 @@
  * provider 装配：按内置描述符挂载三个 provider，应用 `<home>/llm.json` 配置。
  *
  * 顺序固定为「读取配置 → 挂载描述符 → 逐 provider configure」：挂载只建立
- * provider 身份与发现/能力钩子，配置里的 baseURL、密钥环境变量名、默认生成参数
- * 与失败策略 `policy` 在 configure 时生效。模型目录不在这里建立，只由
+ * provider 身份与发现/能力钩子，配置里的 baseURL、密钥环境变量名、额外请求头、
+ * 默认生成参数与失败策略 `policy` 在 configure 时生效。模型目录不在这里建立，只由
  * `ctx.llm.refreshModels()` 从端点发现后填充。
  *
  * 重试、fallback 与限流不再由这里包装 provider：它们记在 provider 配置的
@@ -207,6 +207,7 @@ export function applyProviderConfigs(
       ...(config.baseURL === undefined ? {} : { baseURL: config.baseURL }),
       ...(config.apiKey === undefined ? {} : { apiKey: config.apiKey }),
       ...(config.apiKeyEnv === undefined ? {} : { apiKeyEnv: config.apiKeyEnv }),
+      ...(config.headers === undefined ? {} : { headers: config.headers }),
       ...(config.reasoningEffort === undefined ? {} : { reasoningEffort: config.reasoningEffort }),
       ...(config.maxTokens === undefined ? {} : { maxTokens: config.maxTokens }),
       ...(config.temperature === undefined ? {} : { temperature: config.temperature }),

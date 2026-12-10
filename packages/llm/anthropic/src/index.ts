@@ -462,9 +462,10 @@ export class AnthropicProvider implements LlmProvider {
   readonly #baseUrl: string
   readonly #version: string
   readonly #fetch: typeof fetch | undefined
+  readonly #headers: Readonly<Record<string, string>>
 
   /**
-   * @param options - key、base URL、API 版本与可注入的 fetch。
+   * @param options - key、base URL、API 版本、额外请求头与可注入的 fetch。
    */
   constructor(options: AnthropicOptions = {}) {
     this.#apiKey = options.apiKey
@@ -472,6 +473,7 @@ export class AnthropicProvider implements LlmProvider {
     this.#baseUrl = (options.baseUrl ?? 'https://api.anthropic.com').replace(/\/+$/, '')
     this.#version = options.version ?? '2023-06-01'
     this.#fetch = options.fetch
+    this.#headers = options.headers ?? {}
   }
 
   /**
@@ -502,6 +504,7 @@ export class AnthropicProvider implements LlmProvider {
           'content-type': 'application/json',
           'x-api-key': apiKey,
           'anthropic-version': this.#version,
+          ...this.#headers,
         },
         body: JSON.stringify({
           model: request.route.model,
@@ -656,7 +659,7 @@ export class AnthropicProvider implements LlmProvider {
 
 /**
  * 便捷构造 Anthropic provider。
- * @param options - key、base URL、API 版本与可注入的 fetch。
+ * @param options - key、base URL、API 版本、额外请求头与可注入的 fetch。
  * @returns 新的 provider。
  */
 export function createAnthropicProvider(options: AnthropicOptions = {}): LlmProvider {
@@ -670,7 +673,8 @@ export function createAnthropicProvider(options: AnthropicOptions = {}): LlmProv
  * apiKey 取 `options.apiKey`（宿主入口显式传入）、`config.apiKey`（配置面存下的
  * 凭据）、`config.apiKeyEnv` 指定的环境变量、描述里的第一个密钥环境变量；
  * `apiKeyEnv` 只当环境变量名用，密钥环境变量名同时传给 provider，用于缺 key 时
- * 的报错文本。配置合法性由 registry 的 `mountProvider()`/`configure()` 负责，
+ * 的报错文本。`config.headers` 原样作为额外请求头，真正调用与模型发现都带上。
+ * 配置合法性由 registry 的 `mountProvider()`/`configure()` 负责，
  * 这里不再重复校验。
  * @param input - 本次调用的 route 与当前生效的配置。
  * @param options - 显式 apiKey 与可注入的 fetch（测试用）。
@@ -691,6 +695,7 @@ export function createAnthropicProviderFromConfig(
       ?? anthropicDescriptor.defaultBaseURL
       ?? 'https://api.anthropic.com',
     ...(apiKey === undefined ? {} : { apiKey }),
+    ...(input.config.headers === undefined ? {} : { headers: input.config.headers }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
   })
 }
@@ -728,6 +733,7 @@ export async function probeAnthropicModels(
       headers: {
         'x-api-key': apiKey,
         'anthropic-version': version,
+        ...options.headers,
       },
       signal: AbortSignal.timeout(timeoutMs),
     })
@@ -764,7 +770,8 @@ export async function probeAnthropicModels(
  *
  * baseURL 与密钥环境变量的解析顺序与
  * {@link createAnthropicProviderFromConfig} 一致，因此探测和真正调用走同一个
- * 端点。`options` 里的 apiKey、fetch 与 timeoutMs 只用于宿主固定 key、
+ * 端点；`config.headers` 同样带上，网关要求的自定义头对发现也生效。
+ * `options` 里的 apiKey、fetch 与 timeoutMs 只用于宿主固定 key、
  * 离线测试或调整探测超时。
  * @param input - 探测目标的路由（只有 provider）与当前生效的配置。
  * @param options - 显式 apiKey、可注入的 fetch（测试用）与探测超时。
@@ -785,6 +792,7 @@ export function probeAnthropicModelsFromConfig(
       ?? anthropicDescriptor.defaultBaseURL
       ?? 'https://api.anthropic.com',
     ...(apiKey === undefined ? {} : { apiKey }),
+    ...(input.config.headers === undefined ? {} : { headers: input.config.headers }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
   })

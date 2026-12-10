@@ -50,7 +50,10 @@ npm run chat -- profile sync --profile coder
 npm run chat -- profile list --profile coder
 npm run chat -- profile remove @scope/bundle-x --profile coder
 npm run chat -- attachments gc --profile coder
-npm run chat -- run "explain the build" --json
+npm run chat -- up
+npm run chat -- up --port 4190 --no-browser
+npm run chat -- run "explain the build"
+npm run chat -- run "explain the build" --json   # 每行一个 JSON 事件
 npm run chat -- rpc --home .harness
 npm run chat -- browser open https://example.com/
 npm run chat -- browser open https://example.com/ --json
@@ -58,6 +61,41 @@ npm run chat -- browser shot https://example.com/ --out example.png
 ```
 
 第一次真实对话前设置 `DEEPSEEK_API_KEY`。工作目录及其祖先的 `AGENTS.md` 会进入 system prompt。agent 可以读写文件，并在每次 shell 命令前询问。
+
+### 起整套产品
+
+`new-harness up`（本仓库里是 `npm run chat -- up`）在一条进程树里起整套产品，并在前台常驻：
+
+- 读 `<home>/supervisor/supervisor.lock`：锁上记的进程还活着，说明控制面已经在这个 home 上跑，不重复起；否则为这个 home 起 `new-harness-supervisor up`；
+- 在 `--port` 上起 `new-harness-web`，等两个入口都打印就绪行后打印地址，并用默认浏览器打开。
+
+`--port` 上已经有服务在听时什么都不起，只打印/打开地址；只缺控制面时只起控制面。Ctrl+C / SIGTERM 停掉它起的入口：先给它们一段按信号收尾的时间，超时后按进程树强制结束（Windows 用 `taskkill /T /F`，supervisor 拉起的 hostd 一起收掉）。任一入口先退出时，`up` 停掉其余入口并以退出码 1 结束；树收不干净时同样报错并以 1 结束。
+
+| 选项 | 含义 |
+|---|---|
+| `--port <n>` | web 壳端口，缺省 4173；`0` 由 web 挑一个空闲端口 |
+| `--home <dir>` | supervisor 与 web 共用的 base home，缺省 `.harness` |
+| `--control-port <n>` | 它起的 supervisor 的控制面端口，缺省 4178 |
+| `--hostd-port <n>` | 该 supervisor 的 hostd 端口，缺省 4175；候选与 preview 端口由它派生 |
+| `--no-browser` | 地址就绪后不打开浏览器 |
+| `--model <name>` | 传给 web 的模型名 |
+
+`up` 不构建、也不 bootstrap release artifact：home 里没有 `<home>/supervisor/state.json` 或 state 里没有 current 时，supervisor 直接失败并给出 `bootstrap` 命令。它也不读仓库根的 `env` 文件：网关变量来自它继承的进程环境。
+
+### 机器可读的 run
+
+`run --json` 一行写一个 JSON 对象，stdout 上没有别的输出（诊断走 stderr）；不带 `--json` 的 `run` 行为不变，仍打印最终正文。
+
+| 事件 | 形状 |
+|---|---|
+| `delta` | `{ "type": "delta", "text": "…" }`——一段模型正文增量 |
+| `tool` | 调用 `{ "type": "tool", "phase": "call", "callId", "name", "arguments" }`；结果 `{ "type": "tool", "phase": "result", "callId", "content", "isError" }` |
+| `present` | `{ "type": "present", "ok": true, "by", "reason", "form", "blocks" }` 或 `{ "type": "present", "ok": false, "error" }` |
+| `action` | `{ "type": "action", "ok": true, "action", "title", "args", "receipt"?, "result"?, "stateVersion"? }` 或 `{ "type": "action", "ok": false, "error" }` |
+| `error` | `{ "type": "error", "message" }` |
+| `done` | `{ "type": "done", "ok", "exitCode", "text", "sessionId"? }`——最终正文与退出状态 |
+
+每轮都以 `done` 收尾；轮次失败时先写 `error`，`done` 带 `ok:false` 与 `exitCode:1`，进程也以 1 退出。只输出本轮写入的事件，`--resume` 不会把历史事件重放一遍。
 
 ### Profile 入口
 

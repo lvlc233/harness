@@ -94,6 +94,13 @@ export interface BuildWorldRequest {
   readonly env?: NodeJS.ProcessEnv
   /** 时钟；缺省 Date.now。 */
   readonly now?: () => number
+  /**
+   * 允许 hostd 内容与 current 相同。
+   *
+   * 普通 build 用它判断“没有可迭代的 world”，因此默认拒绝；rollout 要把
+   * “构建出来与 current 相同”当成“world 没变”而不是失败，才显式打开。
+   */
+  readonly allowSameHostd?: boolean
 }
 
 /** 一次构建的结果。 */
@@ -112,6 +119,8 @@ export interface BuildArtifactResult {
   readonly logTail: readonly string[]
   /** 壳内容是否与 current 完全相同（相同则不是有效候选）。 */
   readonly sameShell: boolean
+  /** 构建出的 hostd 内容是否与 current 相同；只有 allowSameHostd 请求填这个字段。 */
+  readonly sameHostd?: boolean
 }
 
 /** 默认构建超时：180 秒。 */
@@ -473,7 +482,8 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { child.kill(sig)
         'built world artifact changed schema/bundle/buildRuntime; schema migration and toolchain changes are not part of a world candidate',
       )
     }
-    if (identity.releaseId === currentIdentity.releaseId) {
+    const sameHostd = identity.content.hostd === currentIdentity.content.hostd
+    if (sameHostd && request.allowSameHostd !== true) {
       throw new BuildError(
         'identity-mismatch',
         'built world artifact has the same hostd content as current; nothing to iterate on',
@@ -487,6 +497,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { child.kill(sig)
       durationMs: (request.now ?? Date.now)() - started,
       logTail: Object.freeze(tailOf(check.output)),
       sameShell: identity.content.shell === currentIdentity.content.shell,
+      ...(request.allowSameHostd === true ? { sameHostd } : {}),
     }
   } catch (error) {
     await removeLinkedTree(artifactDir)

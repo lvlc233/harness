@@ -34,6 +34,7 @@ npx tsx apps/supervisor/src/bin.ts bootstrap --home <home> --from <artifact-dir>
 npx tsx apps/supervisor/src/bin.ts candidate --from <artifact-dir> | --from-worktree <id>
 npx tsx apps/supervisor/src/bin.ts candidate-shell --from <artifact-dir> | --from-worktree <id>
 npx tsx apps/supervisor/src/bin.ts build --from-worktree <id> [--kind shell|world]
+npx tsx apps/supervisor/src/bin.ts rollout --from-repo [--repo <dir>] [--home <dir>]
 npx tsx apps/supervisor/src/bin.ts keep
 npx tsx apps/supervisor/src/bin.ts cancel
 npx tsx apps/supervisor/src/bin.ts rollback
@@ -52,7 +53,9 @@ npx tsx apps/supervisor/src/bin.ts stop
 | 候选预览（preview-shell） | 候选 + 1 | `--preview-port` |
 | 控制面 | 4178 | `--control-port` |
 
-`bootstrap` 写第一个指针；它不启动 `hostd`，并且要求 `--release-root` 下已经有一个 artifact。`candidate`、`candidate-shell`、`build`、`keep`、`cancel`、`rollback`、`status`、`current`、`previous`、`candidate`、`stop` 都向 `--control-port`（缺省 4178）的控制面发请求，不自己改指针。`worktree create|list|remove` 管理 `<home>/worktrees` 下的候选源码工作树。
+`bootstrap` 写第一个指针；它不启动 `hostd`，并且要求 `--release-root` 下已经有一个 artifact。`candidate`、`candidate-shell`、`build`、`rollout`、`keep`、`cancel`、`rollback`、`status`、`current`、`previous`、`candidate`、`stop` 都向 `--control-port`（缺省 4178）的控制面发请求，不自己改指针。`worktree create|list|remove` 管理 `<home>/worktrees` 下的候选源码工作树。
+
+`rollout --from-repo` 用一条命令把 live repo 的当前工作区发布成 current。它要求在跑的 supervisor，自己从不启动：`--home` 缺省取 `resolveHarnessHome(HARNESS_HOME, cwd)`，`--repo` 缺省当前目录，两者必须就是这个 supervisor 的 live home 与 repo。控制面从 repo HEAD 建候选 worktree，把未提交的工作区改动（修改、删除、重命名与未跟踪文件；被忽略的构建产物不搬）同步进去，再分别构建 world artifact 与 shell artifact，用构建产物的内容身份和 current 比较：hostd 内容与 current 相同的 world、壳内容与 current 相同的 shell 都丢弃，只有真实内容变化才成为 release。world 构建在前，沿用当前壳；shell 构建随后，沿用新 world。命令输出一行 JSON：`shellChanged`、`worldChanged`、`releases`（`kind`、`releaseId`、`artifactDir`）、结果的 `current`，以及本次用的 worktree。没有壳或 world 变更时成功返回空的 `releases`，`current` 不动。
 
 state 文件是 `<home>/supervisor/state.json`；锁是 `<home>/supervisor/supervisor.lock`。世界候选使用 `<candidateRoot>/<id>/home`（候选根缺省为 `<home 父目录>/<home 名>.candidates`）。
 
@@ -74,6 +77,7 @@ state 文件是 `<home>/supervisor/state.json`；锁是 `<home>/supervisor/super
 - **`home.json` 缺失。** 没有身份文件的 home 启动失败，错误是 `home-missing`；不编造 `homeId`。
 - **schema 不匹配。** 世界候选的 `release.schema` 与 `current.schema` 不同时，创建候选以 `schema-mismatch` 失败；keep 时 artifact 变了再报一次。
 - **候选失败。** boot 失败/超时、预览不健康、scratch home 建不出来（`candidate-home-failed`）都会停候选 `hostd`、删 `<candidateRoot>/<id>`，`current` 不变。
+- **rollout 失败。** worktree、sync、build、candidate、keep 任一步失败都报 `rollout-failed`，带上步骤名与已经完成的步骤；失败的那一步不切 `current`，此前已经 keep 的 world 保持 current。`--repo`/`--home` 与在跑的 supervisor 不一致时在动手前就以 `invalid-request` 失败。
 - **keep 的 boot 失败。** 指针还原到旧 release，并用 live home 重启它；重启也失败时报 `boot-failed`，并明确说明没有在服务任何 world。
 - **其余失败。** 候选 artifact 变化报 `candidate-identity-changed`；已有候选报 `candidate-exists`；keep 探针失败报 `candidate-unhealthy`；还有 `no-current`/`no-previous`/`no-candidate`、第二个实例的 `supervisor-locked`、bootstrap 之前的 `state-missing`。
 

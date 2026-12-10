@@ -115,6 +115,7 @@ export function normalizeConfig(config: LlmProviderConfig | undefined): LlmProvi
     ...(config.baseURL === undefined ? {} : { baseURL: config.baseURL }),
     ...(config.apiKey === undefined ? {} : { apiKey: config.apiKey }),
     ...(config.apiKeyEnv === undefined ? {} : { apiKeyEnv: config.apiKeyEnv }),
+    ...(config.headers === undefined ? {} : { headers: Object.freeze({ ...config.headers }) }),
     ...(config.reasoningEffort === undefined ? {} : { reasoningEffort: config.reasoningEffort }),
     ...(config.maxTokens === undefined ? {} : { maxTokens: config.maxTokens }),
     ...(config.temperature === undefined ? {} : { temperature: config.temperature }),
@@ -236,8 +237,8 @@ function policyError(policy: LlmProviderPolicy): string | undefined {
  * 校验一份 provider 配置，返回第一个问题；合法时返回 undefined。
  *
  * 三个生成参数默认值的校验与 `assertValidControls()` 同口径：力度非空、
- * `maxTokens` 正整数、`temperature` 在 [0,2] 内；`policy` 由
- * {@link policyError} 单独校验。
+ * `maxTokens` 正整数、`temperature` 在 [0,2] 内；`headers` 必须是名字与值都
+ * 非空的字符串表；`policy` 由 {@link policyError} 单独校验。
  * @param config - 待校验的配置。
  * @returns 问题描述；合法时为 undefined。
  */
@@ -257,6 +258,18 @@ export function configError(config: LlmProviderConfig): string | undefined {
   }
   if (config.apiKey !== undefined && config.apiKeyEnv !== undefined) {
     return 'config.apiKey and config.apiKeyEnv are mutually exclusive'
+  }
+  if (config.headers !== undefined) {
+    const headers: unknown = config.headers
+    if (headers === null || typeof headers !== 'object' || Array.isArray(headers)) {
+      return 'config.headers must be an object'
+    }
+    for (const [name, value] of Object.entries(headers as Record<string, unknown>)) {
+      if (name.trim() === '') return 'config.headers must not contain an empty header name'
+      if (typeof value !== 'string' || value.trim() === '') {
+        return `config.headers.${name} must be a non-empty string`
+      }
+    }
   }
   if (config.reasoningEffort !== undefined && !isNonEmptyString(config.reasoningEffort)) {
     return 'config.reasoningEffort must be a non-empty string'

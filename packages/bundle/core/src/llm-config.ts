@@ -11,8 +11,8 @@
  * 开头，后接字段路径，例如 `llm.json: providers.openai.baseURL ...`。
  *
  * 校验只到结构层：字段类型、取值范围与非空字符串。端点、密钥环境变量名、
- * 生成参数默认值与策略写错就丢掉该字段并留一条 warning，不猜默认值。策略里的
- * `fallback` 只校验形状；目标 provider 是否已挂载由装配阶段判定。
+ * 额外请求头、生成参数默认值与策略写错就丢掉该字段并留一条 warning，不猜默认值。
+ * 策略里的 `fallback` 只校验形状；目标 provider 是否已挂载由装配阶段判定。
  *
  * provider 条目只承载配置，不声明模型目录：目录的唯一来源是
  * `ctx.llm.refreshModels()` 向端点发现后写入的缓存。
@@ -41,6 +41,7 @@ const PROVIDER_KEYS = new Set([
   'baseURL',
   'apiKey',
   'apiKeyEnv',
+  'headers',
   'reasoningEffort',
   'maxTokens',
   'temperature',
@@ -165,11 +166,46 @@ function warnAt(state: ParseState, path: string, message: string): void {
 }
 
 /**
+ * 校验 `headers`：名字与值都必须是非空字符串。
+ *
+ * 整段不是对象时丢掉这个字段；单条写坏只丢那一条并留 warning，其余头照常
+ * 生效。一条都没剩下时返回 undefined，provider 配置里也就不带 `headers`。
+ * @param raw - 待校验的原始值。
+ * @param path - 字段路径，用于 warning。
+ * @param state - warning 收集器。
+ * @returns 生效的请求头；没有可用条目时为 undefined。
+ */
+function parseHeaders(
+  raw: unknown,
+  path: string,
+  state: ParseState,
+): Readonly<Record<string, string>> | undefined {
+  if (!isRecord(raw)) {
+    warnAt(state, path, 'must be an object')
+    return undefined
+  }
+  const headers: Record<string, string> = {}
+  for (const [name, value] of Object.entries(raw)) {
+    if (name.trim() === '') {
+      warnAt(state, path, 'contains an empty header name and was ignored')
+      continue
+    }
+    if (!isNonEmptyString(value)) {
+      warnAt(state, `${path}.${name}`, 'must be a non-empty string')
+      continue
+    }
+    headers[name] = value
+  }
+  return Object.keys(headers).length === 0 ? undefined : Object.freeze(headers)
+}
+
+/**
  * 校验一个 provider 的配置对象。
  *
  * 未知字段与非法字段值只丢该字段。三个生成参数默认值（`reasoningEffort` /
  * `maxTokens` / `temperature`）写坏时同样只丢该字段：解析阶段不知道模型目录，
  * 力度是否可用留给 `prepareCall()` 在调用时对适配器返回的模型能力校验。
+ * `headers` 整段不是对象时丢这个字段，单条写坏只丢那一条。
  * @param id - provider id，用于 warning 路径。
  * @param raw - 待校验的原始值。
  * @param state - warning 收集器。
@@ -206,6 +242,9 @@ function parseProvider(id: string, raw: Record<string, unknown>, state: ParseSta
     warnAt(state, path, 'must not set both apiKey and apiKeyEnv; the whole provider entry was ignored')
     return Object.freeze({})
   }
+  const headers = raw.headers === undefined
+    ? undefined
+    : parseHeaders(raw.headers, `${path}.headers`, state)
   let reasoningEffort: string | undefined
   if (raw.reasoningEffort !== undefined) {
     if (isNonEmptyString(raw.reasoningEffort)) reasoningEffort = raw.reasoningEffort
@@ -237,6 +276,7 @@ function parseProvider(id: string, raw: Record<string, unknown>, state: ParseSta
     ...(baseURL === undefined ? {} : { baseURL }),
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(apiKeyEnv === undefined ? {} : { apiKeyEnv }),
+    ...(headers === undefined ? {} : { headers }),
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
     ...(maxTokens === undefined ? {} : { maxTokens }),
     ...(temperature === undefined ? {} : { temperature }),

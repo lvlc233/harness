@@ -83,6 +83,7 @@ export function createDeepSeekProvider(options: DeepSeekOptions = {}): DeepSeekP
  * 解析顺序：baseURL 取 `config.baseURL`、`DEEPSEEK_BASE_URL`、描述里的默认值；
  * apiKey 取 `options.apiKey`、`config.apiKeyEnv` 指定的环境变量、描述里的第一个
  * 密钥环境变量；密钥环境变量名同时传给 provider，用于缺 key 时的报错文本。
+ * `config.headers` 原样作为额外请求头，真正调用与模型发现都带上。
  * 配置合法性由 registry 的 `mountProvider()`/`configure()` 负责，这里不再重复校验。
  * @param input - 本次调用的 route 与当前生效的配置。
  * @param options - 显式 apiKey 与可注入的 fetch（测试用）。
@@ -94,7 +95,10 @@ export function createDeepSeekProviderFromConfig(
 ): LlmProvider {
   const apiKeyEnv = input.config.apiKeyEnv ?? deepseekDescriptor.apiKeyEnv?.[0] ?? 'DEEPSEEK_API_KEY'
   const apiKey = options.apiKey ?? input.config.apiKey ?? firstEnv([apiKeyEnv])
+  // 显式 headers 优先；没写时沿用部署约定：opencode 网关的会话头来自环境变量。
   const opencodeSession = process.env.OPENCODE_SESSION_ID ?? process.env.DEEPSEEK_SESSION_ID
+  const headers = input.config.headers
+    ?? (opencodeSession === undefined ? undefined : { 'x-opencode-session': opencodeSession })
   return createDeepSeekProvider({
     apiKeyEnv,
     baseUrl: input.config.baseURL
@@ -102,8 +106,8 @@ export function createDeepSeekProviderFromConfig(
       ?? deepseekDescriptor.defaultBaseURL
       ?? 'https://api.deepseek.com',
     ...(apiKey === undefined ? {} : { apiKey }),
+    ...(headers === undefined ? {} : { headers }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-    ...(opencodeSession === undefined ? {} : { headers: { 'x-opencode-session': opencodeSession } }),
   })
 }
 
@@ -112,7 +116,8 @@ export function createDeepSeekProviderFromConfig(
  *
  * 复用 OpenAI 兼容实现（`GET {baseUrl}/models`），baseURL 与密钥环境变量的
  * 解析顺序与 {@link createDeepSeekProviderFromConfig} 一致：`config.baseURL`、
- * `DEEPSEEK_BASE_URL`、描述默认值。失败按 `LlmProviderError` 分类抛出，
+ * `DEEPSEEK_BASE_URL`、描述默认值；`config.headers` 同样带上，网关要求的自定义头
+ * 对发现也生效。失败按 `LlmProviderError` 分类抛出，
  * 不写死任何模型清单。探测默认带 10 秒超时，可用 `timeoutMs` 调整。
  * @param input - 探测目标的路由（只有 provider）与当前生效的配置。
  * @param options - 显式 apiKey、可注入的 fetch（测试用）与探测超时。
@@ -131,6 +136,7 @@ export function probeDeepSeekModelsFromConfig(
       ?? deepseekDescriptor.defaultBaseURL
       ?? 'https://api.deepseek.com',
     ...(apiKey === undefined ? {} : { apiKey }),
+    ...(input.config.headers === undefined ? {} : { headers: input.config.headers }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     name: 'deepseek',

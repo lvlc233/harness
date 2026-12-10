@@ -9,6 +9,7 @@
 import { parseChat } from './args/chat.ts'
 import { parseAttachments, parseBrowser, parseEval, parseExport, parseFork, parseJobs, parseModes, parsePlugins, parseProfile, parseProviders, parseReplay, parseRpc, parseSearch, parseSessions, parseSettings, parseTasks, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
+import { parseUp } from './args/up.ts'
 import type { SessionBudget } from '@new-harness/base'
 
 /**
@@ -38,6 +39,7 @@ export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
   'eval',
   'rpc',
   'browser',
+  'up',
 ])
 
 /**
@@ -162,6 +164,22 @@ export interface RunArgs {
   readonly cwd?: string
   readonly home?: string
   readonly title?: string
+}
+
+/** 解析后的 up 参数。 */
+export interface UpArgs {
+  readonly command: 'up'
+  /** web 壳监听端口；0 表示由 web 自己挑一个空闲端口。 */
+  readonly port: number
+  /** 地址就绪后是否用默认浏览器打开。 */
+  readonly browser: boolean
+  /** 传给 web 的模型名。 */
+  readonly model?: string
+  /** 传给 supervisor 的控制面端口；省略时用 supervisor 的缺省 4178。 */
+  readonly controlPort?: number
+  /** 传给 supervisor 的 hostd 端口；省略时用 supervisor 的缺省 4175。 */
+  readonly hostdPort?: number
+  readonly home?: string
 }
 
 /** 解析后的 fork 参数。 */
@@ -400,6 +418,7 @@ Commands:
   providers [--json] [--refresh]  list llm providers, their cached model catalog, active policy and <home>/llm.json diagnostics
   profile install <spec> | remove <name> | sync | list  manage bundle packages in a profile
   run <prompt>        run one non-interactive turn
+  up                  start the whole product: supervisor (when no control plane is running) plus the web shell
   attachments gc      delete attachment files that no session log references
   eval run <dir> [--json]  replay fixture cases (session.jsonl + case.json) against a minimal harness
   rpc [options]       serve JSON-RPC 2.0 over stdio (one turn per "run" request)
@@ -530,13 +549,21 @@ Run options:
   --temperature <n>   sampling temperature within [0,2]
   --session <id>      open or create the given session
   --resume            resume the latest session
-  --json              print JSON instead of plain text
+  --json              print one JSON event per line (delta/tool/present/action/error/done) instead of plain text
   --read-only-tools   block mutating tools
   --yes               allow shell commands without approval (default deny)
   --profile <name>    capability profile from <home>/profiles/<name>/profile.json; a non-default profile keeps its sessions/settings/plugins in that directory (default: default)
   --dump-profile      print the resolved profile as JSON and exit
   --dump-config       print the composed row config (profile + bundles) as JSON and exit
   --dump-config-schema  print the profile.json JSON Schema for the loaded bundles and exit
+
+Up options:
+  --port <n>          web shell port (default 4173; 0 lets the web shell pick a free one)
+  --home <dir>        base harness home (default: .harness)
+  --no-browser        do not open the default browser once the address is ready
+  --model <name>      model name passed to the web shell
+  --control-port <n>  supervisor control port (default 4178)
+  --hostd-port <n>    hostd port for the supervisor it starts (default 4175)
 
   -h, --help          show this help
 `
@@ -546,7 +573,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | ModesArgs | JobsArgs | TasksArgs | PluginsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | RpcArgs | BrowserArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | ModesArgs | JobsArgs | TasksArgs | PluginsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | RpcArgs | BrowserArgs | UpArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -573,6 +600,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Mo
   if (command === 'run') return parseRun(rest)
   if (command === 'rpc') return parseRpc(rest)
   if (command === 'browser') return parseBrowser(rest)
+  if (command === 'up') return parseUp(rest)
   if (command === 'chat') return parseChat(rest)
   throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "modes", "search", "export", "run", "fork", "turns", "usage", "trace", "replay", "settings", "providers", "attachments", "eval", "rpc", "browser", or "profile"`)
 }

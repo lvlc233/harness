@@ -34,6 +34,7 @@ npx tsx apps/supervisor/src/bin.ts bootstrap --home <home> --from <artifact-dir>
 npx tsx apps/supervisor/src/bin.ts candidate --from <artifact-dir> | --from-worktree <id>
 npx tsx apps/supervisor/src/bin.ts candidate-shell --from <artifact-dir> | --from-worktree <id>
 npx tsx apps/supervisor/src/bin.ts build --from-worktree <id> [--kind shell|world]
+npx tsx apps/supervisor/src/bin.ts rollout --from-repo [--repo <dir>] [--home <dir>]
 npx tsx apps/supervisor/src/bin.ts keep
 npx tsx apps/supervisor/src/bin.ts cancel
 npx tsx apps/supervisor/src/bin.ts rollback
@@ -52,7 +53,9 @@ npx tsx apps/supervisor/src/bin.ts stop
 | candidate preview (preview-shell) | candidate + 1 | `--preview-port` |
 | control plane | 4178 | `--control-port` |
 
-`bootstrap` writes the first pointer; it does not spawn `hostd` and it requires an artifact that already exists under `--release-root`. `candidate`, `candidate-shell`, `build`, `keep`, `cancel`, `rollback`, `status`, `current`, `previous`, `candidate` and `stop` send requests to the control plane at `--control-port` (4178 by default) and never edit the pointer themselves. `worktree create|list|remove` manages candidate source checkouts under `<home>/worktrees`.
+`bootstrap` writes the first pointer; it does not spawn `hostd` and it requires an artifact that already exists under `--release-root`. `candidate`, `candidate-shell`, `build`, `rollout`, `keep`, `cancel`, `rollback`, `status`, `current`, `previous`, `candidate` and `stop` send requests to the control plane at `--control-port` (4178 by default) and never edit the pointer themselves. `worktree create|list|remove` manages candidate source checkouts under `<home>/worktrees`.
+
+`rollout --from-repo` publishes the live repo's working tree as current in one call. It requires a running supervisor and never starts one: `--home` defaults to `resolveHarnessHome(HARNESS_HOME, cwd)` and `--repo` to the current directory, and both must name that supervisor's live home and repo. The control plane creates a candidate worktree from the repo HEAD, copies the uncommitted working-tree changes into it (modified, deleted, renamed and untracked files; ignored build output stays out), then builds a world artifact and a shell artifact and compares each build's content identity with current: a world whose hostd content equals current and a shell whose shell content equals current are discarded, so only real content changes become releases. The world build runs first and reuses the current shell; the shell build then reuses the new world. The command prints one line of JSON with `shellChanged`, `worldChanged`, `releases` (`kind`, `releaseId`, `artifactDir`), the resulting `current` and the worktree it used. A rollout with no shell or world change succeeds with an empty `releases` and leaves `current` alone.
 
 The state file is `<home>/supervisor/state.json`; the lock is `<home>/supervisor/supervisor.lock`. World candidates use `<candidateRoot>/<id>/home` (default candidate root: `<home parent>/<home name>.candidates`).
 
@@ -74,6 +77,7 @@ The state file is `<home>/supervisor/state.json`; the lock is `<home>/supervisor
 - **Missing `home.json`.** Starting on a home without an identity fails with `home-missing`; there is no fabricated `homeId`.
 - **Schema mismatch.** A world candidate whose `release.schema` differs from `current.schema` fails with `schema-mismatch` at creation and again at keep if the artifact changed.
 - **Candidate failure.** Boot failure/timeout, an unhealthy preview, or a scratch home that cannot be created (`candidate-home-failed`) stops the candidate `hostd`, deletes `<candidateRoot>/<id>`, and leaves `current` unchanged.
+- **Rollout failure.** A failed worktree, sync, build, candidate or keep step reports `rollout-failed` with the step name and the steps already completed; the failing step never switches `current`, and the world keep that already happened stays current. `--repo`/`--home` that do not match the running supervisor fail with `invalid-request` before any work.
 - **Keep boot failure.** The pointer is restored to the old release and that release is restarted with the live home; if the restart also fails the error is `boot-failed` and the supervisor reports that it is not serving a world.
 - **Piece failures.** `candidate-identity-changed` when the staged artifact changed, `candidate-exists` when another candidate is preparing, `candidate-unhealthy` when a keep probe fails, `no-current`/`no-previous`/`no-candidate`, `supervisor-locked` for a second instance, and `state-missing` before bootstrap.
 

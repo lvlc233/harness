@@ -54,6 +54,9 @@ import { parsePlanCommand } from './plan.ts'
 import { entryArg, entryBaseHome, entryPositional, launchProfile } from './entry.ts'
 import type { EntryHosts } from './entry.ts'
 import { openCliWriterLease } from './lease.ts'
+import { runJson } from './run-json.ts'
+import type { RunJsonEvent } from './run-json.ts'
+import { runUp } from './up.ts'
 
 /** `browser open` 打到终端的正文字符上限；provider 自己允许更长，终端不合适。 */
 const BROWSER_TEXT_CHARS = 8000
@@ -365,6 +368,18 @@ async function main(): Promise<void> {
     first === undefined ? false : await hasProfileFile(baseHome, first),
   )
   if (shadowed !== undefined) process.stderr.write(`profile: ${shadowed}\n`)
+  if (parsed.command === 'up') {
+    // 一条命令起整套产品：supervisor（控制面没在跑时）+ web；地址就绪后打印。
+    await runUp({
+      home: baseHome,
+      port: parsed.port,
+      browser: parsed.browser,
+      ...(parsed.model === undefined ? {} : { model: parsed.model }),
+      ...(parsed.controlPort === undefined ? {} : { controlPort: parsed.controlPort }),
+      ...(parsed.hostdPort === undefined ? {} : { hostdPort: parsed.hostdPort }),
+    })
+    return
+  }
   const profileName = ('profile' in parsed ? parsed.profile : undefined) ?? DEFAULT_PROFILE_NAME
   const dataHome = profileDataHome(baseHome, profileName)
   if (
@@ -980,7 +995,7 @@ async function main(): Promise<void> {
     }
   }
   if (parsed.command === 'run') {
-    const result = await withWrite(async () => await runOnce(parsed.prompt, {
+    const runOptions = {
       ...baseOptions,
       approve: async () => parsed.yes,
       ...(process.env.TAVILY_API_KEY !== undefined
@@ -988,13 +1003,29 @@ async function main(): Promise<void> {
         : process.env.SEARXNG_URL !== undefined
           ? { search: createSearxngSearch() }
           : {}),
-    }))
-    await lease.close()
-    if (parsed.json) {
-      stdout.write(JSON.stringify(result, null, 2) + '\n')
-    } else if (result.text.length > 0) {
-      stdout.write(result.text + '\n')
     }
+    if (parsed.json) {
+      // 逐行 JSON：事件形状只在这里定，run 仍是一条 prompt 跑完就退出。
+      // stdout 只写事件行，诊断（profile/租约 warning）都在 stderr。
+      const writeEvent = (event: RunJsonEvent): void => {
+        stdout.write(`${JSON.stringify(event)}\n`)
+      }
+      let exitCode = 1
+      try {
+        exitCode = (await withWrite(async () => await runJson(parsed.prompt, runOptions, writeEvent))).exitCode
+      } catch (error) {
+        // 轮次之外的失败（租约、组装）也要以事件收尾，不让 stdout 出现非 JSON 行。
+        writeEvent({ type: 'error', message: describe(error) })
+        writeEvent({ type: 'done', ok: false, exitCode: 1, text: '' })
+      } finally {
+        await lease.close()
+      }
+      process.exitCode = exitCode
+      return
+    }
+    const result = await withWrite(async () => await runOnce(parsed.prompt, runOptions))
+    await lease.close()
+    if (result.text.length > 0) stdout.write(result.text + '\n')
     return
   }
   let policy: ApprovalPolicy

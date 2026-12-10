@@ -14,6 +14,8 @@ export interface AnthropicOptions {
   readonly baseUrl?: string
   /** `anthropic-version` 头；默认 `2023-06-01`。 */
   readonly version?: string
+  /** 额外请求头；网关要求的自定义头，调用与模型发现都带上。 */
+  readonly headers?: Readonly<Record<string, string>>
   /** 可注入的 fetch；测试用。 */
   readonly fetch?: typeof globalThis.fetch
 }

@@ -3,7 +3,7 @@
  * `new-harness-supervisor`：独立 world 监护进程与控制面 CLI。
  *
  * serve 常驻：拿单实例锁、boot current（失败回 previous）、在控制端口上提供
- * status/current/previous/candidate/keep/cancel/rollback/shutdown。其他子命令走
+ * status/current/previous/candidate/keep/cancel/rollback/rollout/shutdown。其他子命令走
  * 控制面，不直接改指针。
  *
  * @module @new-harness/supervisor/bin
@@ -49,6 +49,37 @@ function print(value: unknown): void {
 }
 
 /**
+ * 调控制面并返回原始响应；错误体留给调用方决定怎么呈现。
+ * @param controlPort - 控制端口。
+ * @param path - 路径。
+ * @param method - 方法。
+ * @param body - JSON 体。
+ * @param timeoutMs - 请求超时；省略时不设超时。
+ * @returns HTTP 状态与解析后的 JSON 体。
+ */
+async function controlRequest(
+  controlPort: number,
+  path: string,
+  method: 'GET' | 'POST' = 'GET',
+  body?: unknown,
+  timeoutMs?: number,
+): Promise<{ readonly status: number; readonly body: unknown }> {
+  const response = await fetch(`http://127.0.0.1:${controlPort}${path}`, {
+    method,
+    ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    ...(timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
+  })
+  const text = await response.text()
+  let parsed: unknown
+  try {
+    parsed = text === '' ? undefined : JSON.parse(text)
+  } catch {
+    parsed = text
+  }
+  return { status: response.status, body: parsed }
+}
+
+/**
  * 调控制面。
  * @param controlPort - 控制端口。
  * @param path - 路径。
@@ -62,21 +93,36 @@ async function control(
   method: 'GET' | 'POST' = 'GET',
   body?: unknown,
 ): Promise<unknown> {
-  const response = await fetch(`http://127.0.0.1:${controlPort}${path}`, {
-    method,
-    ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
-  })
-  const text = await response.text()
-  let parsed: unknown
+  const reply = await controlRequest(controlPort, path, method, body)
+  if (reply.status < 200 || reply.status >= 300) {
+    const parsed = reply.body
+    throw new Error(`control ${path} failed with HTTP ${reply.status}: ${typeof parsed === 'object' && parsed !== null && 'error' in parsed ? JSON.stringify((parsed as { error: unknown }).error) : String(parsed)}`)
+  }
+  return reply.body
+}
+
+/**
+ * 跑 rollout：控制面执行完整链路，结果打成一行 JSON。
+ * @param controlPort - 控制端口。
+ * @param body - 目标 repo 与 home。
+ */
+async function printRollout(controlPort: number, body: unknown): Promise<void> {
+  // rollout 里有两次构建、候选 boot 与 keep，响应要等链路整体结束；请求超时按最坏耗时给。
+  let reply: { readonly status: number; readonly body: unknown }
   try {
-    parsed = text === '' ? undefined : JSON.parse(text)
-  } catch {
-    parsed = text
+    reply = await controlRequest(controlPort, '/rollout', 'POST', body, 30 * 60_000)
+  } catch (error) {
+    throw new Error(`no supervisor control plane at http://127.0.0.1:${controlPort} (rollout does not start one): ${error instanceof Error ? error.message : String(error)}`)
   }
-  if (!response.ok) {
-    throw new Error(`control ${path} failed with HTTP ${response.status}: ${typeof parsed === 'object' && parsed !== null && 'error' in parsed ? JSON.stringify((parsed as { error: unknown }).error) : String(parsed)}`)
+  if (reply.status < 200 || reply.status >= 300) {
+    const failure = typeof reply.body === 'object' && reply.body !== null && 'error' in reply.body
+      ? (reply.body as { error: { code?: unknown; message?: unknown } }).error
+      : undefined
+    const code = typeof failure?.code === 'string' ? ` [${failure.code}]` : ''
+    const message = typeof failure?.message === 'string' ? failure.message : String(reply.body)
+    throw new Error(`rollout${code}: ${message}`)
   }
-  return parsed
+  process.stdout.write(`${JSON.stringify(reply.body)}\n`)
 }
 
 /**
@@ -143,6 +189,7 @@ async function main(): Promise<void> {
   candidate  --from <artifact-dir> | --from-worktree <id> [--control-port 4178]
   candidate-shell --from <artifact-dir> | --from-worktree <id> [--control-port 4178]
   build --from-worktree <id> [--kind shell|world] [--control-port 4178]
+  rollout --from-repo [--repo <dir>] [--home <dir>] [--control-port 4178]
   keep|cancel [--control-port 4178]
   rollback   [--control-port 4178]
   status|current|previous|candidate|stop  [--control-port 4178]
@@ -183,6 +230,14 @@ async function main(): Promise<void> {
     const kind = valueOf(args, '--kind')
     if (kind !== undefined && kind !== 'shell' && kind !== 'world') throw new Error('--kind must be shell or world')
     print(await control(controlPort, '/build', 'POST', { fromWorktree, ...(kind === undefined ? {} : { kind }) }))
+    return
+  }
+  if (command === 'rollout') {
+    // 只发当前仓库：worktree 建在 repo HEAD 上，repo 的未提交改动同步进去。
+    if (!args.includes('--from-repo')) throw new Error('rollout needs --from-repo')
+    const repo = resolve(valueOf(args, '--repo') ?? process.cwd())
+    const home = resolve(valueOf(args, '--home') ?? resolveHarnessHome(process.env, process.cwd()))
+    await printRollout(controlPort, { repo, home })
     return
   }
   if (command === 'candidate') {
