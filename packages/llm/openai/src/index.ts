@@ -96,6 +96,36 @@ function isTimeoutError(error: unknown): boolean {
 }
 
 /**
+ * 把 fetch 抛出的失败摊平成一行。
+ *
+ * `fetch failed` 本身不含原因；建连超时、DNS 失败、连接复位都在 `cause` 里
+ * （undici 用 `UND_ERR_*`，系统错误用 `E*`）。多个地址都失败时 cause 是
+ * `AggregateError`，逐条展开，不合并成一个泛称。
+ * @param error - fetch 抛出的错误。
+ * @returns 错误消息加 cause 的 code 与描述。
+ */
+function networkFailureDetail(error: unknown): string {
+  if (!(error instanceof Error)) return String(error)
+  if (error.cause === undefined) return error.message
+  const causes = error.cause instanceof AggregateError ? [...error.cause.errors] : [error.cause]
+  const details = causes.map(describeNetworkCause).filter((detail) => detail !== '')
+  return details.length === 0 ? error.message : `${error.message}: ${details.join('; ')}`
+}
+
+/**
+ * 描述一条网络失败原因；带 code 才能在轨迹里区分超时、DNS 与复位。
+ * @param cause - `error.cause` 里的一项。
+ * @returns `CODE message` 形式；无法识别时为空串。
+ */
+function describeNetworkCause(cause: unknown): string {
+  if (cause instanceof Error) {
+    const code = (cause as { code?: unknown }).code
+    return typeof code === 'string' && code !== '' ? `${code} ${cause.message}` : cause.message
+  }
+  return typeof cause === 'string' ? cause : ''
+}
+
+/**
  * 读取错误响应正文并截断，用于错误消息。
  * @param response - 非 2xx 的响应。
  * @returns 最多 500 字符的正文；读取失败时为空串。
@@ -459,10 +489,10 @@ export class OpenAICompatibleProvider implements LlmProvider {
         signal,
       })
     } catch (error) {
-      // 取消保持原样抛出，交给注册表落成 aborted；网络错误归为端点错误。
+      // 取消保持原样抛出，交给注册表落成 aborted；网络错误归为端点错误，
+      // 原因带上 cause 的 code，轨迹才能区分建连超时、DNS 失败与连接复位。
       if (error instanceof Error && error.name === 'AbortError') throw error
-      const detail = error instanceof Error ? error.message : String(error)
-      throw new LlmProviderError('PROVIDER_ERROR', `${this.#name} request failed: ${detail}`)
+      throw new LlmProviderError('PROVIDER_ERROR', `${this.#name} request failed: ${networkFailureDetail(error)}`)
     }
     if (!response.ok) {
       const detail = await errorDetail(response)

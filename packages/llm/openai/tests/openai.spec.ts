@@ -711,3 +711,49 @@ test('22) replayReasoning 打开时 assistant 的推理块作为 reasoning_conte
     { role: 'tool', content: 'ok', tool_call_id: 'c1' },
   ])
 })
+
+test('23) 网络失败的 cause 进入错误消息：建连超时与多地址失败都带 code', async () => {
+  const connectTimeout = new TypeError('fetch failed', {
+    cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
+  })
+  const timedOut = createOpenAICompatibleProvider({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1',
+    fetch: (async () => {
+      throw connectTimeout
+    }) as typeof fetch,
+  })
+  const timeoutError = await expectFailure(timedOut, 'PROVIDER_ERROR')
+  // 轨迹要能直接看出是建连超时，而不是所有网络失败都共享一句 fetch failed。
+  assert.match(timeoutError.message, /UND_ERR_CONNECT_TIMEOUT/)
+  assert.match(timeoutError.message, /Connect Timeout Error/)
+
+  // 多个地址逐个失败时 cause 是 AggregateError：每条原因都要留下。
+  const aggregate = new TypeError('fetch failed', {
+    cause: new AggregateError([
+      Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:443'), { code: 'ECONNREFUSED' }),
+      Object.assign(new Error('connect ETIMEDOUT 10.0.0.1:443'), { code: 'ETIMEDOUT' }),
+    ]),
+  })
+  const refused = createOpenAICompatibleProvider({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1',
+    fetch: (async () => {
+      throw aggregate
+    }) as typeof fetch,
+  })
+  const aggregateError = await expectFailure(refused, 'PROVIDER_ERROR')
+  assert.match(aggregateError.message, /ECONNREFUSED/)
+  assert.match(aggregateError.message, /ETIMEDOUT/)
+
+  // 没有 cause 的错误保持原消息，不拼接空内容。
+  const bare = createOpenAICompatibleProvider({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1',
+    fetch: (async () => {
+      throw new Error('ECONNREFUSED')
+    }) as typeof fetch,
+  })
+  const bareError = await expectFailure(bare, 'PROVIDER_ERROR')
+  assert.match(bareError.message, /request failed: ECONNREFUSED$/)
+})
