@@ -49,12 +49,7 @@ function CommandCenter({ close }: { close: () => void }) {
   const appearance = useStudioAppearance()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
-  const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    inputRef.current?.focus()
-  }, [])
 
   const results = useMemo<CommandResult[]>(() => {
     const store = useUIStore.getState()
@@ -250,7 +245,6 @@ function CommandCenter({ close }: { close: () => void }) {
       <div className="command-search">
         <Icon name="search" size={19} />
         <input
-          ref={inputRef}
           id="studio-command-input"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
@@ -313,5 +307,6 @@ export const commandCenterDef: SurfaceDef = {
   icon: 'command',
   group: '全局',
   keywords: ['命令', '搜索', '会话', 'command', 'palette', 'spotlight'],
+  initialFocus: '#studio-command-input',
   component: CommandCenter,
 }

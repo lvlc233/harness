@@ -37,6 +37,12 @@ export interface SurfaceDef {
   icon?: IconName
   /** 额外搜索关键词。 */
   keywords?: readonly string[]
+  /**
+   * 表面根节点内接收初始焦点的元素选择器；不给时焦点落在根节点。
+   *
+   * 只在表面被要求聚焦（`SurfaceOpenOptions.focus` 为 true）时用一次。
+   */
+  initialFocus?: string
   /** 不在命令中心列出；只能由代码/路由打开（例如破坏性操作的确认页）。 */
   hidden?: boolean
   /** 表面内容。 */
@@ -292,7 +298,8 @@ export function SurfaceOutlet() {
     }
   }, [panels, defs, closePanel])
 
-  // 焦点：只有召唤时要求聚焦的表面才把焦点移进自己的根节点，且每个表面只移一次。
+  // 焦点：只有召唤时要求聚焦的表面才把焦点移进自己，且每个表面只移一次。
+  // 移进哪里由定义声明：有 initialFocus 就移进那个元素，否则移进根节点。
   useEffect(() => {
     const entries = [...panels, ...(overlay === null ? [] : [overlay])]
     const live = new Set(entries.map((entry) => entry.id))
@@ -301,10 +308,21 @@ export function SurfaceOutlet() {
     }
     for (const entry of entries) {
       if (!entry.focus || focusedRef.current.has(entry.id)) continue
+      const root = surfaceRoot(entry.id)
+      if (root === undefined) continue
       focusedRef.current.add(entry.id)
-      surfaceRoot(entry.id)?.focus()
+      const selector = defs.find((def) => def.id === entry.id)?.initialFocus
+      if (selector === undefined) {
+        root.focus()
+        continue
+      }
+      const target = root.querySelector<HTMLElement>(selector)
+      if (target === null) {
+        throw new Error(`表面 ${entry.id} 的 initialFocus 选择器没命中元素：${selector}`)
+      }
+      target.focus()
     }
-  }, [panels, overlay])
+  }, [panels, overlay, defs])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
