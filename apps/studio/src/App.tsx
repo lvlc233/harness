@@ -65,7 +65,7 @@ function StudioShell() {
           <Conversation />
         </main>
       </div>
-      <SurfaceOutlet pin={projection.pin} />
+      <SurfaceOutlet pinOf={projection.pinOf} />
       <ToastStack />
     </div>
   )

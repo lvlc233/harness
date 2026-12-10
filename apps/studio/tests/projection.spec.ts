@@ -1,43 +1,47 @@
 /**
- * 文件投影纯函数的契约测试：只喂 run 快照与表面状态，断言 open/close/reuse 动作。
+ * 运行投影纯函数的契约测试：只喂 run 快照与 dock 里的面板，断言按面板结算的动作。
  *
- * 场景：文件工具触发、run 结束自动收、钉住不收、手动打开不收、钉住复用。
+ * 场景：规则表两条规则各产出一个 claim、同 id 同 key 复用、换 key 更新参数并
+ * 提到最后、每个面板的 closeAt 独立、钉住与手动打开的面板不被运行收起、换会话
+ * 只收由运行打开的面板。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { ChatItem } from '@new-harness/client-ui-core/types'
+import type { ChatItem, ChatToolItem, ToolRun } from '@new-harness/client-ui-core/types'
 import {
+  FILES_SURFACE_ID,
   INITIAL_PROJECTION,
   RUN_CLOSE_DELAY_MS,
-  projectSurface,
+  SUBAGENTS_SURFACE_ID,
+  SURFACE_RULES,
+  projectPanels,
   setPinned,
   type OpenSurface,
   type ProjectionInput,
   type ProjectionState,
 } from '../src/runtime/projection.ts'
 
-/** 一条文件类工具卡：工具名用仓库真实的 `read_file`，参数带工作区路径。 */
-function readFile(path: string): ChatItem {
-  return {
-    kind: 'tool',
-    id: `tool-${path}`,
-    ts: 1,
-    tool: {
-      id: `tool-${path}`,
-      kind: 'mcp',
-      label: 'read_file',
-      status: 'done',
-      startedAt: 1,
-      input: JSON.stringify({ path }),
-    },
-  }
+/** 一张工具卡；调用方只写用例关心的工具字段。 */
+function toolItem(tool: Pick<ToolRun, 'id' | 'kind' | 'label' | 'input'>): ChatToolItem {
+  return { kind: 'tool', id: tool.id, ts: 1, tool: { ...tool, status: 'done', startedAt: 1 } }
 }
 
-/** 一个打开的 files 表面。 */
-function filesSurface(path: string): OpenSurface {
-  return { id: 'files', params: { path } }
+/** 一条文件类工具卡：工具名用仓库真实的 `read_file`，参数带工作区路径。 */
+function readFile(path: string): ChatToolItem {
+  return toolItem({ id: `tool-${path}`, kind: 'mcp', label: 'read_file', input: JSON.stringify({ path }) })
 }
+
+/** 一条子代理工具卡；默认用 `delegate` 这个真实工具名。 */
+function subagent(label = 'delegate', kind: ToolRun['kind'] = 'subagent'): ChatToolItem {
+  return toolItem({ id: `tool-${label}`, kind, label, input: JSON.stringify({ prompt: '看下任务' }) })
+}
+
+/** dock 里的文件面板。 */
+const FILES_OPEN: OpenSurface = { id: FILES_SURFACE_ID, params: { path: 'package.json' } }
+
+/** dock 里的子代理面板。 */
+const SUBAGENTS_OPEN: OpenSurface = { id: SUBAGENTS_SURFACE_ID, params: {} }
 
 /** 一次投影输入；只写用例关心的字段。 */
 function input(overrides: Partial<ProjectionInput> & Pick<ProjectionInput, 'status' | 'now'>): ProjectionInput {
@@ -45,123 +49,203 @@ function input(overrides: Partial<ProjectionInput> & Pick<ProjectionInput, 'stat
     sessionId: 's1',
     runId: 'r1',
     messages: [],
-    surface: null,
+    panels: [],
     ...overrides,
   }
 }
 
 /** 先让投影登记会话与运行（真实界面里工具调用总在会话出现之后到达）。 */
 function registered(now = 1000): ProjectionState {
-  return projectSurface(INITIAL_PROJECTION, input({ status: 'running', now })).state
+  return projectPanels(INITIAL_PROJECTION, input({ status: 'running', now })).state
 }
 
-/** 由一次真实的打开动作得到一个运行触发的 files 面板。 */
-function opened(path = 'package.json'): ProjectionState {
-  const result = projectSurface(registered(), input({
-    status: 'running',
-    messages: [readFile(path)],
-    now: 2000,
-  }))
-  assert.equal(result.action.kind, 'open')
-  return result.state
+/** 同一轮里出现一次文件调用与一次子代理调用，两个面板同时打开。 */
+function openBoth(now = 2000): { state: ProjectionState; messages: ChatItem[] } {
+  const messages: ChatItem[] = [readFile('package.json'), subagent()]
+  const result = projectPanels(registered(), input({ status: 'running', messages, now }))
+  assert.deepEqual(result.actions.map((action) => action.kind), ['open', 'open'])
+  return { state: result.state, messages }
 }
 
-test('文件工具触发：打开 files 表面并带上路径', () => {
-  const result = projectSurface(registered(), input({
+test('规则表：文件与子代理各产出一个 claim，两个面板同时打开', () => {
+  assert.ok(SURFACE_RULES.length >= 2, '规则表至少有两条规则')
+
+  const { state, actions } = projectPanels(registered(), input({
     status: 'running',
-    messages: [readFile('package.json')],
+    messages: [readFile('package.json'), subagent()],
     now: 2000,
   }))
 
-  assert.deepEqual(result.action, { kind: 'open', surface: filesSurface('package.json') })
-  assert.equal(result.state.origin, 'run')
-  assert.equal(result.state.path, 'package.json')
-  assert.equal(result.state.runId, 'r1')
+  assert.deepEqual(actions, [
+    { kind: 'open', id: FILES_SURFACE_ID, params: { path: 'package.json' } },
+    { kind: 'open', id: SUBAGENTS_SURFACE_ID, params: {} },
+  ])
+  assert.deepEqual(Object.keys(state.panels), [FILES_SURFACE_ID, SUBAGENTS_SURFACE_ID])
+  assert.equal(state.panels[FILES_SURFACE_ID].origin, 'run')
+  assert.equal(state.panels[FILES_SURFACE_ID].key, 'package.json')
+  assert.equal(state.panels[SUBAGENTS_SURFACE_ID].origin, 'run')
+  assert.equal(state.panels[SUBAGENTS_SURFACE_ID].key, SUBAGENTS_SURFACE_ID)
 })
 
-test('run 结束自动收：2 秒后关闭，之前不动', () => {
-  const state = opened('package.json')
-  const ended = projectSurface(state, input({
+test('子代理规则也认 label：不是 subagent 种类但名字是 delegate 也算', () => {
+  const result = projectPanels(registered(), input({
+    status: 'running',
+    messages: [subagent('delegate', 'mcp')],
+    now: 2000,
+  }))
+
+  assert.deepEqual(result.actions, [{ kind: 'open', id: SUBAGENTS_SURFACE_ID, params: {} }])
+})
+
+test('同 id 同 key 复用：同一个文件再次出现不重开、不更新', () => {
+  const { state, messages } = openBoth()
+  const result = projectPanels(state, input({
+    status: 'running',
+    messages: [...messages, readFile('package.json')],
+    panels: [FILES_OPEN, SUBAGENTS_OPEN],
+    now: 3000,
+  }))
+
+  assert.deepEqual(result.actions, [])
+  assert.equal(result.state.panels[FILES_SURFACE_ID].key, 'package.json')
+})
+
+test('换 path 更新：同一面板换内容时更新参数并提到最后', () => {
+  const { state, messages } = openBoth()
+  const result = projectPanels(state, input({
+    status: 'running',
+    messages: [...messages, readFile('README.md')],
+    panels: [FILES_OPEN, SUBAGENTS_OPEN],
+    now: 3000,
+  }))
+
+  assert.deepEqual(result.actions, [
+    { kind: 'update', id: FILES_SURFACE_ID, params: { path: 'README.md' } },
+  ])
+  assert.equal(result.state.panels[FILES_SURFACE_ID].key, 'README.md')
+  // 更新过的面板排到 dock 最后。
+  assert.deepEqual(Object.keys(result.state.panels), [SUBAGENTS_SURFACE_ID, FILES_SURFACE_ID])
+})
+
+test('各自 closeAt 独立：运行结束后每个由运行打开的面板各自 2 秒收', () => {
+  const { state, messages } = openBoth()
+  const ended = projectPanels(state, input({
     status: 'idle',
-    messages: [readFile('package.json')],
-    surface: filesSurface('package.json'),
+    messages,
+    panels: [FILES_OPEN, SUBAGENTS_OPEN],
     now: 5000,
   }))
 
-  assert.equal(ended.action.kind, 'none')
-  assert.equal(ended.state.closeAt, 5000 + RUN_CLOSE_DELAY_MS)
+  assert.deepEqual(ended.actions, [])
+  assert.equal(ended.state.panels[FILES_SURFACE_ID].closeAt, 5000 + RUN_CLOSE_DELAY_MS)
+  assert.equal(ended.state.panels[SUBAGENTS_SURFACE_ID].closeAt, 5000 + RUN_CLOSE_DELAY_MS)
 
-  const closed = projectSurface(ended.state, input({
+  const closed = projectPanels(ended.state, input({
     status: 'idle',
-    messages: [readFile('package.json')],
-    surface: filesSurface('package.json'),
+    messages,
+    panels: [FILES_OPEN, SUBAGENTS_OPEN],
     now: 5000 + RUN_CLOSE_DELAY_MS,
   }))
 
-  assert.deepEqual(closed.action, { kind: 'close' })
-  assert.equal(closed.state.closeAt, undefined)
-  assert.equal(closed.state.origin, undefined)
+  assert.deepEqual(closed.actions, [
+    { kind: 'close', id: FILES_SURFACE_ID },
+    { kind: 'close', id: SUBAGENTS_SURFACE_ID },
+  ])
+  assert.deepEqual(closed.state.panels, {})
 })
 
-test('钉住不收：运行结束后没有收起计划，之后再投影也不关', () => {
-  const pinned = setPinned(opened('package.json'), true, 3000)
-  const ended = projectSurface(pinned, input({
+test('钉住不收：只影响自己，另一个面板照常收起', () => {
+  const { state, messages } = openBoth()
+  const pinned = setPinned(state, FILES_SURFACE_ID, true, 3000)
+  const ended = projectPanels(pinned, input({
     status: 'idle',
-    messages: [readFile('package.json')],
-    surface: filesSurface('package.json'),
+    messages,
+    panels: [FILES_OPEN, SUBAGENTS_OPEN],
     now: 5000,
   }))
 
-  assert.equal(ended.action.kind, 'none')
-  assert.equal(ended.state.closeAt, undefined)
-  assert.equal(ended.state.pinned, true)
+  assert.equal(ended.state.panels[FILES_SURFACE_ID].closeAt, undefined)
+  assert.equal(ended.state.panels[SUBAGENTS_SURFACE_ID].closeAt, 5000 + RUN_CLOSE_DELAY_MS)
 
-  const later = projectSurface(ended.state, input({
+  const closed = projectPanels(ended.state, input({
     status: 'idle',
-    messages: [readFile('package.json')],
-    surface: filesSurface('package.json'),
-    now: 60_000,
+    messages,
+    panels: [FILES_OPEN, SUBAGENTS_OPEN],
+    now: 5000 + RUN_CLOSE_DELAY_MS,
   }))
-  assert.equal(later.action.kind, 'none')
+
+  assert.deepEqual(closed.actions, [{ kind: 'close', id: SUBAGENTS_SURFACE_ID }])
+  assert.notEqual(closed.state.panels[FILES_SURFACE_ID], undefined)
+  assert.equal(closed.state.panels[FILES_SURFACE_ID].pinned, true)
 })
 
-test('手动打开不收：用户打开的面板不接管、不自动关闭', () => {
-  const manual = projectSurface(INITIAL_PROJECTION, input({
+test('手动打开不收：运行不接管、不更新，结束后也不排收起', () => {
+  const manual = projectPanels(registered(), input({
     status: 'running',
-    messages: [readFile('package.json')],
-    surface: filesSurface('package.json'),
-    now: 1000,
+    messages: [],
+    panels: [FILES_OPEN],
+    now: 2000,
   }))
-  assert.equal(manual.state.origin, 'manual')
+  assert.deepEqual(manual.actions, [])
+  assert.equal(manual.state.panels[FILES_SURFACE_ID].origin, 'manual')
 
-  const ended = projectSurface(manual.state, input({
+  const ignored = projectPanels(manual.state, input({
+    status: 'running',
+    messages: [readFile('README.md')],
+    panels: [FILES_OPEN],
+    now: 3000,
+  }))
+  assert.deepEqual(ignored.actions, [])
+  assert.equal(ignored.state.panels[FILES_SURFACE_ID].key, '')
+
+  const ended = projectPanels(ignored.state, input({
     status: 'idle',
-    messages: [readFile('package.json')],
-    surface: filesSurface('package.json'),
+    messages: [readFile('README.md')],
+    panels: [FILES_OPEN],
     now: 5000,
   }))
-  assert.equal(ended.action.kind, 'none')
-  assert.equal(ended.state.closeAt, undefined)
+  assert.equal(ended.state.panels[FILES_SURFACE_ID].closeAt, undefined)
 
-  const later = projectSurface(ended.state, input({
+  const later = projectPanels(ended.state, input({
     status: 'idle',
-    messages: [readFile('package.json')],
-    surface: filesSurface('package.json'),
+    messages: [readFile('README.md')],
+    panels: [FILES_OPEN],
     now: 60_000,
   }))
-  assert.equal(later.action.kind, 'none')
-  assert.equal(later.state.origin, 'manual')
+  assert.deepEqual(later.actions, [])
+  assert.equal(later.state.panels[FILES_SURFACE_ID].origin, 'manual')
 })
 
-test('钉住复用：同类触发不重开，也不改当前路径', () => {
-  const state = setPinned(opened('package.json'), true, 3000)
-  const result = projectSurface(state, input({
+test('换会话：只收由运行打开的面板，手动面板保留', () => {
+  const { state, messages } = openBoth()
+  const withManual = projectPanels(state, input({
     status: 'running',
-    messages: [readFile('package.json'), readFile('README.md')],
-    surface: filesSurface('package.json'),
-    now: 4000,
+    messages,
+    panels: [FILES_OPEN, SUBAGENTS_OPEN, { id: 'usage', params: {} }],
+    now: 2500,
   }))
+  assert.equal(withManual.state.panels.usage.origin, 'manual')
 
-  assert.deepEqual(result.action, { kind: 'reuse' })
-  assert.equal(result.state.path, 'package.json')
+  const switched = projectPanels(withManual.state, input({
+    sessionId: 's2',
+    status: 'idle',
+    messages: [],
+    panels: [FILES_OPEN, SUBAGENTS_OPEN, { id: 'usage', params: {} }],
+    now: 6000,
+  }))
+  assert.deepEqual(switched.actions, [
+    { kind: 'close', id: FILES_SURFACE_ID },
+    { kind: 'close', id: SUBAGENTS_SURFACE_ID },
+  ])
+  assert.deepEqual(Object.keys(switched.state.panels), ['usage'])
+
+  const later = projectPanels(switched.state, input({
+    sessionId: 's2',
+    status: 'idle',
+    messages: [],
+    panels: [{ id: 'usage', params: {} }],
+    now: 7000,
+  }))
+  assert.deepEqual(later.actions, [])
+  assert.equal(later.state.panels.usage.origin, 'manual')
 })

@@ -169,6 +169,8 @@ function CommandCenter({ close }: { close: () => void }) {
         icon: def.icon ?? 'expand',
         keywords: `surface open 打开 ${def.id} ${(def.keywords ?? []).join(' ')}`,
         run: () => {
+          // 面板是加进 dock 的：命令中心先退出，不然浮层会挡住刚打开的面板。
+          close()
           surfaces.open(def.id)
         },
       })

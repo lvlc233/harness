@@ -8,7 +8,7 @@
 
 - `src/conversation`：常驻层——裸空态、时间线、markdown、工具活动、审批、计划评审、附件、输入区、运行状态。
 - `src/surfaces`：被召唤的表面。`frame.tsx` 是共用的面板/纸页/舞台/命令中心外壳；`content/` 放内建表面；`content/index.ts` 导出注册项。
-- `src/runtime`：表面栈（`surfaces.tsx`）、模式路由（`router.ts`）、界面动作结论（`ui-intent.ts`）、模式投影（`mode.ts`）、Studio 外观（`appearance.ts`）、命令中心、UI 插件桥（`plugin-surfaces.ts`）。
+- `src/runtime`：表面栈（`surfaces.tsx`）、按工具调用结算 dock 面板的运行投影（`projection.ts`、`surface-projection.ts`）、模式路由（`router.ts`）、界面动作结论（`ui-intent.ts`）、模式投影（`mode.ts`）、Studio 外观（`appearance.ts`）、命令中心、UI 插件桥（`plugin-surfaces.ts`）。
 - `src/ui`：图标、会话条、toast、错误边界。
 - `src/styles`：纸白/中性 tokens、base、外壳、对话与表面样式。
 
@@ -45,12 +45,16 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --port 4173
 
 除对话外，一切是 `SurfaceDef`：
 
-- `panel`：右侧表面（文件、任务、用量、轨迹、子代理）
+- `panel`：右侧 dock（文件、任务、用量、轨迹、子代理）。多个面板可以同时打开：垂直排列，各有自己的头、钉住与关闭；同一 id 再打开就是更新参数并提到最后，不同 id 加入 dock 而不是替换别人。
 - `sheet`：居中纸页（会话、扩展、设置、当前方式）
 - `stage`：铺满画布的舞台（插件的 `stage` 行）
 - `command`：命令中心；动作搜索，不是主入口
 
-第一屏是输入框、一行极弱的 Enter 提示和一行极简入口：当前 `<provider> / <model>`（打开设置→模型）、命令中心（`⌘K`）与设置齿轮。模型入口带一个状态点；模型目录读不到或没有模型时，输入框下多一行宿主原文原因与「打开设置」，正常时不显示。`⌘,` 打开设置，`⌘I` 打开当前方式，`esc` 关闭最上层表面。
+纸页、舞台与命令中心是独占浮层：打开浮层不销毁 dock，关掉浮层回到 dock；浮层永远画在 dock 之上。
+
+运行投影（`src/runtime/projection.ts`）按规则表把工具调用翻译成面板 claim——文件类（工具结果指向一个路径）与子代理类（`tool.kind === 'subagent'` 或 `delegate`/`team`/`subagent_*` 名字）。每个 claim 按面板 id 独立结算：运行中出现就打开，同一面板换了目标就更新参数并提到最后，运行结束后 2 秒各自收起。钉住的面板不自动收；用户手动打开的面板不被接管、也不会被自动收；换会话只收由运行打开的面板，手动面板保留。`useSurfaceProjection` 返回按面板 id 的钉住开关，`SurfaceOutlet` 给 dock 里每个面板渲染各自的 pin。新增一条规则就是规则数组里加一项；投影引擎与表面栈都不认识具体工具名。
+
+第一屏是输入框、一行极弱的 Enter 提示和一行极简入口：当前 `<provider> / <model>`（打开设置→模型）、命令中心（`⌘K`）与设置齿轮。模型入口带一个状态点；模型目录读不到或没有模型时，输入框下多一行宿主原文原因与「打开设置」，正常时不显示。`⌘,` 打开设置，`⌘I` 打开当前方式，`esc` 先关最上层浮层，没有浮层时关焦点所在的面板。
 
 UI 插件是第二条供给线：`GET /ui-plugins/boot.json` 的每一行都会变成一个表面（`plugin:<rowId>`）：`stage` → 舞台、`overlay` → 纸页、`inspector` → 面板。插件通过共享的 Cordis 宿主（`@new-harness/client-ui-plugin-host`）懒加载，按 `entry.rev` 热替换；宿主 release 变化时整页重载。
 

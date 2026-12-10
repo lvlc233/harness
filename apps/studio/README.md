@@ -8,7 +8,7 @@ This is the only web shell. In the supervised product `apps/web` serves the shel
 
 - `src/conversation`: the persistent layer — bare empty state, timeline, markdown, tool activity, approvals, plan review, attachments, composer, run state.
 - `src/surfaces`: summoned surfaces. `frame.tsx` is the shared panel/sheet/stage/command shell; `content/` holds the built-in surfaces; `content/index.ts` exports the registry entries.
-- `src/runtime`: surface stack (`surfaces.tsx`), mode routing helpers (`router.ts`), the UI-intent decision (`ui-intent.ts`), mode projection (`mode.ts`), Studio appearance (`appearance.ts`), command center, and the UI-plugin bridge (`plugin-surfaces.ts`).
+- `src/runtime`: surface stack (`surfaces.tsx`), the run projection that settles dock panels from tool calls (`projection.ts`, `surface-projection.ts`), mode routing helpers (`router.ts`), the UI-intent decision (`ui-intent.ts`), mode projection (`mode.ts`), Studio appearance (`appearance.ts`), command center, and the UI-plugin bridge (`plugin-surfaces.ts`).
 - `src/ui`: icons, session bar, toasts, error boundary.
 - `src/styles`: paper-white/neutral tokens, base, frame shell, conversation and surface styles.
 
@@ -45,12 +45,16 @@ A routing failure is shown as the host's own error with a retry; the message is 
 
 Everything except the dialog is a `SurfaceDef`:
 
-- `panel` — right-side surface (files, tasks, usage, trace, subagents)
+- `panel` — right-side dock (files, tasks, usage, trace, subagents). Several panels can be open at once: they stack vertically, each with its own head, pin and close. Opening a panel id that is already in the dock updates its params and moves it to the end; a different id joins the dock instead of replacing the others.
 - `sheet` — centered surface (sessions, extensions, settings, 当前方式)
 - `stage` — full-canvas surface (plugin `stage` rows)
 - `command` — the command center; an action search, not the primary door
 
-The first screen is the composer, a weak Enter hint and one quiet entry row: the current `<provider> / <model>` (opens settings→模型), the command center (`⌘K`), and the settings gear. The model entry carries a state dot and, when the model catalog cannot be read or has no rows, a line under the composer shows the host's own reason plus 打开设置 — the same entry is not shown on a normal catalog. `⌘,` opens settings, `⌘I` opens 当前方式, `esc` closes the top surface.
+Sheets, stages and the command center are exclusive overlays: opening one never destroys the dock, and closing it returns to the dock. Overlays always render above the dock.
+
+The run projection (`src/runtime/projection.ts`) turns tool calls into panel claims through a rule table — files (a tool result pointing at a path) and subagents (`tool.kind === 'subagent'` or a `delegate`/`team`/`subagent_*` label). Each claim settles independently per panel id: it opens during a run, updates params when the same panel is claimed with a different target, and closes two seconds after the run ends. Pinned panels are not auto-closed; panels the user opened by hand are never taken over and never auto-closed; switching sessions closes only panels a run opened and keeps manual ones. `useSurfaceProjection` returns one pin control per panel id, and `SurfaceOutlet` renders that pin on each dock panel. Adding a new rule is one entry in the rule array; the projection engine and the surface stack do not know tool names.
+
+The first screen is the composer, a weak Enter hint and one quiet entry row: the current `<provider> / <model>` (opens settings→模型), the command center (`⌘K`), and the settings gear. The model entry carries a state dot and, when the model catalog cannot be read or has no rows, a line under the composer shows the host's own reason plus 打开设置 — the same entry is not shown on a normal catalog. `⌘,` opens settings, `⌘I` opens 当前方式, `esc` closes the top overlay and otherwise the panel holding focus.
 
 UI plugins are the second supply line: each row in `GET /ui-plugins/boot.json` becomes a surface (`plugin:<rowId>`): `stage` → stage, `overlay` → sheet, `inspector` → panel. Plugins are loaded lazily through the shared Cordis host (`@new-harness/client-ui-plugin-host`) and hot-swap by `entry.rev`; a release change reloads the page.
 

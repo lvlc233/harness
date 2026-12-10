@@ -3,7 +3,7 @@ import { Icon } from '../ui/icons'
 import { ErrorBoundary } from '../ui/ErrorBoundary'
 import type { SurfaceDef, SurfaceRenderProps } from '../runtime/surfaces'
 
-/** 面板头的钉住开关：钉住后运行结束不自动收起，同类触发直接复用。 */
+/** 面板头的钉住开关：钉住后运行结束不自动收起；取消钉住时若运行已结束就重新排收起。 */
 export interface SurfacePin {
   readonly pinned: boolean
   onToggle(): void
@@ -21,6 +21,8 @@ export interface SurfaceFrameProps {
 /**
  * 表面的外壳：面板、纸页、舞台共用同一套头与内容槽；命令中心没有头，内容
  * 自己负责搜索框与键盘导航。退场动画由 `is-closing` 触发，卸载由 provider 计时。
+ *
+ * 根节点上的 `data-surface-id` 让焦点与 Esc 在多个面板并存时找对目标。
  */
 export function SurfaceFrame({ def, params, closing, close, pin }: SurfaceFrameProps) {
   const Body = def.component
@@ -35,6 +37,7 @@ export function SurfaceFrame({ def, params, closing, close, pin }: SurfaceFrameP
         aria-modal="true"
         aria-label={def.title}
         data-surface-root
+        data-surface-id={def.id}
         tabIndex={-1}
       >
         <Body {...bodyProps} />
@@ -87,6 +90,7 @@ export function SurfaceFrame({ def, params, closing, close, pin }: SurfaceFrameP
         role="dialog"
         aria-label={def.title}
         data-surface-root
+        data-surface-id={def.id}
         tabIndex={-1}
       >
         {content}
@@ -103,6 +107,7 @@ export function SurfaceFrame({ def, params, closing, close, pin }: SurfaceFrameP
         aria-modal="true"
         aria-label={def.title}
         data-surface-root
+        data-surface-id={def.id}
         tabIndex={-1}
       >
         {content}
