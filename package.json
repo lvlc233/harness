@@ -24,7 +24,8 @@
     "tui": "tsx apps/tui/src/main.ts",
     "build:studio": "npm run build --workspace @new-harness/studio",
     "studio": "npm run dev --workspace @new-harness/studio",
-    "web:serve": "tsx apps/web/src/bin.ts"
+    "web:serve": "tsx apps/web/src/bin.ts",
+    "verify:product": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-product.ps1"
   },
   "dependencies": {
     "cordis": "^4.0.0-rc.13",
