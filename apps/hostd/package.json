@@ -11,6 +11,7 @@
     "new-harness-hostd": "src/bin.ts"
   },
   "dependencies": {
+    "@new-harness/action": "*",
     "@new-harness/auth": "*",
     "@new-harness/atomic-write": "*",
     "@new-harness/base": "*",

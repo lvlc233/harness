@@ -167,13 +167,6 @@ export interface HostdInfo {
 /** 能力事件流地址（同源，经 Web 壳转发）；壳把它当“有变化”的信号。 */
 export const CAPABILITY_EVENTS_PATH = '/api/capability/events'
 
-/** 一次对话消息的能力判定。 */
-export type CapabilityIntent =
-  | { readonly kind: 'act'; readonly action: string; readonly args: Record<string, unknown> }
-  | { readonly kind: 'pass' }
-  | { readonly kind: 'clarify'; readonly question: string }
-  | { readonly kind: 'unsupported'; readonly closest: readonly string[] }
-
 /** host 的明确拒绝；调用方只看 code/status，界面显示 message 原文。 */
 export class CapabilityRequestError extends Error {
   readonly code: string
@@ -567,46 +560,6 @@ export async function confirmCapabilityAction(token: string, activationId: strin
     body: { token, activationId },
   })
   return body.receipt
-}
-
-/**
- * 让宿主判定这句话是不是能力动作。
- *
- * 失败抛原文：路由失败不能当成 pass，否则消息会悄悄落到对话里。
- * @param message - 用户这句话。
- * @param context - 最近对话摘要。
- * @returns 判定结果。
- */
-export async function resolveCapabilityIntent(message: string, context?: string): Promise<CapabilityIntent> {
-  const body = await call<{ intent?: unknown }>('/resolve', {
-    method: 'POST',
-    body: { message, ...(context === undefined ? {} : { context }) },
-  })
-  const intent = body.intent
-  if (typeof intent !== 'object' || intent === null) {
-    throw new CapabilityRequestError('bad-response', '能力路由没有返回判定结果。', 200)
-  }
-  const record = intent as Record<string, unknown>
-  if (record.kind === 'act' && typeof record.action === 'string' && record.action !== '') {
-    return {
-      kind: 'act',
-      action: record.action,
-      args: typeof record.args === 'object' && record.args !== null ? record.args as Record<string, unknown> : {},
-    }
-  }
-  if (record.kind === 'pass') return { kind: 'pass' }
-  if (record.kind === 'clarify' && typeof record.question === 'string') {
-    return { kind: 'clarify', question: record.question }
-  }
-  if (record.kind === 'unsupported') {
-    return {
-      kind: 'unsupported',
-      closest: Array.isArray(record.closest)
-        ? record.closest.filter((id): id is string => typeof id === 'string')
-        : [],
-    }
-  }
-  throw new CapabilityRequestError('bad-response', `能力路由返回了不认识的判定：${JSON.stringify(record)}`, 200)
 }
 
 /**

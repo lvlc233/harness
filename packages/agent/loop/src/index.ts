@@ -29,6 +29,8 @@ import type { ImageAttachmentRef } from '@new-harness/attachment'
 import type { CallId, MessageBlock, Record as RecordLog, RecordId } from '@new-harness/record'
 import { repairDanglingToolCalls } from '@new-harness/record'
 import { LlmError } from '@new-harness/llm'
+import { ActionSplitter } from '@new-harness/action'
+import type { ActionPayload } from '@new-harness/action'
 import { PresentSplitter } from '@new-harness/present'
 import type { PresentPayload } from '@new-harness/present'
 import type {
@@ -76,6 +78,8 @@ interface StepRound {
   readonly reasoning: readonly ReasoningBlock[]
   /** 正文里拆出来的 present：每段是解析成功或协议失败，交给 present 服务结算。 */
   readonly presents: readonly PresentPayload[]
+  /** 正文里拆出来的 action：每段是解析成功或协议失败，交给 action 服务结算。 */
+  readonly actions: readonly ActionPayload[]
   /** 流的终止原因。 */
   readonly finishReason: FinishReason
 }
@@ -868,6 +872,7 @@ class LoopDriver implements AgentDriver {
           })
         }
         this.#settlePresents(record, round.presents)
+        await this.#settleActions(record, round.actions)
         record.append('step/end', { index: step, toolCalls: 0, outcome: 'failed', error })
         throw new Error(error)
       }
@@ -877,6 +882,7 @@ class LoopDriver implements AgentDriver {
           ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
         })
         this.#settlePresents(record, round.presents)
+        await this.#settleActions(record, round.actions)
         record.append('step/end', { index: step, toolCalls: 0 })
         return true
       }
@@ -900,6 +906,7 @@ class LoopDriver implements AgentDriver {
         ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
       })
       this.#settlePresents(record, round.presents)
+      await this.#settleActions(record, round.actions)
       // 屏障 2：带 tool calls 的 assistant 已记录；每个调用真正开始前由 onStart
       // 同步写 tool/call 并 flush，因此 assistant/message 与第一条 tool/call 会
       // 在同一次 flush 里一起落盘，工具正文之前的落盘保证仍然成立。
@@ -1011,6 +1018,26 @@ class LoopDriver implements AgentDriver {
   }
 
   /**
+   * 结算一步里拆出来的 action。
+   *
+   * 每段交给 action 服务：动作存在、属于模型可发起、不需要用户确认、参数满足
+   * schema 时执行并写 `action/result`，否则写 `action/failed`。执行是异步的（要
+   * 走能力运行时），loop 等它落完再写 `step/end`，下一步请求因此能看到完整记录。
+   * 没有挂 action 服务时正文里不会出现协议，也就没有可结算的段；真出现说明解析
+   * 与挂载对不上，直接报错，不静默丢弃。
+   * @param record - 本步写入的 record。
+   * @param actions - 拆出来的 action 段，按到达顺序。
+   */
+  async #settleActions(record: RecordLog, actions: readonly ActionPayload[]): Promise<void> {
+    if (actions.length === 0) return
+    const action = this.#ctx.get('action')
+    if (action === undefined) {
+      throw new Error('action blocks were parsed but ctx.action is not mounted')
+    }
+    for (const payload of actions) await action.accept(record, payload)
+  }
+
+  /**
    * 发一次真实请求：组装、写请求日志、落盘、流式消费到终止事件。
    *
    * 溢出重试会再次调用它：每次都重新组装请求（压缩可能刚改写了历史），写入新的
@@ -1058,9 +1085,11 @@ class LoopDriver implements AgentDriver {
     // 屏障 1：请求日志已写；必须在模型适配器构造/开始流之前落盘。
     await this.checkpoint(record, 'request')
     const parts: string[] = []
-    // present 只在这条通道挂着时解析：目录与协议由同一个服务挂进系统提示词，
-    // 没有它就没有协议文本，正文里也不该出现 present 块。
-    const splitter = this.#ctx.get('present') === undefined ? undefined : new PresentSplitter()
+    // present 与 action 只在对应的通道挂着时解析：目录与协议由同一个服务挂进系统
+    // 提示词，没有它就没有协议文本，正文里也不该出现对应的块。两个拆分器串起来用，
+    // 谁的块都不进可见正文，块外的字一个不丢。
+    const presentSplitter = this.#ctx.get('present') === undefined ? undefined : new PresentSplitter()
+    const actionSplitter = this.#ctx.get('action') === undefined ? undefined : new ActionSplitter()
     const requested: Array<{ callId: string; name: string; arguments: string }> = []
     // provider 在回复流里带回的图片：先存成附件引用，随 assistant/message 的
     // blocks 写进日志；字节不进 record。
@@ -1099,8 +1128,10 @@ class LoopDriver implements AgentDriver {
     }
     for await (const event of this.#ctx.llm.streamResolved(request, { signal: controller.signal, onAttempt })) {
       if (event.type === 'text-delta') {
-        // present 块从可见正文里剥掉：屏幕上不出现协议，块外的字一个不丢。
-        const visible = splitter === undefined ? event.text : splitter.push(event.text)
+        // present / action 块从可见正文里剥掉：屏幕上不出现协议，块外的字一个不丢。
+        let visible = event.text
+        if (presentSplitter !== undefined) visible = presentSplitter.push(visible)
+        if (actionSplitter !== undefined) visible = actionSplitter.push(visible)
         if (visible !== '') {
           parts.push(visible)
           this.#ctx.emit('loop/delta', agent, visible)
@@ -1131,8 +1162,10 @@ class LoopDriver implements AgentDriver {
     }
     // 注册表保证流以终止事件结束，因此走到这里一定有 done；保留兜底只为类型收窄。
     if (finishReason === undefined) throw new Error('llm stream ended without a done event')
-    // 流结束时把还压在缓冲里的正文交出去；没闭合的 present 块在这里记成协议失败。
-    const tail = splitter?.flush() ?? ''
+    // 流结束时把还压在缓冲里的正文交出去；没闭合的 present / action 块在这里记成
+    // 协议失败。present 先 flush，再把它交出的尾巴喂给 action 拆分器。
+    let tail = presentSplitter?.flush() ?? ''
+    if (actionSplitter !== undefined) tail = actionSplitter.push(tail) + actionSplitter.flush()
     if (tail !== '') {
       parts.push(tail)
       this.#ctx.emit('loop/delta', agent, tail)
@@ -1142,7 +1175,8 @@ class LoopDriver implements AgentDriver {
       toolCalls: requested,
       images,
       reasoning,
-      presents: splitter?.take() ?? [],
+      presents: presentSplitter?.take() ?? [],
+      actions: actionSplitter?.take() ?? [],
       finishReason,
     }
   }

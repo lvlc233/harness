@@ -114,6 +114,21 @@ export type PageEvent = { at?: number } & (
     attachments: Attachment[]
   }
   | { type: 'present'; by: 'user' | 'agent'; reason: string; form: PresentForm; blocks: PresentBlock[] }
+  | {
+    type: 'action'
+    action: string
+    title: string
+    args: Record<string, unknown>
+    receipt?: string
+    result?: unknown
+  }
+  | {
+    type: 'action-failed'
+    action?: string
+    title?: string
+    args?: Record<string, unknown>
+    error: string
+  }
   | { type: 'error'; message: string }
   | { type: 'done' }
 )
@@ -173,6 +188,7 @@ export class LiveRunReducer {
   private textCount = 0
   private errorCount = 0
   private presentCount = 0
+  private actionCount = 0
   private hadError = false
   private readonly tools = new Map<string, ChatToolItem>()
 
@@ -433,6 +449,35 @@ export class LiveRunReducer {
           form: event.form,
           blocks: event.blocks.map((block) => ({ ...block, params: { ...block.params } })),
         },
+      })
+      if (this.run.status === 'waiting') this.run.status = 'running'
+      return
+    }
+
+    if (event.type === 'action' || event.type === 'action-failed') {
+      // 动作执行的留痕行：一行不可编辑的记录，成功与失败都在这里出现。
+      this.closeAssistant()
+      this.actionCount += 1
+      this.run.items.push({
+        kind: 'action',
+        id: `${this.run.id}:action:${this.actionCount}`,
+        ts: at,
+        action: event.type === 'action'
+          ? {
+            action: event.action,
+            title: event.title,
+            args: event.args,
+            status: 'done',
+            ...(event.receipt === undefined ? {} : { receipt: event.receipt }),
+            ...(event.result === undefined ? {} : { result: event.result }),
+          }
+          : {
+            action: event.action ?? '',
+            title: event.title ?? '',
+            ...(event.args === undefined ? {} : { args: event.args }),
+            status: 'failed',
+            error: event.error,
+          },
       })
       if (this.run.status === 'waiting') this.run.status = 'running'
       return
@@ -750,6 +795,74 @@ export function presentEventOf(data: Record<string, unknown> | undefined): PageE
 }
 
 /**
+ * 把 record 里的 `action/result` 负载收成页面事件。
+ *
+ * 形状是写入方的契约：字段缺失或取值不认识就报错，不按缺省值画一条假记录。
+ * @param data - 事件 data。
+ * @returns 页面侧的动作执行事件。
+ */
+export function actionEventOf(data: Record<string, unknown> | undefined): PageEvent {
+  if (data === undefined) throw new Error('action/result history event has no data')
+  const action = data.action
+  if (typeof action !== 'string' || action === '') {
+    throw new Error('action/result needs a non-empty action id')
+  }
+  const title = data.title
+  if (typeof title !== 'string' || title === '') {
+    throw new Error(`action/result "${action}" needs a non-empty title`)
+  }
+  const args = data.args
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+    throw new Error(`action/result "${action}" needs an args object`)
+  }
+  if (data.receipt !== undefined && (typeof data.receipt !== 'string' || data.receipt === '')) {
+    throw new Error(`action/result "${action}" receipt must be a non-empty string when present`)
+  }
+  return {
+    type: 'action',
+    action,
+    title,
+    args: args as Record<string, unknown>,
+    ...(data.receipt === undefined ? {} : { receipt: data.receipt }),
+    ...(data.result === undefined ? {} : { result: data.result }),
+  }
+}
+
+/**
+ * 把 record 里的 `action/failed` 负载收成页面事件。
+ *
+ * 失败行必须有一句原因；动作 id、标题与参数可能没有（协议本身不合法时）。
+ * @param data - 事件 data。
+ * @returns 页面侧的动作失败事件。
+ */
+export function actionFailedEventOf(data: Record<string, unknown> | undefined): PageEvent {
+  if (data === undefined) throw new Error('action/failed history event has no data')
+  const error = data.error
+  if (typeof error !== 'string' || error === '') {
+    throw new Error('action/failed needs a non-empty error')
+  }
+  const action = data.action
+  if (action !== undefined && (typeof action !== 'string' || action === '')) {
+    throw new Error('action/failed action must be a non-empty string when present')
+  }
+  const title = data.title
+  if (title !== undefined && (typeof title !== 'string' || title === '')) {
+    throw new Error('action/failed title must be a non-empty string when present')
+  }
+  const args = data.args
+  if (args !== undefined && (args === null || typeof args !== 'object' || Array.isArray(args))) {
+    throw new Error('action/failed args must be an object when present')
+  }
+  return {
+    type: 'action-failed',
+    ...(action === undefined ? {} : { action }),
+    ...(title === undefined ? {} : { title }),
+    ...(args === undefined ? {} : { args: args as Record<string, unknown> }),
+    error,
+  }
+}
+
+/**
  * 把一轮的原始 record 事件翻译成页面事件，顺序与实时 SSE 一致：文本、这一条
  * assistant 请求的工具调用，然后是配对的 `tool/result`。
  *
@@ -814,6 +927,14 @@ export function pageEventsFromTurn(turn: HistoryTurn): PageEvent[] {
     if (event.type === 'present/failed') {
       const error = typeof data?.error === 'string' && data.error !== '' ? data.error : 'present 失败'
       emit({ type: 'error', message: `present 失败：${error}` })
+      continue
+    }
+    if (event.type === 'action/result') {
+      emit(actionEventOf(data))
+      continue
+    }
+    if (event.type === 'action/failed') {
+      emit(actionFailedEventOf(data))
       continue
     }
     if (event.type === 'tool/result') {

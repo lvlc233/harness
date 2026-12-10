@@ -9,7 +9,6 @@ import { readFile, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Context } from 'cordis'
-import { systemMessage, userMessage } from '@new-harness/llm'
 import { HandlerRunError, runHandler } from './executor.ts'
 import type { CapabilityStateBackend } from './daemon.ts'
 import { argsHashOf } from './gesture.ts'
@@ -80,10 +79,17 @@ export type {
   CapabilityClientOptions,
   CapabilityClientState,
   CapabilityDaemonClient,
-  CapabilityIntent,
   DaemonInfo,
   GestureRequest,
 } from './client.ts'
+
+/** 动作输入 schema 的最小形状：只描述对象参数与必填键。 */
+export interface ActionInputSchema {
+  readonly type: 'object'
+  readonly properties: Record<string, unknown>
+  readonly required?: readonly string[]
+  readonly additionalProperties?: false
+}
 
 /** 一个 action 的 manifest 形状。 */
 export interface ActionDescriptor {
@@ -91,7 +97,7 @@ export interface ActionDescriptor {
   readonly title: string
   readonly description: string
   readonly examples: readonly string[]
-  readonly input: { readonly type: 'object'; readonly properties: Record<string, unknown>; readonly required?: readonly string[]; readonly additionalProperties?: false }
+  readonly input: ActionInputSchema
   readonly output?: { readonly result?: Record<string, unknown> }
   readonly preconditions?: readonly { readonly kind: string }[]
   readonly authority: readonly string[]
@@ -167,13 +173,6 @@ export interface ActionReceipt {
   readonly undo?: { readonly action: string; readonly args: Record<string, unknown> }
 }
 
-/** 解析结果。 */
-export type IntentResult =
-  | { readonly kind: 'act'; readonly action: string; readonly args: Record<string, unknown> }
-  | { readonly kind: 'pass' }
-  | { readonly kind: 'clarify'; readonly question: string }
-  | { readonly kind: 'unsupported'; readonly closest: readonly string[] }
-
 /** runtime 选项。 */
 export interface CapabilityRuntimeOptions {
   /** capability 根目录。 */
@@ -189,7 +188,6 @@ export interface CapabilityRuntimeOptions {
 /** runtime。 */
 export interface CapabilityRuntime {
   readonly catalog: readonly LoadedCapability[]
-  resolve(message: string, context?: string): Promise<IntentResult>
   invoke(actionId: string, args: Record<string, unknown>, principal: string, sessionId: string, expectedVersion?: number, options?: InvokeOptions): Promise<ActionReceipt>
   confirm(token: string, principal: string, validate?: (context: ConfirmContext) => Promise<boolean>): Promise<ActionReceipt>
   /**
@@ -369,94 +367,22 @@ function projectionParams(
   }
   return output
 }
-async function resolveIntent(
-  harness: CapabilityRuntimeOptions['harness'],
-  capabilities: readonly LoadedCapability[],
-  message: string,
-  context: string | undefined,
-): Promise<IntentResult> {
-  const selected = harness()
-  const actions = capabilities.flatMap((capability) => capability.manifest.actions.map((action) => ({
-    id: action.id,
-    title: action.title,
-    description: action.description,
-    examples: action.examples,
-    input: action.input,
-  })))
-  const system = [
-    '你是 Harness 的能力路由器。不要回答问题，只判断用户这句话是不是要调用下面某个能力动作。',
-    '可用动作：',
-    ...actions.map((action) => `- ${action.id}：${action.description}；示例：${action.examples.join(' / ')}；参数：${JSON.stringify(action.input)}`),
-    '规则：',
-    '- 明确要求记录/搜索笔记 → 选对应动作，并给出参数。',
-    '- 普通聊天、解释、问答、需要 agent 做事 → pass。',
-    '- 动作存在但缺少必要参数 → clarify。',
-    '- 没有对应动作 → unsupported，并给最接近的 0–2 个 id。',
-    '只输出一行 JSON：{"kind":"act","action":"...","args":{...}} 或 {"kind":"pass"} 或 {"kind":"clarify","question":"..."} 或 {"kind":"unsupported","closest":["..."]}。',
-  ].join('\n')
-  const content = context === undefined ? `新消息：${message}` : `最近对话：\n${context}\n\n新消息：${message}`
-  const ask = async (prompt: string): Promise<string> => {
-    const reply = await selected.ctx.llm.call({
-      route: { provider: selected.modelSelection.provider, model: selected.modelSelection.model },
-      messages: [systemMessage(prompt), userMessage(content)],
-      maxTokens: 240,
-      temperature: 0,
-    })
-    return reply.text.trim()
-  }
-  const parse = (raw: string): Record<string, unknown> | undefined => {
-    const match = raw.match(/\{[\s\S]*\}/)
-    if (match === null) return undefined
-    try {
-      const value = JSON.parse(match[0]) as unknown
-      return typeof value === 'object' && value !== null ? value as Record<string, unknown> : undefined
-    } catch {
-      return undefined
-    }
-  }
-  const normalize = (text: string): string => text.replace(/[\s，。！？、,.!?]/g, '')
-  const looksLikeAction = actions.some((action) => action.examples.some((example) => {
-    const a = normalize(message)
-    const b = normalize(example)
-    return a === b || a.includes(b) || b.includes(a)
-  }))
-  let parsed = parse(await ask(system))
-  if (parsed?.kind === 'pass' && looksLikeAction) {
-    // 示例级命中时不允许静默落 chat：再问一次，强制在动作里选。
-    parsed = parse(await ask(`${system}\n用户消息与上面某个动作的示例高度相似。不能返回 pass；必须在动作里选一个；缺少参数则返回 clarify。`))
-  }
-  if (parsed === undefined) {
-    return { kind: 'unsupported', closest: actions.slice(0, 2).map((entry) => entry.id) }
-  }
-  if (parsed.kind === 'act' && typeof parsed.action === 'string') {
-    const action = capabilities.flatMap((c) => c.manifest.actions).find((entry) => entry.id === parsed?.action)
-    if (action === undefined) return { kind: 'unsupported', closest: actions.slice(0, 2).map((entry) => entry.id) }
-    const args = typeof parsed.args === 'object' && parsed.args !== null ? parsed.args as Record<string, unknown> : {}
-    for (const key of action.input.required ?? []) {
-      if (typeof args[key] !== 'string' || (args[key] as string).trim() === '') {
-        return { kind: 'clarify', question: '要记/找的内容是什么？' }
-      }
-    }
-    return { kind: 'act', action: action.id, args }
-  }
-  if (parsed.kind === 'clarify' && typeof parsed.question === 'string') return { kind: 'clarify', question: parsed.question }
-  if (parsed.kind === 'unsupported') {
-    return {
-      kind: 'unsupported',
-      closest: Array.isArray(parsed.closest) ? parsed.closest.filter((id): id is string => typeof id === 'string').slice(0, 2) : [],
-    }
-  }
-  if (parsed.kind === 'pass' && !looksLikeAction) return { kind: 'pass' }
-  return { kind: 'unsupported', closest: actions.slice(0, 2).map((entry) => entry.id) }
-}
 
-/** 校验 action 参数的最小子集；返回错误文本或 undefined。 */
-function validateArgs(action: ActionDescriptor, args: Record<string, unknown>): string | undefined {
-  const properties = action.input.properties as Record<string, { type?: string }>
+/**
+ * 校验动作参数的最小子集：未知键、必填键与键的原始类型。
+ *
+ * 这是动作参数校验的唯一实现：capability runtime 的 `invoke()` 与宿主侧的动作
+ * 执行通道都调用它，错误文本因此只有一份。
+ * @param input - 动作的输入 schema。
+ * @param args - 模型或壳给出的参数。
+ * @returns 失败原因；参数满足 schema 时为 undefined。
+ */
+export function validateActionArgs(input: ActionInputSchema, args: Record<string, unknown>): string | undefined {
+  const properties = input.properties as Record<string, { type?: string }>
   for (const key of Object.keys(args)) {
     if (properties[key] === undefined) return `未知参数 ${key}`
   }
-  for (const key of action.input.required ?? []) {
+  for (const key of input.required ?? []) {
     const value = args[key]
     if (value === undefined) return `缺少参数 ${key}`
     const type = properties[key]?.type
@@ -592,7 +518,6 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
 
   return {
     catalog: capabilities,
-    resolve: (message, context) => resolveIntent(options.harness, capabilities, message, context),
     invoke: async (actionId, args, principal, sessionId, expectedVersion, invokeOptions) => {
       const capability = capabilities.find((entry) => entry.manifest.actions.some((action) => action.id === actionId))
       const action = capability?.manifest.actions.find((entry) => entry.id === actionId)
@@ -602,7 +527,7 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
       if (!action.authority.includes(principal)) {
         return { status: 'denied', error: { code: 'unauthorized', message: '这个动作不能由当前主体执行' } }
       }
-      const validation = validateArgs(action, args)
+      const validation = validateActionArgs(action.input, args)
       if (validation !== undefined) {
         return { status: 'failed', error: { code: 'invalid-args', message: validation } }
       }

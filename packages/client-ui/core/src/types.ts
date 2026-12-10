@@ -289,6 +289,28 @@ export interface ChatPresentItem {
     blocks: PresentBlock[]
   }
 }
+/** 一次动作在对话里留下的执行记录：哪个动作、成功还是失败、结果。 */
+export interface ChatActionItem {
+  kind: 'action'
+  id: string
+  ts: number
+  action: {
+    /** 动作 id。 */
+    action: string
+    /** 动作标题；协议失败时可能没有。 */
+    title: string
+    /** 模型给出的参数；协议失败时没有。 */
+    args?: Record<string, unknown>
+    /** 执行结果：成功或失败。 */
+    status: 'done' | 'failed'
+    /** 成功时的回执正文。 */
+    receipt?: string
+    /** 成功时的动作结果。 */
+    result?: unknown
+    /** 失败原因。 */
+    error?: string
+  }
+}
 export type ChatItem =
   | ChatUserItem
   | ChatAssistantItem
@@ -300,6 +322,7 @@ export type ChatItem =
   | ChatNoticeItem
   | ChatArtifactItem
   | ChatPresentItem
+  | ChatActionItem
 
 export interface FileChange {
   path: string

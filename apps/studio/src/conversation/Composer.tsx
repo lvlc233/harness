@@ -12,17 +12,9 @@ import {
 import { modKey } from '@new-harness/client-ui-core/platform'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { useStudioMode, hasToolLoop, useModeContract } from '../runtime/mode'
-import { useSurfaces } from '../runtime/surfaces'
 import { switchToMode, routeMessage, routerContextOf, type ModeRoute } from '../runtime/router'
 import { modeDisplayName } from './mode-name'
-import { useCapabilityHost } from '../runtime/capability-host'
-import type { CapabilityHostFacts } from '../runtime/capability-host'
-import { activationIn } from '../runtime/capability-host'
-import { capabilityErrorText } from '../runtime/capability'
-import type { CapabilityIntent } from '../runtime/capability'
 import { Icon } from '../ui/icons'
-import { CapabilityNotice } from './CapabilityNotice'
-import type { CapabilityNoticeModel } from './CapabilityNotice'
 import { ImageThumb } from './AttachmentView'
 import { ClearConfirmRow } from './ClearConfirmRow'
 import { ServiceNotice } from './ServiceNotice'
@@ -45,18 +37,6 @@ export interface ComposerProps {
 
 /** 输入框的唯一提示：不按模式改写，也不承诺“比这更具体的”意思。 */
 const PLACEHOLDER = '有什么想做的？'
-
-/**
- * 找提供这个动作的能力；catalog 是宿主事实，不按动作 id 猜归属。
- * @param host - 能力宿主事实。
- * @param actionId - 动作 id。
- * @returns 能力 id；宿主目录里没有时 undefined。
- */
-function capabilityOfAction(host: CapabilityHostFacts, actionId: string): string | undefined {
-  return host.state?.catalog
-    .find((capability) => capability.actions.some((action) => action.id === actionId))
-    ?.id
-}
 
 /**
  * 把文件读成标准 base64（不带 `data:` 前缀）；附件接口只收这个形状。
@@ -152,14 +132,13 @@ function PlanToggle() {
  * 发送时先让宿主路由模型判定模式（`POST /api/session/route`），空态把模式写进
  * 草稿再建会话，已有会话模式不同则在同一会话上切换（`POST /api/session/mode`）
  * 后发送；路由失败显示原文与重试，不发送、不回落。运行中 Enter 排队、⌘↵ 注入，
- * 这两条不再经过路由。
+ * 这两条不再经过路由。能力动作不在输入区判定：模型在回复里写 `<action>` 块，
+ * 宿主在轮内执行并留痕。
  * @param props - 摆放位置与发送后回调。
  * @returns 输入区。
  */
 export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const docked = variant === 'docked'
-  const surfaces = useSurfaces()
-  const capabilityHost = useCapabilityHost()
 
   const draft = useUIStore((state) => state.composerDraft)
   const attachments = useUIStore((state) => state.composerAttachments)
@@ -201,7 +180,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const [routing, setRouting] = useState(false)
   const [routeError, setRouteError] = useState<string | undefined>(undefined)
   const [modeNotice, setModeNotice] = useState<{ title: string; detail?: string }>()
-  const [capabilityNotice, setCapabilityNotice] = useState<CapabilityNoticeModel>()
   const [clearPending, setClearPending] = useState(false)
 
   const composingRef = useRef(false)
@@ -352,81 +330,13 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   }, [draft, activeSessionId, setComposerDraft, pushToast])
 
   /**
-   * 在对话里执行一个能力动作。
+   * 判定这句话该由哪个模式接，再按判定发出去。
    *
-   * 没有激活时先请宿主发一条试用租约，再把动作放进那条激活里跑；已有激活就用它。
-   * 结果挂到输入区的提示上，同时打开能力表面；动作失败保留输入，方便重试。
+   * 判定就是一次模式路由（`POST /api/session/route`）；能力动作不在这里判，
+   * 由模型在回复里写 `<action>` 块、宿主在轮内执行。读 pin / 候选集的快速 HTTP
+   * 与模式路由并行：pin 或空候选集时不发模式路由。
    *
-   * @param intent - 宿主判定的动作与参数。
-   */
-  const runCapabilityAction = useCallback(async (
-    intent: Extract<CapabilityIntent, { kind: 'act' }>,
-  ): Promise<void> => {
-    const capabilityId = capabilityOfAction(capabilityHost, intent.action)
-    if (capabilityId === undefined) {
-      setCapabilityNotice({
-        tone: 'error',
-        title: '宿主目录里没有这个动作，这条消息没有发出去。',
-        detail: intent.action,
-      })
-      return
-    }
-    try {
-      // 先读一次最新快照：本地轮询可能比“另一个壳刚结束试用”慢一拍。
-      const fresh = await capabilityHost.readNow()
-      let record = activationIn(fresh.state, capabilityHost.holderId, fresh.session, capabilityId)
-      if (record === undefined) record = await capabilityHost.preview(capabilityId)
-      const receipt = await capabilityHost.invoke(record.id, intent.action, intent.args)
-      if (receipt.status === 'confirmation_required') {
-        // 破坏性动作只拿到凭据：确认行在表面里，确认才执行；取消不发执行请求。
-        const title = capabilityHost.state?.catalog.find((entry) => entry.id === capabilityId)?.title ?? '能力'
-        setCapabilityNotice({
-          tone: 'question',
-          title: receipt.confirmation?.message ?? '这个动作需要确认。',
-          detail: `在打开的「${title}」里确认后才执行；取消不会执行。`,
-          surfaceId: `capability:${capabilityId}`,
-          openLabel: '打开',
-        })
-        useUIStore.getState().setComposerDraft('')
-        surfaces.open(`capability:${capabilityId}`)
-        return
-      }
-      if (receipt.status !== 'done') {
-        setCapabilityNotice({
-          tone: 'error',
-          title: `没有做成：${receipt.error?.message ?? `回执状态是 ${receipt.status}。`}`,
-        })
-        return
-      }
-      const trial = record.status === 'preview'
-      setCapabilityNotice({
-        tone: trial ? 'trial' : 'done',
-        title: receipt.receipt ?? '做完了',
-        ...(trial ? { detail: '这次操作只进了试用，没有保存。' } : {}),
-        surfaceId: `capability:${capabilityId}`,
-        openLabel: '打开',
-      })
-      useUIStore.getState().setComposerDraft('')
-      surfaces.open(`capability:${capabilityId}`)
-    } catch (failure) {
-      setCapabilityNotice({
-        tone: 'error',
-        title: '没有做成。',
-        detail: capabilityErrorText(failure),
-      })
-    }
-  }, [capabilityHost, surfaces])
-
-  /**
-   * 能力路由与模式路由一起判断，谁先给出结果都不会白等。
-   *
-   * 能力路由是第一次模型调用，立刻发出；读 pin / 候选集的快速 HTTP 同时在跑。
-   * 只要真的会路由（没有 pin、候选集非空），模式路由紧接着与能力路由并行发起，
-   * 发送前只等较慢的那条。能力路由给出 act/clarify 时模式路由的结果作废，挂一个
-   * 空 catch 避免未处理的拒绝。
-   *
-   * 失败语义不变：能力路由失败保留输入并显示原文，不把失败当成普通对话悄悄发
-   * 出去；模式路由失败同样不发送、保留输入。
+   * 失败语义不变：路由失败保留输入并显示原文，不把失败当成普通对话悄悄发出去。
    */
   const startRoute = useCallback(async () => {
     const text = draft.trim()
@@ -434,18 +344,10 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     routingRef.current = true
     setRouting(true)
     setRouteError(undefined)
-    setCapabilityNotice(undefined)
     const before = useUIStore.getState()
     const session = before.sessions.find((entry) => entry.id === before.activeSessionId)
     const sessionId = session?.id
     const context = routerContextOf(session?.messages ?? [])
-
-    // 第一次模型调用：能力判定。不等任何 HTTP 就发出去。
-    const capabilityPromise = capabilityHost.resolve(text, context)
-    // 能力路由可能先返回 act/clarify，或读取会话头时提前失败；那之后模式路由的结果
-    // 不再使用（见下面的空 catch），这里先挂住避免未处理的拒绝。真正要用的失败
-    // 仍然由下面的 await 抛出。
-    void capabilityPromise.catch(() => {})
 
     /** 模式路由的候选集与当前方式；pin / 空候选集时不发模式路由。 */
     let routePromise: Promise<ModeRoute> | undefined
@@ -487,7 +389,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
       }
       return { candidateIds, ...(hostMode === undefined ? {} : { hostMode }) }
     })()
-    // 能力路由先给出 act/clarify 时不再等 prepare，它的失败也就不再有人看。
     void prepare.catch(() => {})
 
     /**
@@ -530,26 +431,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     }
 
     try {
-      let intent: CapabilityIntent
-      try {
-        intent = await capabilityPromise
-      } catch (failure) {
-        setCapabilityNotice({
-          tone: 'error',
-          title: '能力路由没有完成，这条消息没有发出去。',
-          detail: capabilityErrorText(failure),
-        })
-        return
-      }
-      if (intent.kind === 'clarify') {
-        setCapabilityNotice({ tone: 'question', title: intent.question })
-        return
-      }
-      if (intent.kind === 'act') {
-        await runCapabilityAction(intent)
-        return
-      }
-      // pass / unsupported 都不是能力动作，继续按模式策略决定：pin / 候选集 / 路由。
       const { candidateIds, hostMode } = await prepare
       if (routePromise === undefined) {
         // 固定了方式或候选集为空：不路由，按会话当前方式直接发送。
@@ -578,7 +459,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
       routingRef.current = false
       setRouting(false)
     }
-  }, [draft, onSend, capabilityHost, runCapabilityAction, pushToast, queueCurrent])
+  }, [draft, onSend, pushToast, queueCurrent])
 
   const submit = useCallback(() => {
     if (routingRef.current || awaitingApproval) return
@@ -688,16 +569,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
             <Icon name="close" size={13} />
           </button>
         </div>
-      )}
-
-      {capabilityNotice === undefined ? null : (
-        <CapabilityNotice
-          notice={capabilityNotice}
-          onOpen={() => {
-            if (capabilityNotice.surfaceId !== undefined) surfaces.open(capabilityNotice.surfaceId)
-          }}
-          onDismiss={() => setCapabilityNotice(undefined)}
-        />
       )}
 
       {routeError === undefined ? null : (

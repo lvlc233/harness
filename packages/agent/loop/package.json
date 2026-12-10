@@ -18,6 +18,7 @@
     "@new-harness/brand": "*",
     "@new-harness/attachment": "*",
     "@new-harness/present": "*",
+    "@new-harness/action": "*",
     "cordis": "^4.0.0-rc.13",
     "@new-harness/scope": "*"
   },
@@ -32,6 +33,7 @@
     "@new-harness/brand": "*",
     "@new-harness/attachment": "*",
     "@new-harness/present": "*",
+    "@new-harness/action": "*",
     "cordis": "^4.0.0-rc.13",
     "@new-harness/scope": "*"
   }

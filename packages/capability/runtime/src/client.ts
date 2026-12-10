@@ -113,13 +113,6 @@ export interface CapabilityActionReceipt {
   readonly projection?: { readonly surfaceId: string; readonly params: Record<string, unknown> }
 }
 
-/** 一次意图路由结果。 */
-export type CapabilityIntent =
-  | { readonly kind: 'act'; readonly action: string; readonly args: Record<string, unknown> }
-  | { readonly kind: 'pass' }
-  | { readonly kind: 'clarify'; readonly question: string }
-  | { readonly kind: 'unsupported'; readonly closest: readonly string[] }
-
 /** 客户端选项。 */
 export interface CapabilityClientOptions {
   /** daemon 的本地 API 根地址，例如 `http://127.0.0.1:4173`。 */
@@ -182,13 +175,6 @@ export interface CapabilityDaemonClient {
    * @returns 动作回执。
    */
   invoke(actionId: string, args: Record<string, unknown>, activationId: string): Promise<CapabilityActionReceipt>
-  /**
-   * 让 daemon 把一条消息路由到能力动作（需要模型）。
-   * @param message - 用户消息。
-   * @param context - 最近的对话上下文。
-   * @returns 路由结果。
-   */
-  resolve(message: string, context?: string): Promise<CapabilityIntent>
   /**
    * 用确认通道执行一次需要确认的动作；必须带确认手势 token。
    * @param request - 手势 token；附带 activationId 时必须与 token 绑定一致。
@@ -365,10 +351,6 @@ export function connectCapabilityDaemon(options: CapabilityClientOptions): Capab
     invoke: async (actionId, args, activationId) => {
       const body = await call('invoke', { method: 'POST', body: { actionId, args, activationId } })
       return fieldOf(body.body, 'receipt') as CapabilityActionReceipt
-    },
-    resolve: async (message, context) => {
-      const body = await call('resolve', { method: 'POST', body: { message, ...(context === undefined ? {} : { context }) } })
-      return fieldOf(body.body, 'intent') as CapabilityIntent
     },
     confirm: async (request) => {
       const body = await call('confirm', {

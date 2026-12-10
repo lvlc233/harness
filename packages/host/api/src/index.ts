@@ -1444,6 +1444,12 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       } else if (event.type === 'present/failed') {
         // 失败也要到屏幕上：客户端把它显示成一行可见的失败，不静默。
         sse(response, 'present-failed', event.data as unknown as Record<string, unknown>)
+      } else if (event.type === 'action/result') {
+        // 模型发起的能力动作执行完了：客户端在对话里留一行执行记录。
+        sse(response, 'action', event.data as unknown as Record<string, unknown>)
+      } else if (event.type === 'action/failed') {
+        // 动作不存在、未授权、需要用户确认或执行失败，同样是一行可见的失败。
+        sse(response, 'action-failed', event.data as unknown as Record<string, unknown>)
       }
     }))
     disposers.push(harness.ctx.on('agent/error', (_agent, error) => {

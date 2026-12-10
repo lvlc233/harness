@@ -1,6 +1,7 @@
 import type { ChatItem, ChatToolItem, SessionStatus } from '@new-harness/client-ui-core/types'
 import { elapsedText } from './tools'
 import { useElapsed } from './useElapsed'
+import { ActionLine } from './items/ActionLine'
 import { ApprovalRequest } from './items/ApprovalRequest'
 import { AssistantMessage } from './items/AssistantMessage'
 import { NoticeLine } from './items/NoticeLine'
@@ -57,6 +58,8 @@ function Entry({ item }: { item: ChatItem }) {
       return <NoticeLine item={item} />
     case 'present':
       return <PresentLine item={item} />
+    case 'action':
+      return <ActionLine item={item} />
     default:
       return null
   }

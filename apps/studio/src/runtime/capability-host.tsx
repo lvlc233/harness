@@ -21,7 +21,6 @@ import {
   readCapabilityState,
   readHostSessionId,
   readHostdInfo,
-  resolveCapabilityIntent,
   sendHolderHeartbeat,
   startCapabilityPreview,
   studioHolderId,
@@ -29,7 +28,6 @@ import {
 import type {
   ActionReceipt,
   ActivationRecord,
-  CapabilityIntent,
   CapabilityState,
   HostdInfo,
   SettlementRow,
@@ -92,8 +90,6 @@ export interface CapabilityHostFacts {
   readonly cancel: (activationId: string, reason: string) => Promise<ActivationRecord>
   /** 在一条激活里执行动作。 */
   readonly invoke: (activationId: string, actionId: string, args: Record<string, unknown>) => Promise<ActionReceipt>
-  /** 让宿主判定一句话是不是能力动作。 */
-  readonly resolve: (message: string, context?: string) => Promise<CapabilityIntent>
 }
 
 const CapabilityHostContext = createContext<CapabilityHostFacts | undefined>(undefined)
@@ -492,10 +488,6 @@ export function CapabilityHostProvider({ children }: CapabilityHostProviderProps
     setConfirmation(undefined)
   }, [])
 
-  const resolve = useCallback(async (message: string, context?: string): Promise<CapabilityIntent> => {
-    return await resolveCapabilityIntent(message, context)
-  }, [])
-
   const facts = useMemo<CapabilityHostFacts>(() => ({
     holderId,
     ...(state === undefined ? {} : { state }),
@@ -522,7 +514,6 @@ export function CapabilityHostProvider({ children }: CapabilityHostProviderProps
     keep,
     cancel,
     invoke,
-    resolve,
   }), [
     holderId,
     state,
@@ -549,7 +540,6 @@ export function CapabilityHostProvider({ children }: CapabilityHostProviderProps
     keep,
     cancel,
     invoke,
-    resolve,
   ])
 
   return <CapabilityHostContext.Provider value={facts}>{children}</CapabilityHostContext.Provider>

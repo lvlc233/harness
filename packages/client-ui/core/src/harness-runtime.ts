@@ -1,5 +1,7 @@
 import {
   LiveRunReducer,
+  actionEventOf,
+  actionFailedEventOf,
   isHistoryTurn,
   presentEventOf,
   runsFromTurns,
@@ -1984,6 +1986,8 @@ function pageEventOf(name: string, payload: Record<string, unknown>, state: Stre
       message: `present 失败：${typeof payload.error === 'string' && payload.error !== '' ? payload.error : '宿主没有给出原因'}`,
     }
   }
+  if (name === 'action') return actionEventOf(payload)
+  if (name === 'action-failed') return actionFailedEventOf(payload)
   if (name === 'error') {
     return {
       type: 'error',

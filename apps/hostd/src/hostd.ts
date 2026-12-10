@@ -22,12 +22,14 @@ import type { Harness, HarnessOptions } from '@new-harness/base'
 import { assertOrganizationCapabilities, builtinMode, formatMode, loadModes, modeFile, parseModeText, writeMode } from '@new-harness/mode'
 import type { AgentMode } from '@new-harness/mode'
 import { assertModeCapabilities } from '@new-harness/loop'
+import { mountAction } from '@new-harness/action'
+import type { ActionHost } from '@new-harness/action'
 import { resolveHarnessHome, sessionFile } from '@new-harness/home-paths'
 import { DEFAULT_PROFILE_NAME, loadBundles, loadProfile, profileDataHome, profileOverrides, resolveComposeRows, watchProfile } from '@new-harness/profile'
 import type { ResolvedProfile } from '@new-harness/profile'
 import { SelfModifyTool } from '@new-harness/tool-self-modify'
 import { createApprovalBroker, createHarnessApi, isLoopbackBindHost, isLoopbackHostHeader, isSameOriginRequest, isStateChangingMethod, LlmConfigError } from '@new-harness/host-api'
-import { CapabilityHostError, argsHashOf, createCapabilityDaemon, createCapabilityRuntime, createGestureStore, foldCapabilityEvents, loadCapabilities, publishCapabilityDaemon, unpublishCapabilityDaemon } from '@new-harness/capability-runtime'
+import { CapabilityHostError, argsHashOf, createCapabilityDaemon, createCapabilityRuntime, createGestureStore, foldCapabilityEvents, loadCapabilities, publishCapabilityDaemon, unpublishCapabilityDaemon, validateActionArgs } from '@new-harness/capability-runtime'
 import type { CapabilityRuntime, GestureStore } from '@new-harness/capability-runtime'
 import { LeaseError, openHomeLease } from './lease.ts'
 import type { HomeLease } from './lease.ts'
@@ -1499,6 +1501,66 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     refreshRoute(next)
   }
   applyProfile(resolvedProfile)
+  // home 写租约：hostd 独占 `<home>/home.lock`；TUI/CLI 的写前登记落在
+  // `<home>/writers/`。第二个 hostd 或 A 升级冻结都以这里为准。它先于能力加载：
+  // 能力包是 home 里的代码，单写者检查必须在导入它们之前完成。
+  const homeLease: HomeLease = await openHomeLease({ home: dataHome })
+  try {
+  /**
+   * 能力激活的 record-first 事实：一个 home 一个单写者 daemon，事实全部落在
+   * `<home>/records/capabilities.jsonl`；Web 宿主只承载传输层。
+   *
+   * 启动时 daemon 会把上一个进程残留的 preview 用 append 的 detach 事件结算掉；
+   * 坏 record 或另一个 daemon 占着这个 home 都让启动直接失败。
+   */
+  let capabilityRuntime: CapabilityRuntime | undefined
+  const capabilityDaemon = await createCapabilityDaemon({
+    home: dataHome,
+    identity: (capabilityId) => capabilityRuntime?.catalog
+      .find((capability) => capability.manifest.id === capabilityId)?.packageHash,
+  })
+  const runtime = await createCapabilityRuntime({
+    root: join(dataHome, 'capabilities'),
+    state: capabilityDaemon.states,
+    harness: () => ({
+      ctx: sessionHost.active.ctx,
+      sessionId: sessionHost.active.sessionId,
+      modelSelection: sessionHost.active.modelSelection,
+    }),
+    builtins: await loadCapabilities(fileURLToPath(BUNDLED_CAPABILITIES_DIR)),
+  })
+  capabilityRuntime = runtime
+  const capabilityCatalog = runtime.catalog
+  /**
+   * 模型可发起动作的宿主事实：目录直接从能力清单派生，执行与参数校验都走同一个
+   * capability runtime；这里不另存一份动作表。
+   */
+  const capabilityActionHost: ActionHost = {
+    actions: () => capabilityCatalog.flatMap((capability) => capability.manifest.actions.map((action) => ({
+      id: action.id,
+      title: action.title,
+      description: action.description,
+      input: action.input,
+      examples: action.examples,
+      authority: action.authority,
+      confirmation: action.confirmation,
+      ...(action.confirmationMessage === undefined ? {} : { confirmationMessage: action.confirmationMessage }),
+    }))),
+    validateArgs: (input, args) => validateActionArgs(input, args),
+    execute: async (recordId, actionId, args) => {
+      // 模型是独立主体：只能执行 authority 含 model 且不需要确认的动作；这条
+      // 判定由 capability runtime 的 invoke 再核一次，并且写的是 live 状态。
+      const receipt = await runtime.invoke(actionId, args, 'model', recordId)
+      if (receipt.status !== 'done') {
+        throw new Error(receipt.error?.message ?? `动作回执状态是 ${receipt.status}`)
+      }
+      return {
+        ...(receipt.receipt === undefined ? {} : { receipt: receipt.receipt }),
+        ...(receipt.result === undefined ? {} : { result: receipt.result }),
+        ...(receipt.stateVersion === undefined ? {} : { stateVersion: receipt.stateVersion }),
+      }
+    },
+  }
   const build = async (
     target: { sessionId?: string; mode?: string; deferModeMeta?: boolean },
     source: HarnessOptions = baseOptions,
@@ -1540,6 +1602,9 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       ...(target.deferModeMeta === true ? { deferModeMeta: true } : {}),
     })
     for (const warning of harness.composeWarnings) process.stderr.write(`profile: ${warning}\n`)
+    // 模型可发起的动作通道：目录由能力清单现读、进系统提示词；正文里的
+    // `<action>` 块由 loop 拆出来交给它执行并留痕。
+    mountAction(harness.ctx, { host: capabilityActionHost })
     if (process.env.HARNESS_SUPERVISOR_URL !== undefined && process.env.HARNESS_SUPERVISOR_URL !== '') {
       // 只有 supervisor 托管的 hostd 才向模型声明 self_modify；独立 hostd 没有
       // 控制面，不挂这个入口。挂载失败要可见，不静默吞掉。
@@ -1703,34 +1768,6 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     const query = tokenFromUrl(request.url)
     return query !== undefined && auth.check(`Bearer ${query}`)
   }
-  // home 写租约：hostd 独占 `<home>/home.lock`；TUI/CLI 的写前登记落在
-  // `<home>/writers/`。第二个 hostd 或 A 升级冻结都以这里为准。
-  const homeLease: HomeLease = await openHomeLease({ home: dataHome })
-  try {
-  /**
-   * 能力激活的 record-first 事实：一个 home 一个单写者 daemon，事实全部落在
-   * `<home>/records/capabilities.jsonl`；Web 宿主只承载传输层。
-   *
-   * 启动时 daemon 会把上一个进程残留的 preview 用 append 的 detach 事件结算掉；
-   * 坏 record 或另一个 daemon 占着这个 home 都让启动直接失败。
-   */
-  let capabilityRuntime: CapabilityRuntime | undefined
-  const capabilityDaemon = await createCapabilityDaemon({
-    home: dataHome,
-    identity: (capabilityId) => capabilityRuntime?.catalog
-      .find((capability) => capability.manifest.id === capabilityId)?.packageHash,
-  })
-  capabilityRuntime = await createCapabilityRuntime({
-    root: join(dataHome, 'capabilities'),
-    state: capabilityDaemon.states,
-    harness: () => ({
-      ctx: sessionHost.active.ctx,
-      sessionId: sessionHost.active.sessionId,
-      modelSelection: sessionHost.active.modelSelection,
-    }),
-    builtins: await loadCapabilities(fileURLToPath(BUNDLED_CAPABILITIES_DIR)),
-  })
-  const capabilityCatalog = capabilityRuntime.catalog
   // 用户手势凭证只活在宿主内存里：一次性、重启失效；没有第二份状态。
   const gestureStore: GestureStore = createGestureStore()
   // 不带 pid 的壳（浏览器）靠心跳续命；超时没心跳的 holder 由宿主收敛。
@@ -2552,16 +2589,6 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
           })
         }
         sendJson(response, 200, { receipt })
-        return
-      }
-      if (pathname === `${CAPABILITY_PREFIX}resolve`) {
-        const body = await readJsonBody(request)
-        const message = requiredString(body, 'message')
-        const intent = await capabilityRuntime.resolve(
-          message,
-          typeof body.context === 'string' && body.context !== '' ? body.context : undefined,
-        )
-        sendJson(response, 200, { intent })
         return
       }
       sendJson(response, 404, { error: { code: 'unknown-route', message: `no capability route for ${pathname}` } })
