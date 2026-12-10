@@ -193,7 +193,9 @@ function CommandCenter({ close }: { close: () => void }) {
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase()
-    if (needle === '') return results
+    // 空查询只列动作：命令中心是操作入口，会话是数据列表，浏览它属于会话表面；
+    // 一旦开始输入就搜全部，不再替人隐藏任何会话。
+    if (needle === '') return results.filter((result) => result.group !== '会话')
     return results.filter((result) => {
       const haystack = `${result.label} ${result.hint ?? ''} ${result.keywords ?? ''} ${result.group}`.toLowerCase()
       return haystack.includes(needle)
