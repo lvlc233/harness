@@ -36,7 +36,10 @@ export default defineConfig({
           if (!id.includes('node_modules')) return undefined
           const path = id.replace(/\\/g, '/')
           if (/node_modules\/(?:react|react-dom|scheduler)\//.test(path)) return 'react'
-          if (/node_modules\/(?:react-markdown|remark-|rehype-|highlight\.js|lowlight|mdast-|micromark|hast-|unist-|vfile|unified|bail|trough|devlop|escape-string-regexp|markdown-table|ccount|character-entities|property-information|space-separated-tokens|comma-separated-tokens|decode-named-character-reference|html-url-attributes|trim-lines|parse-entities|stringify-entities|zwitch|longest-streak|estree-util-is-identifier-name|is-plain-obj|style-to-object|inline-style-parser|extend|lucide)/.test(path)) return 'markdown'
+          // 高亮与 markdown 分开：两者合起来未压缩超过 1 MiB，Vite 的最小化会把整个
+          // 分块交给 esbuild，超大分块会走临时文件中转。
+          if (/node_modules\/(?:highlight\.js|lowlight)\//.test(path)) return 'highlight'
+          if (/node_modules\/(?:react-markdown|remark-|rehype-|mdast-|micromark|hast-|unist-|vfile|unified|bail|trough|devlop|escape-string-regexp|markdown-table|ccount|character-entities|property-information|space-separated-tokens|comma-separated-tokens|decode-named-character-reference|html-url-attributes|trim-lines|parse-entities|stringify-entities|zwitch|longest-streak|estree-util-is-identifier-name|is-plain-obj|style-to-object|inline-style-parser|extend|lucide)/.test(path)) return 'markdown'
           return 'vendor'
         },
       },
