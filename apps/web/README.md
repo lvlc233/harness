@@ -30,6 +30,8 @@ Binding a non-loopback address (`WebHostOptions.host`) turns the allowlist off, 
 
 Each session is built with the profile as its base, then the explicit `WebHostOptions` fields. `--dump-profile` loads once, prints, and exits before the socket is opened. The resolved profile is passed to `createHarness` as `profile`, so its `bundles` choose the bundle packages and its `compose` patches their rows; ignored compose entries are written to stderr as `profile: compose: ...` when a harness is built. `WebHostOptions.profile` stays the profile *name* — the server resolves it and passes the `ResolvedProfile` itself.
 
+The first message's model in the supervised path comes from hostd, not from `--model`: `web:serve` only proxies API calls, and the supervisor starts hostd without a model flag. hostd's route is the entry's explicit route when there is one, otherwise the top-level `default: { provider, model }` of the data home's `llm.json` (`<home>/llm.json`, or `<home>/profiles/<name>/llm.json`), otherwise the profile's `route` row, otherwise `deepseek / deepseek-chat`. `GET /api/llm` reports that `default` (omitted when the file has none) and `PUT /api/llm` sets it with `{ "default": { "provider", "model" } }` or clears it with `{ "default": null }`; a bad `default` — unmounted provider or empty model — is dropped into `llmWarnings` and the route keeps its fallback instead of blocking startup. The dev path that embeds hostd (`HARNESS_DIST=... npm run web:serve`) still honours `--model` through the same entry-route layer.
+
 A running host hot-reloads its profile: when `<baseHome>/profiles/<name>/profile.json` exists at startup the server watches it with `watchProfile()` and, on a content change, re-reads the profile, rebuilds the active harness under the same session id, serves the new snapshot at `/api/profile`, and disposes the previous harness. A broken manifest or a failed rebuild keeps the old profile/harness, logs `profile: ...` to stderr, and appends the failure to `/api/profile`'s `warnings` — the process does not exit. The `default` profile without a file is never watched, so its behaviour is unchanged. Reload is a rebuild, not a patch: the JSONL conversation survives (same session id) but in-memory session state such as the todo list, mounted MCP/LSP clients and plugin runtime state starts over.
 
 ## API
@@ -79,7 +81,7 @@ The workbench "Tasks" page is real data: it lists background jobs visible to the
 | `--port <n>` | listen port, default 4173, 0 = random |
 | `--home <dir>` | base harness home, default `.harness`; a non-default profile keeps its data in `<home>/profiles/<name>` |
 | `--cwd <dir>` | working directory for tools |
-| `--model <name>` | model, default `deepseek-chat` |
+| `--model <name>` | model for the session opened at startup when this process embeds hostd, default `deepseek-chat`; a proxied supervisor hostd ignores it and takes its route from `llm.json`'s `default` |
 | `--mode <id>` | Agent mode id for the session opened at startup: a builtin or `<home>/modes/<id>.md`; default `react` |
 | `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default`; its sessions/settings/plugins are stored in the same directory |
 | `--dump-profile` | print the resolved profile as JSON and exit 0 |
@@ -90,7 +92,7 @@ The workbench "Tasks" page is real data: it lists background jobs visible to the
 ## Known Limitations
 
 - Single user, one active session; opened sessions stay cached in `SessionHost`, so switching does not rebuild the harness. A profile change rebuilds only the active session (same session id) and disposes the other cached harnesses. Bearer token optional on a loopback bind, required on any other bind; no accounts, no TLS.
-- Model switching is session-level: `POST /api/session/model` writes the session header and applies from the next request; after a refresh the client shows it from `provider`/`model`/`reasoningEffort` in `/api/sessions`. A switch to an unconfigured provider or a model outside the catalog still succeeds; the error surfaces from `ctx.llm` at call time.
+- Model switching is session-level: `POST /api/session/model` writes the session header and applies from the next request; after a refresh the client shows it from `provider`/`model`/`reasoningEffort` in `/api/sessions`. A switch to an unconfigured provider or a model outside the catalog still succeeds; the error surfaces from `ctx.llm` at call time. When an entry route exists — including `llm.json`'s `default` — a rebuilt or resumed harness takes that route instead of the saved header selection.
 - Planning is session-level too: `POST /api/session/plan` writes the session header and `/api/sessions` exposes `plan` after a refresh. Review only exists through this page's approval overlay; without a browser connection the review hangs until it times out and is treated as a rejection (planning stays). Neither `/plan` nor `/plan <message>` ever enters the model history.
 - Jobs live only in the host process: `/api/jobs` can list history, but a restart loses the output rings and `/output` answers `unavailable` for history rows; the tasks page polls instead of receiving pushes.
 - Shell approval is a per-request Allow/Deny in the page; `--yes` auto-allows. `ask_user` has no dialog because the host passes no `ask` handler.

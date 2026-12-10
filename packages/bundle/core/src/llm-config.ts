@@ -1,10 +1,10 @@
 /**
  * `<home>/llm.json` 的加载与结构校验。
  *
- * 配置形状只有一个：每个 provider 一条记录，失败策略写在它自己的 `policy` 里
- * （`retry` / `fallback` / `limits`）。没有顶层策略开关：顶层出现 `limits` 或
- * `fallback` 时按未知键 warning 并忽略。策略挂在 provider 下，`configure()` 换
- * 配置时它随之一并生效。
+ * 配置形状只有一个：顶层可选 `default`（部署默认模型），每个 provider 一条记录，
+ * 失败策略写在它自己的 `policy` 里（`retry` / `fallback` / `limits`）。没有顶层
+ * 策略开关：顶层出现 `limits` 或 `fallback` 时按未知键 warning 并忽略。策略挂在
+ * provider 下，`configure()` 换配置时它随之一并生效。
  *
  * 配置文件坏掉时只收集 warning、不抛错：harness 仍要能启动，用户才能从
  * `Harness.llmWarnings` 看到哪一行写错了。warning 一律以文件名 `llm.json`
@@ -59,12 +59,34 @@ const FALLBACK_KEYS = new Set(['provider', 'model'])
 /** 一条限流策略里认识的字段。 */
 const LIMIT_KEYS = new Set(['concurrency', 'requestsPerMinute'])
 
+/** 部署默认模型：`llm.json` 顶层 `default` 的已校验值。 */
+export interface LlmDeploymentDefault {
+  /** provider id；必须是调用方给出的已知 provider。 */
+  readonly provider: string
+  /** 模型 id；非空字符串。 */
+  readonly model: string
+}
+
 /** `loadProviderConfig()` 的结果。 */
 export interface LoadedProviderConfig {
   /** 按 provider id 索引的配置；文件里没出现的 provider 不在这里。 */
   readonly providers: Readonly<Record<string, LlmProviderConfig>>
+  /** 顶层 `default`：入口没有显式 route 时的部署默认模型；没写或写坏时不出现。 */
+  readonly default?: LlmDeploymentDefault
   /** 解析过程中的诊断；每条都带文件名与字段路径。 */
   readonly warnings: readonly string[]
+}
+
+/** `loadProviderConfig()` 的选项。 */
+export interface LoadProviderConfigOptions {
+  /**
+   * 当前部署已挂载（或即将挂载）的 provider id。
+   *
+   * 给出时 `default.provider` 必须命中，否则丢掉整个 `default` 并记一条 warning；
+   * 省略表示只做结构校验——保存链路要原样保留文件里手写的条目，不能因为当前
+   * registry 不认识它就把文件内容丢掉。
+   */
+  readonly knownProviders?: Iterable<string>
 }
 
 /** 解析过程中累积 warning 的状态。 */
@@ -395,17 +417,60 @@ function parsePolicy(raw: unknown, path: string, state: ParseState): LlmProvider
 }
 
 /**
+ * 校验顶层 `default`（部署默认模型）。
+ *
+ * 形状是 `{ provider, model }` 两个非空字符串；未知字段只丢该字段。给了
+ * `knownProviders` 时 provider 必须命中，否则整条 `default` 丢弃并留 warning——
+ * 一个当前部署没有挂载的 provider 不能成为 route。
+ * @param raw - 待校验的原始值。
+ * @param state - warning 收集器。
+ * @param known - 已知 provider id；undefined 表示调用方只做结构校验。
+ * @returns 通过校验的默认模型；写坏时为 undefined。
+ */
+function parseDefault(
+  raw: unknown,
+  state: ParseState,
+  known: ReadonlySet<string> | undefined,
+): LlmDeploymentDefault | undefined {
+  if (!isRecord(raw)) {
+    warnAt(state, 'default', 'must be an object')
+    return undefined
+  }
+  for (const key of Object.keys(raw)) {
+    if (key !== 'provider' && key !== 'model') {
+      warnAt(state, `default.${key}`, 'is an unknown field and was ignored')
+    }
+  }
+  if (!isNonEmptyString(raw.provider)) {
+    warnAt(state, 'default.provider', 'must be a non-empty string')
+    return undefined
+  }
+  if (known !== undefined && !known.has(raw.provider)) {
+    warnAt(state, 'default.provider', `"${raw.provider}" is not a mounted provider and was ignored`)
+    return undefined
+  }
+  if (!isNonEmptyString(raw.model)) {
+    warnAt(state, 'default.model', 'must be a non-empty string')
+    return undefined
+  }
+  return Object.freeze({ provider: raw.provider, model: raw.model })
+}
+
+/**
  * 冻结并返回加载结果。
  * @param providers - 已解析的 provider 配置。
  * @param warnings - 已收集的 warning。
+ * @param dflt - 已解析的部署默认模型；没写时为 undefined。
  * @returns 冻结后的结果。
  */
 function result(
   providers: Record<string, LlmProviderConfig>,
   warnings: readonly string[],
+  dflt?: LlmDeploymentDefault,
 ): LoadedProviderConfig {
   return Object.freeze({
     providers: Object.freeze({ ...providers }),
+    ...(dflt === undefined ? {} : { default: dflt }),
     warnings: Object.freeze([...warnings]),
   })
 }
@@ -415,11 +480,17 @@ function result(
  *
  * 文件不存在时返回空配置、无 warning；JSON 语法错误或顶层不是对象时返回
  * 空配置并记一条 warning，不抛错。顶层合法但个别字段写错时，保留能用的
- * 部分并为每个问题记一条 warning。
+ * 部分并为每个问题记一条 warning。`default` 与 provider 条目各自独立：一边
+ * 写坏只丢那一边。
  * @param home - harness home；`llm.json` 就在它下面。
- * @returns provider 配置与诊断。
+ * @param options - 已知 provider id；省略时 `default.provider` 只做结构校验。
+ * @returns provider 配置、部署默认模型与诊断。
  */
-export async function loadProviderConfig(home: string): Promise<LoadedProviderConfig> {
+export async function loadProviderConfig(
+  home: string,
+  options: LoadProviderConfigOptions = {},
+): Promise<LoadedProviderConfig> {
+  const known = options.knownProviders === undefined ? undefined : new Set(options.knownProviders)
   const file = join(home, CONFIG_FILE)
   let text: string
   try {
@@ -451,26 +522,28 @@ export async function loadProviderConfig(home: string): Promise<LoadedProviderCo
     )
   }
   for (const key of Object.keys(parsed)) {
-    if (key !== 'schemaVersion' && key !== 'providers') {
+    if (key !== 'schemaVersion' && key !== 'providers' && key !== 'default') {
       warnAt(state, key, 'is an unknown top-level key and was ignored')
     }
   }
-  if (parsed.providers === undefined) return result({}, state.warnings)
-  if (!isRecord(parsed.providers)) {
-    warnAt(state, 'providers', 'must be an object')
-    return result({}, state.warnings)
-  }
   const providers: Record<string, LlmProviderConfig> = {}
-  for (const [id, raw] of Object.entries(parsed.providers)) {
-    if (!isNonEmptyString(id)) {
-      warnAt(state, 'providers', 'contains an empty provider id')
-      continue
+  if (parsed.providers !== undefined) {
+    if (!isRecord(parsed.providers)) {
+      warnAt(state, 'providers', 'must be an object')
+    } else {
+      for (const [id, raw] of Object.entries(parsed.providers)) {
+        if (!isNonEmptyString(id)) {
+          warnAt(state, 'providers', 'contains an empty provider id')
+          continue
+        }
+        if (!isRecord(raw)) {
+          warnAt(state, `providers.${id}`, 'must be an object')
+          continue
+        }
+        providers[id] = parseProvider(id, raw, state)
+      }
     }
-    if (!isRecord(raw)) {
-      warnAt(state, `providers.${id}`, 'must be an object')
-      continue
-    }
-    providers[id] = parseProvider(id, raw, state)
   }
-  return result(providers, state.warnings)
+  const dflt = parsed.default === undefined ? undefined : parseDefault(parsed.default, state, known)
+  return result(providers, state.warnings, dflt)
 }

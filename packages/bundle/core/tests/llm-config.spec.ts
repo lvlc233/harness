@@ -313,6 +313,64 @@ test('9) 注入 llmFactory 时只注册该 provider，策略仍由 configure 生
   await ctx.fiber.dispose()
 })
 
+test('11) 顶层 default 解析成部署默认模型；provider 配置照常解析', async () => {
+  const home = await makeHome()
+  await writeConfig(home, {
+    schemaVersion: 1,
+    default: { provider: 'deepseek', model: 'deepseek-v4.1-flash' },
+    providers: { deepseek: { temperature: 0.2 } },
+  })
+  const loaded = await loadProviderConfig(home)
+  assert.deepEqual(loaded.default, { provider: 'deepseek', model: 'deepseek-v4.1-flash' })
+  assert.deepEqual(loaded.providers, { deepseek: { temperature: 0.2 } })
+  assert.deepEqual(loaded.warnings, [])
+  // 没有文件时 default 不出现，route 仍由调用方回落到缺省。
+  assert.equal((await loadProviderConfig(await makeHome())).default, undefined)
+})
+
+test('12) default.provider 不是已知 provider：丢弃该字段并留 warning，其它配置照常生效', async () => {
+  const home = await makeHome()
+  await writeConfig(home, {
+    schemaVersion: 1,
+    default: { provider: 'local-proxy', model: 'x' },
+    providers: { deepseek: { temperature: 0.2 } },
+  })
+  const loaded = await loadProviderConfig(home, { knownProviders: ['deepseek', 'openai', 'anthropic'] })
+  assert.equal(loaded.default, undefined)
+  assert.deepEqual(loaded.providers, { deepseek: { temperature: 0.2 } })
+  assert.deepEqual(loaded.warnings, [
+    'llm.json: default.provider "local-proxy" is not a mounted provider and was ignored',
+  ])
+})
+
+test('13) default.model 为空或 default 不是对象：丢弃整个 default 并留 warning', async () => {
+  const home = await makeHome()
+  await writeConfig(home, {
+    schemaVersion: 1,
+    default: { provider: 'deepseek', model: ' ' },
+  })
+  const blank = await loadProviderConfig(home)
+  assert.equal(blank.default, undefined)
+  assert.deepEqual(blank.warnings, ['llm.json: default.model must be a non-empty string'])
+
+  await writeConfig(home, { schemaVersion: 1, default: 'deepseek-chat' })
+  const scalar = await loadProviderConfig(home)
+  assert.equal(scalar.default, undefined)
+  assert.deepEqual(scalar.warnings, ['llm.json: default must be an object'])
+})
+
+test('14) 只写 default、不写 providers 也是合法配置', async () => {
+  const home = await makeHome()
+  await writeConfig(home, {
+    schemaVersion: 1,
+    default: { provider: 'deepseek', model: 'deepseek-v4.1-flash' },
+  })
+  const loaded = await loadProviderConfig(home)
+  assert.deepEqual(loaded.providers, {})
+  assert.deepEqual(loaded.default, { provider: 'deepseek', model: 'deepseek-v4.1-flash' })
+  assert.deepEqual(loaded.warnings, [])
+})
+
 test('10) configure 拒绝的配置只留 rejected 诊断，其它 provider 照常生效', async () => {
   const ctx = await makeContext()
   const builder: LlmProviderBuilder = () => ({

@@ -58,6 +58,16 @@ export interface ProviderMountResult {
   readonly warnings: readonly string[]
 }
 
+/**
+ * 内置 provider id，按挂载顺序。
+ *
+ * `llm.json` 的 `default.provider` 用“当前部署挂载了哪些 provider”判断是否已知；
+ * 内置装配固定挂这三个，入口注入 `llmFactory` 时只挂注入的那一个。
+ */
+export const BUILTIN_PROVIDER_IDS: readonly string[] = Object.freeze(
+  builtinProviders({}).map((provider) => provider.descriptor.id),
+)
+
 /** 一个内置 provider：静态描述与已绑定入口选项的构建器。 */
 interface BuiltinProvider {
   /** 静态描述，用于 `mountProvider()`。 */
@@ -219,7 +229,8 @@ export function applyProviderConfigs(
  *
  * 内置路径挂载 deepseek、anthropic、openai 三个 provider；注入 `llmFactory`
  * 时只注册注入的工厂（旧语义），配置与策略照样 apply，fallback 目标因其它
- * provider 没有挂载而全部记 warning 忽略。
+ * provider 没有挂载而全部记 warning 忽略。顶层 `default` 的 provider 同样按
+ * 本次装配的 provider 集合校验，未知时丢弃并留 warning。
  * @param ctx - harness context，需已 `use(LlmRegistry)`。
  * @param route - 当前 route；注入工厂时用它作为注册的 provider id。
  * @param options - 注入工厂、密钥与 home。
@@ -230,7 +241,10 @@ export async function registerProviders(
   route: ModelRoute,
   options: ProviderMountOptions,
 ): Promise<ProviderMountResult> {
-  const loaded = await loadProviderConfig(options.home)
+  // 当前装配会挂载哪些 provider：内置三个，或入口注入的那一个。`default.provider`
+  // 必须命中这份集合，否则解析期就丢掉它并留 warning。
+  const knownProviders = options.llmFactory === undefined ? BUILTIN_PROVIDER_IDS : [route.provider]
+  const loaded = await loadProviderConfig(options.home, { knownProviders })
   const warnings: string[] = [...loaded.warnings]
 
   if (options.llmFactory !== undefined) {

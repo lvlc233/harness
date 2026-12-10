@@ -433,8 +433,13 @@ export interface LlmConfigPayload {
   readonly schemaVersion: 1
   /** 配置文件的 harness home；`llm.json` 就在它下面。 */
   readonly home: string
-  /** 配置面默认路由。 */
-  readonly default: { readonly model: string; readonly provider: string }
+  /**
+   * 部署默认模型：`llm.json` 顶层 `default` 的已校验值。
+   *
+   * 入口没有显式 route 时宿主用它作为 route；文件没写、写坏或 provider 未挂载时
+   * 省略，此时 route 回落到入口、profile 或内置缺省。
+   */
+  readonly default?: { readonly model: string; readonly provider: string }
   /** 当前会话的模型选择；宿主不提供时省略。 */
   readonly selection?: ModelSelection
   /** 已挂载的 provider 与各自的配置视图。 */
@@ -443,16 +448,18 @@ export interface LlmConfigPayload {
   readonly warnings: readonly string[]
 }
 
-/** `PUT /api/llm` 的请求体：单个 provider 的增量更新。 */
+/** `PUT /api/llm` 的请求体：provider 配置增量与/或部署默认模型。 */
 export interface LlmConfigUpdate {
-  /** 要改的 provider id。 */
-  readonly provider: string
+  /** 要改的 provider id；只改部署默认模型时省略。 */
+  readonly provider?: string
   /** 新 baseURL；`null` 清除覆盖，省略表示不改。 */
   readonly baseURL?: string | null
   /** 新密钥；`null` 清除已存的密钥，省略表示不改。 */
   readonly apiKey?: string | null
   /** 新的密钥环境变量名；`null` 清除覆盖，省略表示不改。 */
   readonly apiKeyEnv?: string | null
+  /** 新部署默认模型；`null` 清除，省略表示不改。 */
+  readonly default?: { readonly provider: string; readonly model: string } | null
 }
 
 /** `PUT /api/llm` 的失败：`status` 是宿主给出的 HTTP 码，路由原样使用。 */
@@ -474,36 +481,59 @@ export class LlmConfigError extends Error {
 /**
  * 校验并规范化 `PUT /api/llm` 的请求体。
  *
- * 字段规则：`provider` 必填；`baseURL` / `apiKey` / `apiKeyEnv` 至少要出现一个，
- * `< 非空字符串 | null >`，`null` 表示清除该覆盖。空串不当成清除：写错的请求
- * 直接 400，不猜意图。`apiKey` 与 `apiKeyEnv` 同时给非 null 值即自相矛盾，400。
+ * 两类更新可以同一次提交：provider 配置字段（`baseURL` / `apiKey` /
+ * `apiKeyEnv`）与部署默认模型 `default`。provider 配置字段至少要出现一个，
+ * 且每个都是 `< 非空字符串 | null >`；空串不当成清除，写错的请求直接 400，
+ * 不猜意图。`apiKey` 与 `apiKeyEnv` 同时给非 null 值即自相矛盾，400。
+ * `default` 为 `null` 表示清除，否则必须是 `{ provider, model }` 两个非空字符串。
+ * 只改默认模型时 `provider` 没有归属的 provider 条目，带了就 400，不静默忽略。
  * @param raw - 解析后的请求体。
  * @returns 规范化后的更新。
  */
 function parseLlmConfigUpdate(raw: unknown): LlmConfigUpdate {
   if (!isRecord(raw)) throw new LlmConfigError(400, 'body must be a JSON object')
-  if (typeof raw.provider !== 'string' || raw.provider.trim() === '') {
-    throw new LlmConfigError(400, 'provider must be a non-empty string')
-  }
   const fields = ['baseURL', 'apiKey', 'apiKeyEnv'] as const
   const present = fields.filter((field) => raw[field] !== undefined)
-  if (present.length === 0) {
+  const hasDefault = raw.default !== undefined
+  if (present.length === 0 && !hasDefault) {
     throw new LlmConfigError(400, 'PUT /api/llm requires at least one of baseURL, apiKey, apiKeyEnv')
   }
-  const update: { -readonly [K in keyof LlmConfigUpdate]: LlmConfigUpdate[K] } = { provider: raw.provider }
-  for (const field of present) {
-    const value = raw[field]
-    if (value === null) {
-      update[field] = null
-      continue
+  const update: { -readonly [K in keyof LlmConfigUpdate]: LlmConfigUpdate[K] } = {}
+  if (present.length > 0) {
+    if (typeof raw.provider !== 'string' || raw.provider.trim() === '') {
+      throw new LlmConfigError(400, 'provider must be a non-empty string')
     }
-    if (typeof value !== 'string' || value === '') {
-      throw new LlmConfigError(400, `${field} must be a non-empty string or null`)
+    update.provider = raw.provider
+    for (const field of present) {
+      const value = raw[field]
+      if (value === null) {
+        update[field] = null
+        continue
+      }
+      if (typeof value !== 'string' || value === '') {
+        throw new LlmConfigError(400, `${field} must be a non-empty string or null`)
+      }
+      update[field] = value
     }
-    update[field] = value
+    if (typeof update.apiKey === 'string' && typeof update.apiKeyEnv === 'string') {
+      throw new LlmConfigError(400, 'apiKey and apiKeyEnv are mutually exclusive; set exactly one')
+    }
+  } else if (raw.provider !== undefined) {
+    throw new LlmConfigError(400, 'provider is only used together with baseURL, apiKey or apiKeyEnv')
   }
-  if (typeof update.apiKey === 'string' && typeof update.apiKeyEnv === 'string') {
-    throw new LlmConfigError(400, 'apiKey and apiKeyEnv are mutually exclusive; set exactly one')
+  if (hasDefault) {
+    const value = raw.default
+    if (value === null) {
+      update.default = null
+    } else if (
+      !isRecord(value)
+      || typeof value.provider !== 'string' || value.provider.trim() === ''
+      || typeof value.model !== 'string' || value.model.trim() === ''
+    ) {
+      throw new LlmConfigError(400, 'default must be { provider, model } with non-empty strings, or null')
+    } else {
+      update.default = { provider: value.provider, model: value.model }
+    }
   }
   return update
 }

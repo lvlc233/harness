@@ -355,6 +355,7 @@ export type LlmProviderConfig = {
 export type LlmConfigSnapshot = {
   schemaVersion: number
   home?: string
+  /** `llm.json` 顶层的部署默认模型；文件没写或写坏时省略。 */
   default?: { model: string; provider: string }
   selection?: SessionModelSelection
   providers: LlmProviderConfig[]
@@ -362,14 +363,18 @@ export type LlmConfigSnapshot = {
 }
 
 /**
- * 单 provider 的增量更新：省略字段表示不改，`null` 表示清除（清除后回落到
- * 环境变量或默认值），空串由宿主拒绝。
+ * `PUT /api/llm` 的增量更新：省略字段表示不改，`null` 表示清除（清除后回落到
+ * 环境变量、默认值或内置缺省），空串由宿主拒绝。`default` 与 provider 配置字段
+ * 可以同一次提交：只改 `default` 时不带 `provider`。
  */
 export type LlmProviderUpdate = {
-  provider: string
+  /** 要改的 provider id；只改部署默认模型时省略。 */
+  provider?: string
   baseURL?: string | null
   apiKey?: string | null
   apiKeyEnv?: string | null
+  /** 新的部署默认模型；`null` 清除，省略表示不改。 */
+  default?: { provider: string; model: string } | null
 }
 
 /**

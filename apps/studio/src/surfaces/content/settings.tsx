@@ -42,9 +42,9 @@ type ModelsPayload = Omit<ModelCatalog, 'providers'> & {
  * 设置表面：本机外观偏好、模型目录、可写的 provider 配置与宿主信息。
  *
  * 外观只存这台浏览器；模型目录来自 `/api/models`（只读事实）；模型的 baseURL、
- * key 与 key 环境变量来自 `/api/llm`，经 `PUT /api/llm` 写进宿主 home 的
- * `llm.json`。宿主没有设置写入接口（没有 `/api/settings`），工作目录、挂载的行
- * 仍然只读。
+ * key、key 环境变量与部署默认模型（`llm.json` 的 `default`）来自 `/api/llm`，
+ * 经 `PUT /api/llm` 写进宿主 home 的 `llm.json`。宿主没有设置写入接口（没有
+ * `/api/settings`），工作目录、挂载的行仍然只读。
  *
  * `params.tab === 'models'` 时把模型一区滚进视野：hero 的模型状态与「打开设置」
  * 都从这里进来。
@@ -375,27 +375,60 @@ export function SettingsSurface({ params }: SurfaceRenderProps) {
       </Section>
 
       <p className="sf-footnote">
-        {`外观偏好只存在这台浏览器；模型的 baseURL、key 与环境变量名保存在宿主 home 的 llm.json（POSIX 0600；Windows 没有 POSIX 权限位，私密性等同 <home> 目录的 ACL——home 不在用户目录内时，同机其他本地用户是否可读取决于该目录 ACL），其余字段（目录、工作目录、挂载的行）都是宿主报告的只读事实。`}
+        {`外观偏好只存在这台浏览器；模型的 baseURL、key、环境变量名与部署默认模型保存在宿主 home 的 llm.json（POSIX 0600；Windows 没有 POSIX 权限位，私密性等同 <home> 目录的 ACL——home 不在用户目录内时，同机其他本地用户是否可读取决于该目录 ACL），其余字段（目录、工作目录、挂载的行）都是宿主报告的只读事实。`}
       </p>
     </div>
   )
 }
 
 /**
- * 模型配置：读 `GET /api/llm` 的写法事实，逐 provider 提供增量表单。
+ * 模型配置：读 `GET /api/llm` 的写法事实，逐 provider 提供增量表单，并提供
+ * 部署默认模型（`llm.json` 顶层 `default`）的查看与设置。
  *
  * provider 的 configured / catalogError 由上面的模型目录展示；这一节只回答
  * 「文件与环境里现在是什么」。保存走 `PUT /api/llm`：宿主阻塞到目录刷新完成，
  * 返回的快照直接替换这里的状态，不再补一次 GET（每次 GET 都会刷所有 provider
- * 的目录）；失败原样显示宿主原文，不做本地乐观更新。
+ * 的目录）；失败原样显示宿主原文，不做本地乐观更新。「设为默认」从这一份快照
+ * 的已发现模型目录里选，写回 llm.json，不存浏览器本地。
  */
 function LlmConfigSection({ onSaved }: { onSaved: () => void }) {
   const llm = useAsync<LlmConfigSnapshot>((signal) => readLlmConfig(signal))
   const [savedSnapshot, setSavedSnapshot] = useState<LlmConfigSnapshot>()
   const snapshot = savedSnapshot ?? llm.data
+  const [picked, setPicked] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const [notice, setNotice] = useState<string>()
   const reload = () => {
     setSavedSnapshot(undefined)
     llm.reload()
+  }
+  const candidates = snapshot === undefined
+    ? []
+    : snapshot.providers.flatMap((provider) => provider.models.map((model) => ({
+      provider: provider.id,
+      model: model.id,
+    })))
+  const saveDefault = async (value: { provider: string; model: string } | null): Promise<void> => {
+    setBusy(true)
+    setError(undefined)
+    setNotice(undefined)
+    try {
+      const next = await writeLlmConfig({ default: value })
+      setPicked('')
+      setNotice(value === null ? '已清除部署默认模型' : `已设为默认：${value.provider} / ${value.model}`)
+      setSavedSnapshot(next)
+      onSaved()
+    } catch (failure) {
+      setError(errorText(failure))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const savePicked = () => {
+    const separator = picked.indexOf('\u0000')
+    if (separator < 0) return
+    void saveDefault({ provider: picked.slice(0, separator), model: picked.slice(separator + 1) })
   }
 
   return (
@@ -413,6 +446,42 @@ function LlmConfigSection({ onSaved }: { onSaved: () => void }) {
               配置文件：<span className="sf-mono">{`${snapshot.home}${snapshot.home.includes('\\') ? '\\' : '/'}llm.json`}</span>
             </p>
           )}
+          <KeyValues
+            rows={[{
+              label: '部署默认模型',
+              value: snapshot.default === undefined
+                ? <span className="sf-meta-text">未设置（入口没有显式 route 时回落到 profile 或内置 deepseek / deepseek-chat）</span>
+                : <span className="sf-mono">{snapshot.default.provider} / {snapshot.default.model}</span>,
+            }]}
+          />
+          <div className="sf-form">
+            <label className="sf-field">
+              <span>从已发现的模型里设为默认</span>
+              <select
+                className="sf-input"
+                value={picked}
+                onChange={(event) => setPicked(event.target.value)}
+                disabled={busy || candidates.length === 0}
+              >
+                <option value="">
+                  {candidates.length === 0 ? '没有已发现的模型，先刷新模型目录' : '选择一个模型'}
+                </option>
+                {candidates.map((candidate) => {
+                  const value = `${candidate.provider}\u0000${candidate.model}`
+                  return <option key={value} value={value}>{candidate.provider} / {candidate.model}</option>
+                })}
+              </select>
+            </label>
+            <div className="sf-form-foot">
+              <Action tone="primary" busy={busy} disabled={picked === ''} onClick={savePicked}>设为默认</Action>
+              {snapshot.default === undefined ? null : (
+                <Action tone="danger" disabled={busy} onClick={() => void saveDefault(null)}>清除默认</Action>
+              )}
+              <span className="sf-meta-text">写入 llm.json 的 default；宿主立即按它作为 route，当前会话从下一条消息起使用它。</span>
+            </div>
+            {error === undefined ? null : <span className="sf-field-error" role="alert">{error}</span>}
+            {notice === undefined ? null : <p className="sf-note" data-tone="success" role="status">{notice}</p>}
+          </div>
           {snapshot.providers.length === 0 ? (
             <p className="sf-note">宿主没有报告任何 provider。</p>
           ) : (

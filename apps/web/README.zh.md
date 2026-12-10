@@ -30,6 +30,8 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --profile coder
 
 每个会话以 profile 为底，再叠加显式的 `WebHostOptions` 字段。`--dump-profile` 只加载一次、打印后退出，不会打开端口。解析后的 profile 会作为 `profile` 传给 `createHarness`，所以它的 `bundles` 决定加载哪些 bundle 包、`compose` 给这些行打补丁；被忽略的 compose 条目在组装 harness 时以 `profile: compose: ...` 写到 stderr。`WebHostOptions.profile` 仍然是 profile *名*——服务端解析它，再传 `ResolvedProfile` 本身。
 
+监督模式下第一条消息的模型来自 hostd，不来自 `--model`：`web:serve` 只代理 API，supervisor 起 hostd 时不带模型参数。hostd 的 route 依次是入口显式 route、数据根 `llm.json` 顶层的 `default: { provider, model }`（`<home>/llm.json`，或 `<home>/profiles/<name>/llm.json`）、profile 的 `route` 行、最后 `deepseek / deepseek-chat`。`GET /api/llm` 报告这个 `default`（文件里没有时省略），`PUT /api/llm` 用 `{ "default": { "provider", "model" } }` 设置、用 `{ "default": null }` 清除；坏 `default`（provider 未挂载、model 为空）进 `llmWarnings` 并让 route 保持回落，不阻塞启动。内嵌 hostd 的 dev 路径（`HARNESS_DIST=... npm run web:serve`）仍通过同一层入口 route 支持 `--model`。
+
 运行中的宿主会热重载 profile：启动时 `<baseHome>/profiles/<name>/profile.json` 存在的话，服务端用 `watchProfile()` 监听它，内容变化时重读 profile、以同一 session id 重建活跃 harness、让 `/api/profile` 返回新快照，并释放上一代 harness。清单坏掉或重建失败时保留旧 profile/harness，往 stderr 写 `profile: ...`，并把失败追加进 `/api/profile` 的 `warnings`——进程不退出。没有文件的 `default` 不监听，行为与之前完全一致。重载是重建而不是打补丁：JSONL 对话还在（session id 不变），但 todo 列表、已挂载的 MCP/LSP 客户端、插件运行态这类只活在内存里的会话状态会重来。
 
 ## API
@@ -79,7 +81,7 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --profile coder
 | `--port <n>` | 监听端口，默认 4173，0 表示随机 |
 | `--home <dir>` | base harness home，默认 `.harness`；非默认 profile 的数据放在 `<home>/profiles/<name>` |
 | `--cwd <dir>` | 工具工作目录 |
-| `--model <name>` | 模型，默认 `deepseek-chat` |
+| `--model <name>` | 本进程内嵌 hostd 时启动会话用的模型，默认 `deepseek-chat`；监督模式代理的 hostd 忽略它，route 取 `llm.json` 的 `default` |
 | `--mode <id>` | 启动时打开会话的 Agent 模式 id：内置模式或 `<home>/modes/<id>.md`；默认 `react` |
 | `--profile <name>` | 从 `<home>/profiles/<name>/profile.json` 选择能力 profile，默认 `default`；它的会话/设置/插件也写在同一目录 |
 | `--dump-profile` | 打印解析后的 profile JSON 并以 0 退出 |
@@ -90,7 +92,7 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --profile coder
 ## Known Limitations
 
 - 单用户、一个 active 会话；已打开的会话留在 `SessionHost` 里，切换不重建 harness。profile 变化只重建 active 会话（session id 不变），其余缓存 harness 一起释放。loopback 绑定下 Bearer token 可选，其它绑定必须配 token；没有账号体系，也不做 TLS。
-- 模型切换是会话级的：`POST /api/session/model` 写会话头并在下一次请求生效，客户端刷新后用 `/api/sessions` 里的 `provider`/`model`/`reasoningEffort` 显示；provider 未配置、模型不在目录里时切换仍会成功，错误在调用时由 `ctx.llm` 报出。
+- 模型切换是会话级的：`POST /api/session/model` 写会话头并在下一次请求生效，客户端刷新后用 `/api/sessions` 里的 `provider`/`model`/`reasoningEffort` 显示；provider 未配置、模型不在目录里时切换仍会成功，错误在调用时由 `ctx.llm` 报出。存在入口 route（包括 `llm.json` 的 `default`）时，重建或恢复的 harness 取那条 route，而不是会话头里存的选择。
 - 计划也是会话级的：`POST /api/session/plan` 写会话头，刷新后 `/api/sessions` 的 `plan` 可恢复；评审只走本页的审批弹层，没有浏览器连接时挂起直到超时并按拒绝处理（计划保持）。`/plan <message>` 与 `/plan` 命令都不进模型历史。
 - 任务只在宿主进程里：`/api/jobs` 能列历史，但重启后输出环消失，`/output` 对历史任务返回 `unavailable`；任务页用轮询而不是推送。
 - shell 审批是页面里逐次 Allow/Deny；`--yes` 自动放行。`ask_user` 没有对话框，因为宿主没有传 `ask`。

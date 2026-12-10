@@ -41,7 +41,8 @@ import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-
 import { measureContext } from '@new-harness/llm-token-meter'
 import { assistantMessage, configError, systemMessage, userMessage } from '@new-harness/llm'
 import type { LlmModelInfo, LlmProviderConfig } from '@new-harness/llm'
-import { loadProviderConfig } from '@new-harness/bundle-core'
+import { BUILTIN_PROVIDER_IDS, loadProviderConfig } from '@new-harness/bundle-core'
+import type { LlmDeploymentDefault } from '@new-harness/bundle-core'
 import { writeFileAtomic } from '@new-harness/atomic-write'
 import type { RecordEvent } from '@new-harness/record'
 
@@ -1057,12 +1058,14 @@ function canMountMode(harness: Harness, mode: AgentMode): boolean {
 /** 宿主用到的 LLM 注册表类型。 */
 type LlmService = Harness['ctx']['llm']
 
-/** `<home>/llm.json` 的当前格式：一条 provider 一个条目，条目里是已校验的字段。 */
+/** `<home>/llm.json` 的当前格式：一条 provider 一个条目，条目里是已校验的字段；顶层可选部署默认模型。 */
 interface LlmConfigDocument {
   /** 格式版本；写回时固定为当前版本。 */
   readonly schemaVersion: 1
   /** 按 provider id 索引的配置。 */
   readonly providers: Record<string, LlmProviderConfig>
+  /** 部署默认模型；文件里没写或写坏时不出现。 */
+  readonly default?: LlmDeploymentDefault
 }
 
 /** 读一个 provider 当前生效的端点；只用于配置页展示，不参与调用。 */
@@ -1147,10 +1150,10 @@ async function refreshProviderCatalogs(llm: LlmService): Promise<ReadonlyMap<str
  * 拼一份 `/api/llm` 快照。
  *
  * 密钥只以掩码出现在结果里；`llm.json` 里的明文留在这一步的局部变量里，不进
- * 返回值，也不进错误文本。
+ * 返回值，也不进错误文本。`default` 是文件里的部署默认模型：provider 未挂载时
+ * 解析期就丢掉它（warning 进 `warnings`），这里不再第二次判定。
  * @param llm - 注册表。
  * @param home - harness home，`llm.json` 所在目录。
- * @param dflt - 配置面默认路由。
  * @param selection - 当前会话的模型选择。
  * @param refresh - 是否先刷新模型目录；保存链路已经刷新过时传 false。
  * @returns 与 `GET /api/llm` 同形状的载荷。
@@ -1158,11 +1161,12 @@ async function refreshProviderCatalogs(llm: LlmService): Promise<ReadonlyMap<str
 async function llmConfigSnapshot(input: {
   readonly llm: LlmService
   readonly home: string
-  readonly dflt: { readonly provider: string; readonly model: string }
   readonly selection: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }
   readonly refresh: boolean
 }): Promise<LlmConfigPayload> {
-  const loaded = await loadProviderConfig(input.home)
+  const loaded = await loadProviderConfig(input.home, {
+    knownProviders: input.llm.listProviders().map((provider) => provider.id),
+  })
   const failures = input.refresh ? await refreshProviderCatalogs(input.llm) : new Map<string, string>()
   const providers: LlmConfigProvider[] = input.llm.listProviders().map((provider) => {
     const stored = loaded.providers[provider.id]
@@ -1187,7 +1191,7 @@ async function llmConfigSnapshot(input: {
   return {
     schemaVersion: 1,
     home: input.home,
-    default: { provider: input.dflt.provider, model: input.dflt.model },
+    ...(loaded.default === undefined ? {} : { default: loaded.default }),
     ...(input.selection.reasoningEffort === undefined
       ? { selection: { provider: input.selection.provider, model: input.selection.model } }
       : { selection: {
@@ -1207,7 +1211,9 @@ const LLM_CONFIG_FILE = 'llm.json'
  * 读 `<home>/llm.json` 的当前文档；文件不存在时给出空文档。
  *
  * 文件存在却解析不了（坏 JSON、顶层不是对象、读失败）时直接失败：保存流程不能
- * 把一份坏文件悄悄覆盖掉，那等于丢掉用户原文件。
+ * 把一份坏文件悄悄覆盖掉，那等于丢掉用户原文件。`default` 在这里只做结构校验：
+ * provider 是否已挂载由保存请求的校验负责，读-改-写不能因为当前 registry 不认识
+ * 手写的 provider 就把这一行删掉。
  * @param home - harness home。
  * @returns 当前格式的文档。
  */
@@ -1220,6 +1226,7 @@ async function readLlmConfigDocument(home: string): Promise<LlmConfigDocument> {
     providers: Object.fromEntries(
       Object.entries(loaded.providers).map(([id, config]) => [id, { ...config }]),
     ),
+    ...(loaded.default === undefined ? {} : { default: loaded.default }),
   }
 }
 
@@ -1242,69 +1249,95 @@ async function writeLlmConfigDocument(home: string, document: LlmConfigDocument)
 }
 
 /**
- * 保存一个 provider 的模型配置：校验、落盘、让当前会话立即生效并刷新目录。
+ * 保存模型配置：校验、落盘、让当前会话立即生效并刷新目录。
  *
- * 顺序是先校验后落盘：任何校验失败都不动文件。`apiKey` 与 `apiKeyEnv` 互斥——
- * 写 key 会清掉已存的 `apiKeyEnv`，写环境变量名会清掉已存的 key，不给凭据留
- * 第二个来源。落盘成功后 `ctx.llm.configure()` 立即生效，再刷新模型目录；目录
- * 刷新失败不影响保存结果，原因进返回快照的 `catalogError`。
- * @param input - 注册表、home、当前 provider 视图与请求体。
+ * 一次请求可以只改 provider 配置、只改部署默认模型，或两者一起改；先全部校验
+ * 再落盘，任何校验失败都不动文件。`apiKey` 与 `apiKeyEnv` 互斥——写 key 会清掉
+ * 已存的 `apiKeyEnv`，写环境变量名会清掉已存的 key，不给凭据留第二个来源；只改
+ * `default` 时两个字段都不出现，provider 条目原样保留。
+ *
+ * 落盘成功后 provider 配置走 `ctx.llm.configure()` 立即生效并刷新模型目录；
+ * `default` 走 `applyDefault`（由宿主把 route 与当前会话切过去），目录刷新失败
+ * 不影响保存结果，原因进返回快照的 `catalogError`。
+ * @param input - 注册表、home、当前会话选择读取器、默认模型应用器与请求体。
  * @returns 保存后的快照（与 GET 同形状）。
  */
 async function saveLlmConfig(input: {
   readonly llm: LlmService
   readonly home: string
-  readonly dflt: { readonly provider: string; readonly model: string }
-  readonly selection: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }
+  readonly readSelection: () => { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }
+  readonly applyDefault: (next: LlmDeploymentDefault | undefined) => Promise<void>
   readonly update: LlmConfigUpdate
 }): Promise<LlmConfigPayload> {
-  const provider = input.llm.listProviders().find((entry) => entry.id === input.update.provider)
-  if (provider === undefined) {
-    throw new LlmConfigError(400, `unknown llm provider "${input.update.provider}"`)
-  }
   const document = await readLlmConfigDocument(input.home)
-  const current = document.providers[provider.id] ?? {}
-  const next: { -readonly [K in keyof LlmProviderConfig]: LlmProviderConfig[K] } = { ...current }
-  if (input.update.baseURL !== undefined) {
-    if (input.update.baseURL === null) delete next.baseURL
-    else next.baseURL = input.update.baseURL
+  const providers: Record<string, LlmProviderConfig> = { ...document.providers }
+  if (input.update.provider !== undefined) {
+    const provider = input.llm.listProviders().find((entry) => entry.id === input.update.provider)
+    if (provider === undefined) {
+      throw new LlmConfigError(400, `unknown llm provider "${input.update.provider}"`)
+    }
+    const current = providers[provider.id] ?? {}
+    const next: { -readonly [K in keyof LlmProviderConfig]: LlmProviderConfig[K] } = { ...current }
+    if (input.update.baseURL !== undefined) {
+      if (input.update.baseURL === null) delete next.baseURL
+      else next.baseURL = input.update.baseURL
+    }
+    if (input.update.apiKey !== undefined) {
+      if (input.update.apiKey === null) {
+        delete next.apiKey
+      } else {
+        next.apiKey = input.update.apiKey
+        // 凭据只有一个来源：写下 key 同时清掉环境变量名覆盖。
+        delete next.apiKeyEnv
+      }
+    }
+    if (input.update.apiKeyEnv !== undefined) {
+      if (input.update.apiKeyEnv === null) {
+        delete next.apiKeyEnv
+      } else {
+        next.apiKeyEnv = input.update.apiKeyEnv
+        delete next.apiKey
+      }
+    }
+    // 用注册表同一套校验判断这份配置能否生效；失败时文件保持不变。
+    const problem = configError(next)
+    if (problem !== undefined) throw new LlmConfigError(400, problem)
+    providers[provider.id] = next
   }
-  if (input.update.apiKey !== undefined) {
-    if (input.update.apiKey === null) {
-      delete next.apiKey
+  let nextDefault = document.default
+  if (input.update.default !== undefined) {
+    if (input.update.default === null) {
+      nextDefault = undefined
     } else {
-      next.apiKey = input.update.apiKey
-      // 凭据只有一个来源：写下 key 同时清掉环境变量名覆盖。
-      delete next.apiKeyEnv
+      const known = input.llm.listProviders().some((entry) => entry.id === input.update.default?.provider)
+      if (!known) throw new LlmConfigError(400, `unknown llm provider "${input.update.default.provider}"`)
+      nextDefault = Object.freeze({
+        provider: input.update.default.provider,
+        model: input.update.default.model,
+      })
     }
   }
-  if (input.update.apiKeyEnv !== undefined) {
-    if (input.update.apiKeyEnv === null) {
-      delete next.apiKeyEnv
-    } else {
-      next.apiKeyEnv = input.update.apiKeyEnv
-      delete next.apiKey
-    }
-  }
-  // 用注册表同一套校验判断这份配置能否生效；失败时文件保持不变。
-  const problem = configError(next)
-  if (problem !== undefined) throw new LlmConfigError(400, problem)
   await writeLlmConfigDocument(input.home, {
     schemaVersion: 1,
-    providers: { ...document.providers, [provider.id]: next },
+    providers,
+    ...(nextDefault === undefined ? {} : { default: nextDefault }),
   })
-  const applied = input.llm.configure(provider.id, next)
-  if (!applied.configured) {
-    // 校验已经通过，走到这里说明注册表与本地校验规则不一致：这是真错误，报出去。
-    throw new LlmConfigError(500, applied.error ?? `provider "${provider.id}" refused the saved config`)
+  if (input.update.provider !== undefined) {
+    const applied = input.llm.configure(input.update.provider, providers[input.update.provider] ?? {})
+    if (!applied.configured) {
+      // 校验已经通过，走到这里说明注册表与本地校验规则不一致：这是真错误，报出去。
+      throw new LlmConfigError(500, applied.error ?? `provider "${input.update.provider}" refused the saved config`)
+    }
   }
-  // 目录随配置清空；这里立刻重新发现，让保存后的响应带上新目录。失败进 catalogError。
-  await refreshProviderCatalogs(input.llm)
+  if (input.update.default !== undefined) await input.applyDefault(nextDefault)
+  if (input.update.provider !== undefined) {
+    // 目录随配置清空；这里立刻重新发现，让保存后的响应带上新目录。失败进 catalogError。
+    await refreshProviderCatalogs(input.llm)
+  }
   return await llmConfigSnapshot({
     llm: input.llm,
     home: input.home,
-    dflt: input.dflt,
-    selection: input.selection,
+    selection: input.readSelection(),
     refresh: false,
   })
 }
@@ -1486,18 +1519,44 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
   // profile 与派生的选项会被热重载替换，所以用 let；闭包在调用时读当前值。
   let resolvedProfile = await loadProfile(baseHome, profileName)
   for (const warning of resolvedProfile.warnings) process.stderr.write(`profile: ${warning}\n`)
-  /** `/api/status` 与 `/api/models` 展示用的路由；没有显式值时是 createHarness 缺省。 */
+  /**
+   * 部署默认模型：`<home>/llm.json` 顶层的 `default`，provider 限定当前部署已挂载
+   * 的内置 provider（未知 provider 在 harness 里进 warning 并被丢掉）。入口显式
+   * route 缺席时它决定 route；`PUT /api/llm` 改它后这里随之刷新。
+   */
+  let deploymentDefault: LlmDeploymentDefault | undefined = (await loadProviderConfig(dataHome, {
+    knownProviders: BUILTIN_PROVIDER_IDS,
+  })).default
+  /**
+   * 读 profile 行算出的 route。
+   * @param next - 要解析的 profile。
+   * @returns profile 给出的 route；没有时为 undefined。
+   */
+  const profileRouteOf = (next: ResolvedProfile): HarnessOptions['route'] =>
+    webHarnessOptions(next, baseOptions, {}, { cwd, home: dataHome }).route
+  /** `/api/status`、`/api/models` 与每个会话展示用的路由：显式 > llm.json > profile > 内置缺省。 */
   let route: typeof DEFAULT_ROUTE = DEFAULT_ROUTE
+  /**
+   * 重新计算展示路由。
+   *
+   * `options.route` 是入口显式输入，最高；其次 `llm.json` 的部署默认模型；再是
+   * profile 的 `route` 行；最后是 `createHarness` 内置缺省。
+   * @param next - 当前生效的 profile。
+   */
+  const refreshRoute = (next: ResolvedProfile): void => {
+    route = baseOptions.route ?? deploymentDefault ?? profileRouteOf(next) ?? DEFAULT_ROUTE
+  }
   /**
    * 用一份解析后的 profile 刷新展示路由。
    *
    * 路由本身由 `webHarnessOptions()`（也就是 `resolveHarnessOptions()`）算，
-   * 与每个会话真正传给 `createHarness` 的那份是同一套规则。
+   * 与每个会话真正传给 `createHarness` 的那份是同一套规则；部署默认模型在入口
+   * 显式 route 缺席时插在 profile 之前。
    * @param next - 要生效的 profile。
    */
   const applyProfile = (next: ResolvedProfile): void => {
     resolvedProfile = next
-    route = webHarnessOptions(next, baseOptions, {}, { cwd, home: dataHome }).route ?? DEFAULT_ROUTE
+    refreshRoute(next)
   }
   applyProfile(resolvedProfile)
   const build = async (
@@ -1524,7 +1583,13 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
           ...(sessionId === undefined ? {} : { sessionId }),
         }),
     }))
-    const harnessOptions = webHarnessOptions(resolvedProfile, source, target, { cwd, home: dataHome })
+    // 入口显式 route 缺席时把 llm.json 的部署默认模型折进显式层：它和 CLI 的
+    // settings.json 默认同层，恢复会话时也以本次配置为准。没有 default 时原样
+    // 交给 profile 行与 createHarness 缺省。
+    const sourceRoute = source.route === undefined && deploymentDefault !== undefined
+      ? { ...source, route: deploymentDefault }
+      : source
+    const harnessOptions = webHarnessOptions(resolvedProfile, sourceRoute, target, { cwd, home: dataHome })
     const harness = await createHarness({
       ...harnessOptions,
       systemPrompt: [harnessOptions.systemPrompt, SELF_ITERATION_CONTEXT]
@@ -1558,6 +1623,36 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     initial,
     create: async (target) => build(target),
   })
+
+  /**
+   * 应用新的部署默认模型：刷新 route，并把当前会话切到它。
+   *
+   * `PUT /api/llm` 改 `default` 后立即生效：`/api/models`、`/api/status` 与之后
+   * 打开/重建的会话都按新值；入口没有显式 route 时当前会话也走
+   * `selectModel()`（与用户手动切换同一条路径），下一条消息就用新模型。清除
+   * `default` 只回落到入口/profile 缺省，不强行改写当前会话的选择。
+   * @param next - 新的部署默认模型；undefined 表示清除。
+   */
+  const applyDeploymentDefault = async (next: LlmDeploymentDefault | undefined): Promise<void> => {
+    deploymentDefault = next
+    refreshRoute(resolvedProfile)
+    if (next === undefined || baseOptions.route !== undefined) return
+    const active = sessionHost.active
+    if (
+      active.modelSelection.provider === next.provider
+      && active.modelSelection.model === next.model
+    ) {
+      return
+    }
+    try {
+      await active.selectModel({ provider: next.provider, model: next.model })
+    } catch (error) {
+      throw new LlmConfigError(
+        500,
+        `default was saved but switching the current session failed: ${describeError(error)}`,
+      )
+    }
+  }
   let closing = false
   let reloading = false
   let reloadPending = false
@@ -1913,15 +2008,14 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     readLlmConfig: () => llmConfigSnapshot({
       llm: sessionHost.active.ctx.llm,
       home: dataHome,
-      dflt: route,
       selection: sessionHost.active.modelSelection,
       refresh: true,
     }),
     saveLlmConfig: (update) => saveLlmConfig({
       llm: sessionHost.active.ctx.llm,
       home: dataHome,
-      dflt: route,
-      selection: sessionHost.active.modelSelection,
+      readSelection: () => sessionHost.active.modelSelection,
+      applyDefault: applyDeploymentDefault,
       update,
     }),
     usage: () => usageOf(sessionHost.active.record.events(), dataHome, sessionHost.active.sessionId),

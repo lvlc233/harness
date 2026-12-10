@@ -208,6 +208,88 @@ test('6) 宿主拒绝或存储失败时，状态码与原因原样透出', async
   }
 })
 
+test('8) PUT 只带 default 也能提交，宿主拿到规范化后的默认模型', async () => {
+  const seen: LlmConfigUpdate[] = []
+  const server = await boot({
+    saveLlmConfig: async (update) => {
+      seen.push(update)
+      return SNAPSHOT
+    },
+  })
+  try {
+    const saved = await request(`${server.url}/api/llm`, 'PUT', {
+      default: { provider: 'deepseek', model: 'deepseek-v4.1-flash' },
+    })
+    assert.equal(saved.status, 200)
+    assert.deepEqual(seen, [{ default: { provider: 'deepseek', model: 'deepseek-v4.1-flash' } }])
+
+    const cleared = await request(`${server.url}/api/llm`, 'PUT', { default: null })
+    assert.equal(cleared.status, 200)
+    assert.deepEqual(seen.at(-1), { default: null })
+  } finally {
+    await server.close()
+  }
+})
+
+test('9) 非法 default 与“只带 provider”都是 400，宿主不被调用', async () => {
+  let saved = 0
+  const server = await boot({
+    saveLlmConfig: async () => {
+      saved += 1
+      return SNAPSHOT
+    },
+  })
+  try {
+    const blankModel = await request(`${server.url}/api/llm`, 'PUT', {
+      default: { provider: 'deepseek', model: ' ' },
+    })
+    assert.equal(blankModel.status, 400)
+    assert.equal(blankModel.body.error, 'default must be { provider, model } with non-empty strings, or null')
+
+    const scalar = await request(`${server.url}/api/llm`, 'PUT', { default: 'deepseek-chat' })
+    assert.equal(scalar.status, 400)
+
+    const providerOnly = await request(`${server.url}/api/llm`, 'PUT', { provider: 'deepseek' })
+    assert.equal(providerOnly.status, 400)
+    assert.equal(providerOnly.body.error, 'PUT /api/llm requires at least one of baseURL, apiKey, apiKeyEnv')
+
+    const providerWithDefault = await request(`${server.url}/api/llm`, 'PUT', {
+      provider: 'deepseek',
+      default: { provider: 'deepseek', model: 'deepseek-chat' },
+    })
+    assert.equal(providerWithDefault.status, 400)
+    assert.equal(providerWithDefault.body.error, 'provider is only used together with baseURL, apiKey or apiKeyEnv')
+    assert.equal(saved, 0)
+  } finally {
+    await server.close()
+  }
+})
+
+test('10) default 与 provider 配置字段可以在同一次 PUT 里出现', async () => {
+  const seen: LlmConfigUpdate[] = []
+  const server = await boot({
+    saveLlmConfig: async (update) => {
+      seen.push(update)
+      return SNAPSHOT
+    },
+  })
+  try {
+    const saved = await request(`${server.url}/api/llm`, 'PUT', {
+      provider: 'deepseek',
+      apiKeyEnv: 'DEEPSEEK_API_KEY',
+      default: { provider: 'deepseek', model: 'deepseek-chat' },
+    })
+    assert.equal(saved.status, 200)
+    assert.deepEqual(seen, [{
+      provider: 'deepseek',
+      apiKeyEnv: 'DEEPSEEK_API_KEY',
+      default: { provider: 'deepseek', model: 'deepseek-chat' },
+    }])
+  } finally {
+    await server.close()
+  }
+})
+
 test('7) 未提供回调时两个方法都不可用', async () => {
   const server = await boot()
   try {

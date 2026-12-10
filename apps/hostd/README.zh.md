@@ -36,6 +36,7 @@ npx tsx apps/hostd/src/bin.ts --home <home> --port 4391
 - Web（`apps/web`）是静态壳与代理；TUI 直连。发现来源是 `<home>/records/daemon.json`。
 - keep/confirm 必须带一次性手势 token，绑定 record/activation/action/args；`--yes` 不能生成。
 - 模型配置按单个 provider 走 `GET /api/llm`（provider 列表、生效端点、掩码 key、目录）与 `PUT /api/llm`。保存时先用注册表同一套规则校验，再原子写 `<home>/llm.json`，经 `ctx.llm.configure()` 立即生效并刷新目录，新端点的模型因此出现在同一次响应里。key 存在 `apiKey` 下且与 `apiKeyEnv` 互斥；离开进程的只有掩码。文件按 POSIX 权限 `0600` 创建；Windows 上 Node 无法表达 POSIX 权限位（`chmod` 只切只读位），密钥文件的私密性完全等同 `<home>` 目录的 ACL：home 在用户目录内时继承用户私有 ACL，home 落在共享目录（例如机器级临时目录）时其他本地用户可读。存 key 时把 home 放在用户目录内。
+- 部署默认模型也在同一个文件里：顶层 `default: { provider, model }` 是入口没有显式 `route` 时的 route——supervisor 托管的 hostd 拿不到 `--model`，部署就在这里钉模型。没有 `default` 时 route 仍是 `deepseek / deepseek-chat`。`GET /api/llm` 用 `default` 报告它，文件里没有时省略该字段；`PUT /api/llm` 接受 `{ "default": { "provider", "model" } }` 或 `{ "default": null }`，也可以和 provider 字段同一次提交。保存后的 `default` 立即成为 route，运行中的会话经 `selectModel()` 跟过去，下一条消息就用新模型；清掉 `default` 只恢复入口/profile 的回落。`default.provider` 必须是已挂载的 provider，`default.model` 必须是非空字符串。
 
 <a id="失败路径"></a>
 ## 失败路径
@@ -44,7 +45,8 @@ npx tsx apps/hostd/src/bin.ts --home <home> --port 4391
 - 坏 record：启动拒绝并报 record 路径与事件位置。
 - hostd 不在：Web API 返回 503；TUI 报 `daemon-unavailable`；都不偷偷起第二个写者。
 - 手势 token 过期：403；重放或换绑定失败。
-- `PUT /api/llm` 的 provider 未知、`baseURL` 不是 `http(s)`、或同时给了 `apiKey` 与 `apiKeyEnv`：400，文件不动。`llm.json` 不是合法 JSON 时 500 且不覆盖，手写的文件不会被悄悄替换。
+- `PUT /api/llm` 的 provider 未知（包括 `default.provider`）、`baseURL` 不是 `http(s)`、`default.model` 为空、或同时给了 `apiKey` 与 `apiKeyEnv`：400，文件不动。`llm.json` 不是合法 JSON 时 500 且不覆盖，手写的文件不会被悄悄替换。
+- `llm.json` 的 `default` 指向未挂载的 provider、或 model 为空：不阻塞启动，该字段被丢掉，原因进 `llmWarnings`，route 回落到 `deepseek / deepseek-chat`；其它 provider 条目照常生效。
 
 <a id="已知限制"></a>
 ## 已知限制
