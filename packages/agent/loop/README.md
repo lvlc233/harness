@@ -228,6 +228,10 @@ Image blocks are the one post-assembly step: a record image block carries an `Im
 
 The turn writes `user/message` through `record.appendUserMessage()`, not the synchronous `append()`: the async write is what normalizes an inline image into an attachment reference, and plain-text turns take the same path. A `user/message` carrying a source label (`queue` / `steer`) uses this entry too; the label is written to the event only and never changes what the model sees.
 
+### present blocks
+
+When `ctx.present` is mounted, every assistant text delta goes through `PresentSplitter` from `@new-harness/present` before it becomes `loop/delta` or part of the recorded `assistant/message`: a `<present>…</present>` block is removed from the visible text and never lands in the record as prose. After `assistant/message` is written, each parsed block is handed to `ctx.present.accept(record, payload)` after `assistant/message`, which validates it against the live catalog and writes exactly one `present/action` or `present/failed` event. With no `ctx.present` mounted there is no splitter and the reply is recorded verbatim. The protocol is not a tool call: it works in `single` (chat) as well, where the loop exposes no tool surface at all.
+
 ### Steering
 
 `ctx.agentLoop.steer(agent, text)` only works for a **running** turn: the driver appends a `user/message` (source `steer`) to that turn's record, so the next step's history sees it, while the request already built and streaming is unaffected. It never opens a turn, never closes the running one, and never changes the agent phase. With no turn in progress (including right after `turn/end`) it returns `false`, and the caller reports that instead of writing the message into a log position nobody will read. Queueing is a different path: `Harness.queueMessage()` from `bundle-base` sends the message into the agent inbox after the turn ends and is consumed by an ordinary turn; steering never goes through the inbox.

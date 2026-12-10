@@ -155,6 +155,7 @@ function compactionInput(): BaseComposeInput {
 test('1) 两批行的集合、顺序与 profileBundle 声明', () => {
   assert.deepEqual(rows.map((entry) => entry.id), [
     'environment',
+    'present',
     'subagents',
     'delegate',
     'team',
@@ -430,3 +431,4 @@ test('9) sessionRows：title 写入持久化，feedback/schedule/goal 的 config
     await rm(home, { recursive: true, force: true })
   }
 })
+

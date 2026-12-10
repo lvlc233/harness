@@ -40,7 +40,6 @@ export const contentSurfaceDefs: readonly SurfaceDef[] = [
     group: '查看',
     icon: 'tasks',
     keywords: ['任务', '作业', '后台', 'task', 'tasks', 'jobs', 'kill', '输出'],
-    requires: 'tools',
     component: TasksSurface,
   },
   {
@@ -68,7 +67,6 @@ export const contentSurfaceDefs: readonly SurfaceDef[] = [
     group: '查看',
     icon: 'subagents',
     keywords: ['子代理', 'subagent', 'subagents', 'delegate', '树'],
-    requires: 'tools',
     component: SubagentsSurface,
   },
   {
@@ -101,3 +99,4 @@ export const contentSurfaceDefs: readonly SurfaceDef[] = [
     component: ModeInfoSurface,
   },
 ]
+

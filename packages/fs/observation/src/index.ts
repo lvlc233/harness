@@ -56,6 +56,16 @@ export class FsObservationPolicy extends Service {
   }
 
   /**
+   * 本会话读过或写过的文件，按首次登记的先后。
+   *
+   * 返回全部登记项，不做过滤：调用方自己决定要哪一部分。
+   * @returns 绝对路径。
+   */
+  observed(): readonly string[] {
+    return Object.freeze([...this.seen.keys()])
+  }
+
+  /**
    * 忘记一个文件的读取记录。
    * @param path - 绝对路径。
    */

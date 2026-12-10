@@ -1,6 +1,7 @@
 import {
   LiveRunReducer,
   isHistoryTurn,
+  presentEventOf,
   runsFromTurns,
   titleFromTurns,
 } from './harness-session'
@@ -1974,6 +1975,13 @@ function pageEventOf(name: string, payload: Record<string, unknown>, state: Stre
       id,
       command: typeof payload.command === 'string' ? payload.command : '',
       ...(plan === undefined ? {} : { plan }),
+    }
+  }
+  if (name === 'present') return presentEventOf(payload)
+  if (name === 'present-failed') {
+    return {
+      type: 'error',
+      message: `present 失败：${typeof payload.error === 'string' && payload.error !== '' ? payload.error : '宿主没有给出原因'}`,
     }
   }
   if (name === 'error') {

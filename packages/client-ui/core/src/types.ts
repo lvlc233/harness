@@ -253,6 +253,42 @@ export interface ChatArtifactItem {
   artifactKind: 'page' | 'component' | 'report'
   meta: string
 }
+/** 投影在屏幕上占空间的方式：内联、聚焦、环境。 */
+export type PresentForm = 'inline' | 'focused' | 'ambient'
+/** 一次 present 里的一块状态；与 record 的 `present/action` 块同形。 */
+export interface PresentBlock {
+  /** 状态 id，同时也是表面 id；壳按它取要画的东西。 */
+  state: string
+  /** 渲染参数。 */
+  params: Record<string, unknown>
+  /** 状态寿命：`task` 结束就走，`session` 会话在就在。 */
+  lifetime: 'task' | 'session'
+  /** 呈现这一刻状态有没有内容；空态块不跟随状态结束自动收。 */
+  hadContent: boolean
+  /** 环境形态的一行文本；只有 ambient 形态有。 */
+  text?: string
+}
+/**
+ * 一次 present 在对话里留下的记录：打开的什么、谁触发的、一句理由。
+ *
+ * 它是不可编辑的一行，不参与输入；`form` 决定块出现在哪里（对话里 / 整屏 /
+ * 边上），块本身不在这里，也不占模型可见历史。
+ */
+export interface ChatPresentItem {
+  kind: 'present'
+  id: string
+  ts: number
+  present: {
+    /** 谁触发的：用户说要看，还是 agent 自己判断值得看。 */
+    by: 'user' | 'agent'
+    /** 一句理由。 */
+    reason: string
+    /** 形态。 */
+    form: PresentForm
+    /** 一组状态。 */
+    blocks: PresentBlock[]
+  }
+}
 export type ChatItem =
   | ChatUserItem
   | ChatAssistantItem
@@ -263,6 +299,7 @@ export type ChatItem =
   | ChatQuestionItem
   | ChatNoticeItem
   | ChatArtifactItem
+  | ChatPresentItem
 
 export interface FileChange {
   path: string

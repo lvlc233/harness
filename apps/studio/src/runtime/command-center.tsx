@@ -3,7 +3,6 @@ import { useUIStore } from '@new-harness/client-ui-core/store'
 import type { Session } from '@new-harness/client-ui-core/types'
 import { useSurfaces, type SurfaceDef } from './surfaces'
 import { useStudioAppearance } from './appearance'
-import { useStudioMode } from './mode'
 import { Icon, type IconName } from '../ui/icons'
 
 /** 命令中心里的一条可执行项。 */
@@ -48,7 +47,6 @@ function CommandCenter({ close }: { close: () => void }) {
   const sessions = useUIStore((state) => state.sessions)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const appearance = useStudioAppearance()
-  const studioMode = useStudioMode()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -126,6 +124,20 @@ function CommandCenter({ close }: { close: () => void }) {
       },
     })
 
+    list.push({
+      key: 'action:clear-sessions',
+      group: '操作',
+      label: '清空全部会话',
+      hint: '需要确认',
+      icon: 'trash',
+      keywords: 'clear delete remove 清空 删除 全部 会话',
+      run: () => {
+        // 破坏性动作只发确认请求：输入区出确认条，确认后才真的删。
+        close()
+        window.dispatchEvent(new CustomEvent('studio:clear-sessions'))
+      },
+    })
+
     const current = sessions.find((session) => session.id === activeSessionId)
     if (current?.status === 'running') {
       list.push({
@@ -142,8 +154,9 @@ function CommandCenter({ close }: { close: () => void }) {
       })
     }
 
-    const recent = [...sessions].sort((left, right) => right.updatedAt - left.updatedAt).slice(0, 8)
-    for (const session of recent) {
+    // 全量列出，不截断：命令中心是人的入口，少列一条就等于替人藏了一个会话。
+    const ordered = [...sessions].sort((left, right) => right.updatedAt - left.updatedAt)
+    for (const session of ordered) {
       list.push({
         key: `session:${session.id}`,
         group: '会话',
@@ -160,7 +173,6 @@ function CommandCenter({ close }: { close: () => void }) {
 
     for (const def of surfaces.defs) {
       if (def.id === 'command-center' || def.hidden === true) continue
-      if (def.requires === 'tools' && !studioMode.tools) continue
       list.push({
         key: `surface:${def.id}`,
         group: '打开',
@@ -177,7 +189,7 @@ function CommandCenter({ close }: { close: () => void }) {
     }
 
     return list
-  }, [sessions, activeSessionId, appearance, studioMode.tools, surfaces, close])
+  }, [sessions, activeSessionId, appearance, surfaces, close])
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase()

@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { SurfaceOutlet, SurfaceProvider, useSurfaces } from './runtime/surfaces'
 import { surfaceDefs } from './surfaces/registry'
@@ -12,7 +12,7 @@ import { SessionRail } from './ui/SessionRail'
 import { ToastStack } from './ui/ToastStack'
 import { hasToolLoop, useModeContract } from './runtime/mode'
 import { useSessionRailLayout } from './runtime/layout'
-import { useSurfaceProjection } from './runtime/surface-projection'
+import { PresentHost, PresentProvider } from './runtime/present'
 
 /**
  * 全局快捷键：⌘K 命令中心，⌘, 设置，⌘I 查看当前方式。
@@ -54,18 +54,19 @@ function StudioShell() {
   const wide = useSessionRailLayout()
   // 左列与它承担的三个入口同时出现、同时收起：chat 方式或首屏无会话时保持极简。
   const rail = wide && session !== undefined && mode.contract !== undefined && hasToolLoop(mode.contract.organization)
-  const projection = useSurfaceProjection()
 
   return (
     <div className="studio">
       {rail ? <SessionRail /> : null}
       <div className="workspace">
+        {/* 环境形态在对话列顶上留一行；聚焦形态是整屏接管。 */}
+        <PresentHost />
         <SessionBar minimal={rail} />
         <main className="stage" id="main-content" tabIndex={-1}>
           <Conversation />
         </main>
       </div>
-      <SurfaceOutlet pinOf={projection.pinOf} />
+      <SurfaceOutlet />
       <ToastStack />
     </div>
   )
@@ -86,6 +87,16 @@ function StudioSurfaces() {
     ? ''
     : catalog.map((entry) => `${entry.id}@${entry.packageHash}`).join('|')
   const stableCatalog = useMemo(() => catalog ?? [], [catalogSignature])
+  const pushToast = useUIStore((state) => state.pushToast)
+  // 插件加载告警的出口：每条只说一次，出现在 toast 里；收集了必须有人能看见。
+  const shown = useRef(new Set<string>())
+  useEffect(() => {
+    for (const warning of plugins.warnings) {
+      if (shown.current.has(warning)) continue
+      shown.current.add(warning)
+      pushToast(`UI 插件：${warning}`, 'warning')
+    }
+  }, [plugins.warnings, pushToast])
   const defs = useMemo(
     () => [...surfaceDefs, ...plugins.defs, ...capabilitySurfaceDefsOf(stableCatalog)],
     [plugins.defs, stableCatalog],
@@ -93,7 +104,9 @@ function StudioSurfaces() {
 
   return (
     <SurfaceProvider defs={defs}>
-      <StudioShell />
+      <PresentProvider>
+        <StudioShell />
+      </PresentProvider>
     </SurfaceProvider>
   )
 }

@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { IconName } from '../ui/icons'
-import { SurfaceFrame, type SurfacePin } from '../surfaces/frame'
+import { SurfaceFrame } from '../surfaces/frame'
 
 /** 表面形态：右侧面板、居中纸页、铺满画布的舞台、命令中心。 */
 export type SurfaceKind = 'panel' | 'sheet' | 'stage' | 'command'
@@ -37,8 +37,6 @@ export interface SurfaceDef {
   icon?: IconName
   /** 额外搜索关键词。 */
   keywords?: readonly string[]
-  /** 只在带工具面的模式里提供（例如任务、子代理）。 */
-  requires?: 'tools'
   /** 不在命令中心列出；只能由代码/路由打开（例如破坏性操作的确认页）。 */
   hidden?: boolean
   /** 表面内容。 */
@@ -269,19 +267,13 @@ export function SurfaceProvider({ defs, children }: SurfaceProviderProps) {
   )
 }
 
-export interface SurfaceOutletProps {
-  /** 按面板 id 取该面板头的钉住开关；不传时面板没有钉住按钮。 */
-  readonly pinOf?: (id: string) => SurfacePin
-}
-
 /**
  * 表面的渲染出口，由页面放在布局里：面板进右侧 dock，浮层固定在视口上。
  *
- * 焦点：浮层与手动召唤的面板把焦点移进去，自动投影打开的面板不抢焦点；浮层
- * 内 Tab 循环，Esc 先关浮层，没有浮层时关焦点所在的面板（焦点在对话里时 Esc
- * 属于对话）。
+ * 焦点：浮层与手动召唤的面板把焦点移进去；浮层内 Tab 循环，Esc 先关浮层，
+ * 没有浮层时关焦点所在的面板（焦点在对话里时 Esc 属于对话）。
  */
-export function SurfaceOutlet({ pinOf }: SurfaceOutletProps) {
+export function SurfaceOutlet() {
   const stack = useContext(StackContext)
   if (stack === undefined) throw new Error('SurfaceOutlet 必须在 SurfaceProvider 内使用')
   const { panels, overlay, defs, closePanel, closeOverlay } = stack
@@ -368,7 +360,6 @@ export function SurfaceOutlet({ pinOf }: SurfaceOutletProps) {
       {panels.map((entry) => {
         const def = defs.find((candidate) => candidate.id === entry.id)
         if (def === undefined) return null
-        const pin = pinOf?.(entry.id)
         return (
           <SurfaceFrame
             key={entry.id}
@@ -376,7 +367,6 @@ export function SurfaceOutlet({ pinOf }: SurfaceOutletProps) {
             params={entry.params}
             closing={entry.closing}
             close={() => closePanel(entry.id)}
-            {...(pin === undefined ? {} : { pin })}
           />
         )
       })}

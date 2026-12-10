@@ -4,6 +4,7 @@ import { useElapsed } from './useElapsed'
 import { ApprovalRequest } from './items/ApprovalRequest'
 import { AssistantMessage } from './items/AssistantMessage'
 import { NoticeLine } from './items/NoticeLine'
+import { PresentLine } from './items/PresentLine'
 import { ToolActivity } from './items/ToolActivity'
 import { UserMessage } from './items/UserMessage'
 
@@ -54,6 +55,8 @@ function Entry({ item }: { item: ChatItem }) {
       return <ApprovalRequest item={item} />
     case 'notice':
       return <NoticeLine item={item} />
+    case 'present':
+      return <PresentLine item={item} />
     default:
       return null
   }

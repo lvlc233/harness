@@ -42,6 +42,7 @@ const current = await ctx.tasks.get(task.id, sessionId)
 await ctx.tasks.retry(task.id, sessionId)             // failed/interrupted/cancelled -> running, attempts + 1
 await ctx.tasks.cancel(task.id, sessionId)            // pending -> cancelled; running -> jobs.kill
 const visible = await ctx.tasks.list(sessionId)
+const loaded = ctx.tasks.listLoaded(sessionId)        // sync snapshot; mountTaskTools() already awaited ready()
 ```
 
 Tools (names are stable):

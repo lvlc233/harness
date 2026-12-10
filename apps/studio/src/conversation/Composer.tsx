@@ -14,7 +14,6 @@ import { useUIStore } from '@new-harness/client-ui-core/store'
 import { useStudioMode, hasToolLoop, useModeContract } from '../runtime/mode'
 import { useSurfaces } from '../runtime/surfaces'
 import { switchToMode, routeMessage, routerContextOf, type ModeRoute } from '../runtime/router'
-import { decideUiIntent } from '../runtime/ui-intent'
 import { modeDisplayName } from './mode-name'
 import { useCapabilityHost } from '../runtime/capability-host'
 import type { CapabilityHostFacts } from '../runtime/capability-host'
@@ -46,19 +45,6 @@ export interface ComposerProps {
 
 /** 输入框的唯一提示：不按模式改写，也不承诺“比这更具体的”意思。 */
 const PLACEHOLDER = '有什么想做的？'
-
-/**
- * 新会话还没有宿主会话，不能拿宿主 active 会话做模式路由，否则旧会话的
- * busy 状态会挡住新会话。首条消息只按明确的改产品/自我迭代意图选 react，
- * 其余按 chat；从第二条消息起才走宿主路由。
- * @param text - 用户消息。
- * @returns 草稿模式。
- */
-function draftModeFor(text: string): 'chat' | 'react' {
-  return /自我修改|自我迭代|自我优化|改自己|改产品|改这个产品|改\s*harness\s*自己|改.*(标题|文案|界面)/i.test(text)
-    ? 'react'
-    : 'chat'
-}
 
 /**
  * 找提供这个动作的能力；catalog 是宿主事实，不按动作 id 猜归属。
@@ -222,6 +208,13 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const routingRef = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  // 清空全部会话是人的入口：命令中心发起，输入区出确认条；确认前不删任何东西。
+  useEffect(() => {
+    const onRequestClear = () => setClearPending(true)
+    window.addEventListener('studio:clear-sessions', onRequestClear)
+    return () => window.removeEventListener('studio:clear-sessions', onRequestClear)
+  }, [])
 
   const running = status === 'running'
   const waiting = status === 'waiting'
@@ -446,9 +439,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     const session = before.sessions.find((entry) => entry.id === before.activeSessionId)
     const sessionId = session?.id
     const context = routerContextOf(session?.messages ?? [])
-    const surfaceChoices = surfaces.defs
-      .filter((def) => def.hidden !== true)
-      .map((def) => ({ id: def.id, title: def.title }))
 
     // 第一次模型调用：能力判定。不等任何 HTTP 就发出去。
     const capabilityPromise = capabilityHost.resolve(text, context)
@@ -457,13 +447,9 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     // 仍然由下面的 await 抛出。
     void capabilityPromise.catch(() => {})
 
-    /** 模式路由的候选集与当前方式；pin / 空候选集 / 新会话时不会发模式路由。 */
+    /** 模式路由的候选集与当前方式；pin / 空候选集时不发模式路由。 */
     let routePromise: Promise<ModeRoute> | undefined
     const prepare = (async (): Promise<{ candidateIds: readonly string[]; hostMode?: string }> => {
-      if (sessionId === undefined) {
-        // 新会话还没有宿主会话；拿宿主 active 旧会话读模式或路由会被旧轮 busy 挡住。
-        return { candidateIds: [] }
-      }
       const modesState = useUIStore.getState()
       if (modesState.modesError !== undefined) {
         // 模式列表读失败过：这次发送先重读一次，仍失败就按“判断失败”处理，不悄悄发。
@@ -474,6 +460,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         throw new Error(`读不到可用方式，这条消息没有发出去：${refreshed.modesError}`)
       }
       const routable = refreshed.modes.filter((mode) => mode.routable)
+      const candidateIds = routable.map((mode) => mode.id)
       // 固定方式与当前方式都读宿主会话事实（GET /api/session），不读本地会话缓存：
       // 另一个客户端刚设的 pin、刷新前留下的 pin 都必须在这里生效。
       let hostMode: string | undefined
@@ -492,10 +479,10 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         hostMode = header.mode
         pinnedMode = header.pinnedMode
       }
-      const candidateIds = routable.map((mode) => mode.id)
-      // pin 存在时路由次数为 0，候选集为空是“没有选择”，也不调路由器。
+      // 新会话的第一句话也走这一条判定：请求不带 x-session-id，宿主用当前模型选择
+      // 判一次；判完按草稿方式建会话，再发出去。没有“首条按关键词”的分支。
       if (pinnedMode === undefined && candidateIds.length > 0) {
-        routePromise = routeMessage(text, context, surfaceChoices, sessionId)
+        routePromise = routeMessage(text, context, sessionId)
         void routePromise.catch(() => {})
       }
       return { candidateIds, ...(hostMode === undefined ? {} : { hostMode }) }
@@ -504,20 +491,15 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     void prepare.catch(() => {})
 
     /**
-     * 按路由判定把这句话发出去；普通路由与界面动作共用这一段判定，不各写一份。
+     * 按路由判定把这句话发出去。
      *
-     * 路由期间切了会话时不发、输入保留；要先换会话时建新会话、把判定出的方式写成
-     * 新会话的草稿方式再发；同一会话里方式相同直接发，不同先切成功再发并显示
-     * `方式换成…`（自动切不写 pin）。
+     * 路由期间切了会话时不发、输入保留；没有会话时把判定出的方式写进草稿，
+     * sendMessage 再按它建会话；同一会话里方式相同直接发，不同先切成功再发并
+     * 显示 `方式换成…`（自动切不写 pin）。
      * @param route - 路由判定：方式与理由。
      * @param hostMode - 宿主报告的当前方式；没有会话时 undefined。
-     * @param options - `newSession` 为 true 表示先把这句话发进一个新会话。
      */
-    const sendUnderRoute = async (
-      route: ModeRoute,
-      hostMode: string | undefined,
-      options: { readonly newSession?: boolean } = {},
-    ): Promise<void> => {
+    const sendUnderRoute = async (route: ModeRoute, hostMode: string | undefined): Promise<void> => {
       const deliver = () => {
         useUIStore.getState().sendMessage(text)
         onSend?.()
@@ -526,11 +508,9 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
       const stillHere = current.sessions.find((entry) => entry.id === current.activeSessionId)?.id
       // 路由期间切了会话：不把这条消息发到另一条会话里，输入保留。
       if (stillHere !== sessionId) return
-      if (options.newSession === true) {
-        // 新会话用判定出的方式：hero 页的默认草稿不吃，否则这句话跑在别的方式里。
-        current.createSession()
-        window.dispatchEvent(new CustomEvent('studio:focus-composer'))
-        useUIStore.getState().setDraftMode(route.mode)
+      if (sessionId === undefined) {
+        // Hero 首句：判定出的方式就是新会话的方式，不额外弹“方式换成”。
+        current.setDraftMode(route.mode)
         deliver()
         return
       }
@@ -569,15 +549,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         await runCapabilityAction(intent)
         return
       }
-      if (sessionId === undefined) {
-        // 新会话的第一条消息不拿旧 active 会话做路由；先按明确意图落草稿模式，
-        // sendMessage 再建新宿主会话。第二条起才走真实路由。
-        const current = useUIStore.getState()
-        current.setDraftMode(draftModeFor(text))
-        current.sendMessage(text)
-        onSend?.()
-        return
-      }
       // pass / unsupported 都不是能力动作，继续按模式策略决定：pin / 候选集 / 路由。
       const { candidateIds, hostMode } = await prepare
       if (routePromise === undefined) {
@@ -591,26 +562,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
       if (!candidateIds.includes(route.mode)) {
         // 路由器给了候选集之外的方式：按路由失败处理，不切、不发。
         throw new Error(`模式路由给出了候选集之外的方式：${route.mode}`)
-      }
-      if (route.ui !== undefined) {
-        // 界面是动作的投影：投影照常发生，这句话也照常作为一条用户消息发出去。
-        // 只有清空全部会话例外——破坏性、要确认，只出确认条。
-        const decision = decideUiIntent(
-          route.ui,
-          surfaces.defs.map((def) => def.id),
-          sessionId !== undefined,
-        )
-        if (decision.confirmClear) {
-          setClearPending(true)
-          return
-        }
-        if (decision.missingSurface !== undefined) {
-          // 打开失败要用户看得见：缺的表面直接说出来，这句话照常发。
-          pushToast(`没有「${decision.missingSurface}」这个表面，这条消息照常发送`, 'error')
-        }
-        if (decision.open !== undefined) surfaces.open(decision.open)
-        if (decision.send) await sendUnderRoute(route, hostMode, { newSession: decision.newSession })
-        return
       }
       await sendUnderRoute(route, hostMode)
     } catch (failure) {
@@ -627,7 +578,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
       routingRef.current = false
       setRouting(false)
     }
-  }, [draft, onSend, surfaces, capabilityHost, runCapabilityAction, pushToast, queueCurrent])
+  }, [draft, onSend, capabilityHost, runCapabilityAction, pushToast, queueCurrent])
 
   const submit = useCallback(() => {
     if (routingRef.current || awaitingApproval) return

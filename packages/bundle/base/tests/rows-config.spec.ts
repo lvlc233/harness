@@ -175,6 +175,7 @@ test('5) 默认 profile 的挂载行集合与顺序是契约', async () => {
     'shell-provider',
     'tool-shell',
     'environment',
+    'present',
     'subagents',
     'delegate',
     'team',
@@ -236,3 +237,4 @@ test('6) 手搓 profile 也要按 rows config 挂载', async () => {
     await second.dispose()
   }
 })
+

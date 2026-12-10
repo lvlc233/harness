@@ -41,6 +41,7 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 | 行 id | 挂载什么 | 关闭方式 |
 |---|---|---|
 | `environment` | 每次组装都追加时间/时区/目录/平台的 hook | `environment: false` 或行 `config: { "enabled": false }` |
+| `present` | `ctx.present`：现读的状态目录进每一份系统提示词（所有模式，含 chat），present 事件按它校验 | 总是开；行 `config: { "enabled": false }` |
 | `subagents` | `SubagentRuntime` 与本地 provider（route、home、cwd） | `subagents: false` 或行 `config: { "enabled": false }` |
 | `delegate` | `delegate` 工具 | `subagents: false` |
 | `team` | `team` 工具（脚本式 `workflow` 由 tools bundle 挂载） | `subagents: false` 或 `team: false` 或行 `config: { "enabled": false }` |
@@ -65,7 +66,7 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 
 `delegate` 与 `team` 还通过 `state.subagents` 依赖 `subagents` 行：`subagents` 行记下运行时是否真的挂上，这两个工具行在没挂时直接退出。这样 `compose` 删掉 `subagents` 行时，不会留下一个调用不到 `ctx.subagents` 的 `delegate`。拆成两个列表不是风格问题：`watchAutoTitle` 要已打开的 record，`feedback` 要 session id，`schedule_create` 要 agent handle，所以这几行不可能在 `ctx.sessionPersistence.open()` 与 `ctx.agents.create()` 之前挂。`rows` 里的行只登记 hook、监听、工具与 context section，loop 在组装请求时才读它们，因此整批排在 core 与 tools 之后行为不变。
 
-与旧的单函数 `createHarness` 相比，host 批内顺序保留（`environment → subagents → delegate → team → telemetry → system-prompt → project-instructions → plugins → compaction`）。`environment`（旧位置在 agent 服务之前）与 `plugins`（旧位置在 web/sandbox/shell 之前）的相对位置变了，因为 bundle 固定按 core → tools → host 应用；这两行都不依赖先挂。
+与旧的单函数 `createHarness` 相比，host 批内顺序保留（`environment → present → subagents → delegate → team → telemetry → system-prompt → project-instructions → plugins → compaction`）。`environment`（旧位置在 agent 服务之前）与 `plugins`（旧位置在 web/sandbox/shell 之前）的相对位置变了，因为 bundle 固定按 core → tools → host 应用；这两行都不依赖先挂。
 
 压缩是服务挂载：行构造 `new Compaction(ctx, config, { deriveEntries: deriveMessageEntries, renderMessage: toLlmMessage })`，请求组装、回放与服务共用一份折叠和一份渲染。自动压缩由行订阅的两个 loop 事件驱动：`loop/before-step` 以 `trigger: 'pressure'` 调 `compact()`；`loop/context-overflow` 以 `trigger: 'overflow'` 调一次。溢出监听方在两种「已释放空间」的结果下都返回 `true` 让 loop 重试本步：写了检查点（`applied`），以及只修剪了大 tool 结果、压力已回落到阈值以下（`nothing` / `pruned-enough`）。其余结果返回 `false`，loop 以稳定的上下文窗口文本结束本轮。行自带 config 缺省 `DEFAULT_HISTORY_BUDGET_TOKENS`（`32_000`，由 `@new-harness/compaction` 导出；`boot/profile` 的基线行镜像同一个常量）；`compose` 整行替换，所以写空 `{}` 等于让服务既无预算也无窗口（手动/溢出压缩以 `NO_CAPACITY` 失败）。
 
@@ -85,15 +86,15 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 
 ### What the model sees
 
-`harness` 那句（几句）话、环境块、最近一层 `AGENTS.md` 正文，以及 `delegate`/`team`/`feedback`/`schedule_create`/goal 的工具 schema；脚本式 `workflow` 的 schema 来自 tools bundle。
+`harness` 那句（几句）话、环境块、`present` 状态目录（状态、形态、实时内容标记、协议）、最近一层 `AGENTS.md` 正文，以及 `delegate`/`team`/`feedback`/`schedule_create`/goal 的工具 schema；脚本式 `workflow` 的 schema 来自 tools bundle。
 
 ### Token effect
 
-每次组装都追加环境块，所以时间行每请求都在变。`AGENTS.md` 把全文加进 system prompt；关掉 `instructions` 就去掉它。`delegate`/`team` 只在 subagent 启用时增加工具 schema；脚本式 `workflow` 来自 tools bundle。
+每次组装都追加环境块，所以时间行每请求都在变。`present` 目录每请求现读（owner 现算、不缓存），内容标记也跟着变。`AGENTS.md` 把全文加进 system prompt；关掉 `instructions` 就去掉它。`delegate`/`team` 只在 subagent 启用时增加工具 schema；脚本式 `workflow` 来自 tools bundle。
 
 ### KV Cache effect
 
-环境块随时间变化，system prompt 尾部不稳定；`harness` section 与 `AGENTS.md` section 是稳定的，前缀可以继续复用。
+环境块随时间变化、`present` 的内容标记随会话变化，system prompt 尾部不稳定；`harness` section 与 `AGENTS.md` section 是稳定的，前缀可以继续复用。
 
 ## Known Limitations
 

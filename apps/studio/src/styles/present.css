@@ -1,0 +1,226 @@
+/* present：状态上屏的三种形态。位置与比例是壳从形态推导出来的结果。 */
+
+/* 留痕行：对话里不可编辑的一行记录。 */
+.present-line {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin: var(--s-3) 0;
+}
+
+.present-line-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-raised);
+  color: var(--text-2);
+  font-size: var(--t-sub);
+  line-height: 1.4;
+}
+
+.present-line-head > svg {
+  flex: none;
+  color: var(--text-3);
+}
+
+.present-line-who {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.present-line-what {
+  color: var(--text);
+}
+
+.present-line-form {
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--t-micro);
+}
+
+.present-line-reason {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+}
+
+.present-line-toggle {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--t-micro);
+  cursor: pointer;
+}
+
+.present-line-toggle:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+/* 一块投影：头 + 内容；内联在对话里，聚焦在整屏里，两处共用同一套骨架。 */
+.present-block {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-solid);
+  box-shadow: var(--shadow-control);
+  overflow: hidden;
+}
+
+.present-block.inline {
+  max-height: 420px;
+}
+
+.present-block.focused {
+  min-height: 240px;
+  background: var(--surface-raised);
+}
+
+.present-block-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-raised);
+}
+
+.present-block-icon {
+  display: inline-flex;
+  color: var(--text-3);
+}
+
+.present-block-title {
+  flex: 1;
+  margin: 0;
+  font-size: var(--t-sub);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.present-block-body {
+  min-height: 0;
+  overflow: auto;
+  padding: var(--s-3);
+}
+
+.present-block-loading {
+  padding: var(--s-4);
+  color: var(--text-3);
+  font-size: var(--t-sub);
+}
+
+.present-unsupported {
+  padding: var(--s-2) var(--s-3);
+  border: 1px dashed var(--warning);
+  border-radius: var(--r-sm);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: var(--t-sub);
+}
+
+/* 环境形态：只在边上留一行。 */
+.present-ambient-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-2) var(--s-4);
+  border-bottom: 1px solid var(--line);
+  background: var(--veil);
+  color: var(--text-2);
+  font-size: var(--t-sub);
+  z-index: var(--z-header);
+}
+
+.present-ambient-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.present-ambient-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.present-ambient-close {
+  margin-left: auto;
+}
+
+/* 聚焦形态：接管整屏；对话收成「回到对话」这一条可召回的线。 */
+.present-focus {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-surface) - 10);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.present-focus-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-2) var(--s-4);
+  border-bottom: 1px solid var(--line);
+  background: var(--veil-strong);
+}
+
+.present-focus-recall {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--surface-solid);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--t-sub);
+  cursor: pointer;
+}
+
+.present-focus-recall:hover {
+  border-color: var(--line-strong);
+}
+
+.present-focus-reason {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-size: var(--t-sub);
+}
+
+.present-focus-pin[data-active='true'] {
+  color: var(--accent);
+}
+
+.present-focus-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  align-items: start;
+  gap: var(--s-4);
+  padding: var(--s-5);
+}

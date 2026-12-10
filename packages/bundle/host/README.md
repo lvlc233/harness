@@ -41,6 +41,7 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 | Row id | Mounts | Off switch |
 |---|---|---|
 | `environment` | time/timezone/cwd/platform hook on every assembly | `environment: false` or row `config: { "enabled": false }` |
+| `present` | `ctx.present`: the derived state catalog goes into every system prompt (every mode, including chat) and `present` record events validate against it | always on; row `config: { "enabled": false }` |
 | `subagents` | `SubagentRuntime` plus the local provider (route, home, cwd) | `subagents: false` or row `config: { "enabled": false }` |
 | `delegate` | the `delegate` tool | `subagents: false` |
 | `team` | `team` tool (the script `workflow` comes from the tools bundle) | `subagents: false` or `team: false` or row `config: { "enabled": false }` |
@@ -65,7 +66,7 @@ The config-consuming rows declare a `configSchema`: the boolean rows take `{ "en
 
 `delegate` and `team` also depend on the `subagents` row through `state.subagents`: the `subagents` row records whether the runtime is actually mounted, and the two tool rows return early when it is not. That is what makes `compose` able to delete the `subagents` row without leaving `delegate` mounted against a missing `ctx.subagents`. The split between the two lists is not stylistic: `watchAutoTitle` needs the opened record, `feedback` needs the session id, and `schedule_create` needs the agent handle, so those rows cannot mount before `ctx.sessionPersistence.open()` and `ctx.agents.create()` have run. Everything in `rows` only registers hooks, listeners, tools, and context sections, which the loop reads at request time, so mounting the whole batch after the core and tools bundles is behavior-neutral.
 
-Compared with the old single-function `createHarness`, the order within the host batch is preserved (`environment → subagents → delegate → team → telemetry → system-prompt → project-instructions → plugins → compaction`). The relative position of `environment` (used to mount before the agent service) and `plugins` (used to mount before web/sandbox/shell) changed because the bundles are applied in a fixed core → tools → host order; neither depends on being first.
+Compared with the old single-function `createHarness`, the order within the host batch is preserved (`environment → present → subagents → delegate → team → telemetry → system-prompt → project-instructions → plugins → compaction`). The relative position of `environment` (used to mount before the agent service) and `plugins` (used to mount before web/sandbox/shell) changed because the bundles are applied in a fixed core → tools → host order; neither depends on being first.
 
 Compaction is a service mount: the row constructs `new Compaction(ctx, config, { deriveEntries: deriveMessageEntries, renderMessage: toLlmMessage })`, so request assembly, replay and the service share one fold and one renderer. Automatic compaction is driven by two loop events the row subscribes to: `loop/before-step` calls `compact()` with `trigger: 'pressure'`, and `loop/context-overflow` calls it with `trigger: 'overflow'`. The overflow listener returns `true` — meaning "space was freed, retry the step" — for both outcomes that free space: a written checkpoint (`applied`) and a prune-only run whose pressure fell back under the threshold (`nothing` / `pruned-enough`). Every other outcome returns `false` and the loop ends the turn with the stable context-window text. The row's own config defaults to `DEFAULT_HISTORY_BUDGET_TOKENS` (`32_000`, exported by `@new-harness/compaction`; `boot/profile`'s base row mirrors the same constant); `compose` replaces it wholesale, and an empty `{}` therefore leaves the service without a budget or window (`NO_CAPACITY` on manual/overflow compaction).
 
@@ -85,15 +86,15 @@ Auto-title is best effort: it listens for the first `user/message` on the record
 
 ### What the model sees
 
-The `harness` sentence(s), the environment block, the nearest `AGENTS.md` text, and the `delegate`/`team`/`feedback`/`schedule_create`/goal tool schemas; the script `workflow` schema comes from the tools bundle.
+The `harness` sentence(s), the environment block, the `present` state catalog (states, forms, live content flag, protocol), the nearest `AGENTS.md` text, and the `delegate`/`team`/`feedback`/`schedule_create`/goal tool schemas; the script `workflow` schema comes from the tools bundle.
 
 ### Token effect
 
-Every assembly appends the environment block, so the time line changes per request. `AGENTS.md` adds its full text to the system prompt; disabling `instructions` removes it. `delegate`/`team` add tool schemas only when subagents are enabled; the script `workflow` schema comes from the tools bundle.
+Every assembly appends the environment block, so the time line changes per request. The `present` catalog is recomputed per request (owner reads, no cache), so its content flags also change. `AGENTS.md` adds its full text to the system prompt; disabling `instructions` removes it. `delegate`/`team` add tool schemas only when subagents are enabled; the script `workflow` schema comes from the tools bundle.
 
 ### KV Cache effect
 
-The environment block changes with the current time, so the tail of the system prompt is not cache-stable; the `harness` section and the `AGENTS.md` section are stable and keep their prefix reusable.
+The environment block changes with the current time and the `present` content flags change as the session runs, so the tail of the system prompt is not cache-stable; the `harness` section and the `AGENTS.md` section are stable and keep their prefix reusable.
 
 ## Known Limitations
 

@@ -132,7 +132,7 @@ console.log(composed.sessionRows) // 已经过 profile.compose 打补丁
 
 - [`@new-harness/bundle-core`](../core/README.md)——服务、会话解析、provider 与 `<home>/llm.json`。
 - [`@new-harness/bundle-tools`](../tools/README.md)——能力行。
-- [`@new-harness/bundle-host`](../host/README.md)——环境、subagent、prompt、插件、压缩、会话之后的工具。
+- [`@new-harness/bundle-host`](../host/README.md)——环境、present 目录、subagent、prompt、插件、压缩、会话之后的工具。
 - [`@new-harness/profile`](../../boot/profile/README.md)——`RowMount`、`applyRows`、`loadBundles`、`resolveComposeRows`。
 - [`@new-harness/loop`](../../agent/loop/README.md)——跑轮次的 driver。
 - [`@new-harness/mode`](../../agent/mode/README.md)——能力组织契约、内置模式与 `<home>/modes/<id>.md`。

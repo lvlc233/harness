@@ -944,21 +944,12 @@ function decodePathSegment(raw: string): string | undefined {
   }
 }
 
-/** 模式路由可以顺带执行的一个界面动作。 */
-export type ModeRouteUi =
-  | { readonly kind: 'open-surface'; readonly surface: string }
-  | { readonly kind: 'clear-sessions' }
-  | { readonly kind: 'new-session' }
-  | { readonly kind: 'inspect-mode' }
-
-/** 模式路由的结果：选中模式，以及可选的界面动作。 */
+/** 模式路由的结果：选中哪个模式，以及模型给的一句话理由。 */
 export interface ModeRouteResult {
   /** 选中的 Agent 模式 id。 */
   readonly mode: string
   /** 模型给的一句话理由。 */
   readonly reason?: string
-  /** 这条消息同时要求的一个界面动作（看会话、清空会话等）。 */
-  readonly ui?: ModeRouteUi
 }
 
 /** `createHarnessApi()` 的选项。 */export interface HarnessApiOptions {
@@ -1044,14 +1035,12 @@ export interface ModeRouteResult {
    *
    * 路由是模型判定，不是关键词分配。`context` 是客户端给的一小段最近对话，
    * 让“开启辩论模式”这类依赖上下文的意图能被理解；没有上下文时只看这条消息。
-   * `surfaces` 是客户端当前能召唤的表面清单（id + 标题），让“我想看会话”这类
-   * 请求可以返回 `ui: { kind: 'open-surface', surface }`。
+   * 它只回答模式：让状态上屏是 present 的事，不在路由里。
    */
   readonly routeMode?: (
     sessionId: string,
     message: string,
     context?: string,
-    surfaces?: readonly { readonly id: string; readonly title: string }[],
   ) => Promise<ModeRouteResult>
   /**
    * 清空全部已保存会话；提供时启用 `DELETE /api/sessions`。
@@ -1449,6 +1438,12 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           isError: data.isError === true,
           ...(data.blocks === undefined ? {} : { blocks: data.blocks }),
         })
+      } else if (event.type === 'present/action') {
+        // 状态上屏：客户端据此在对话里长出内联块、接管聚焦块或留一行环境块。
+        sse(response, 'present', event.data as unknown as Record<string, unknown>)
+      } else if (event.type === 'present/failed') {
+        // 失败也要到屏幕上：客户端把它显示成一行可见的失败，不静默。
+        sse(response, 'present-failed', event.data as unknown as Record<string, unknown>)
       }
     }))
     disposers.push(harness.ctx.on('agent/error', (_agent, error) => {
@@ -1848,14 +1843,13 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           }
           let message: string
           let context: string | undefined
-          let surfaces: { id: string; title: string }[] | undefined
           try {
             const text = (await bodyOf(request, maxBodyBytes)).trim()
             if (text === '') {
               json(response, 400, { error: 'body must be { "message": "<text>" }' })
               return
             }
-            const parsed = JSON.parse(text) as { message?: unknown; context?: unknown; surfaces?: unknown }
+            const parsed = JSON.parse(text) as { message?: unknown; context?: unknown }
             if (typeof parsed.message !== 'string' || parsed.message.trim() === '') {
               json(response, 400, { error: 'message must be a non-empty string' })
               return
@@ -1863,27 +1857,6 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             if (parsed.context !== undefined && typeof parsed.context !== 'string') {
               json(response, 400, { error: 'context must be a string or omitted' })
               return
-            }
-            if (parsed.surfaces !== undefined) {
-              if (!Array.isArray(parsed.surfaces)) {
-                json(response, 400, { error: 'surfaces must be an array or omitted' })
-                return
-              }
-              surfaces = []
-              for (const item of parsed.surfaces.slice(0, 32)) {
-                const record = typeof item === 'object' && item !== null ? item as Record<string, unknown> : undefined
-                if (
-                  record === undefined
-                  || typeof record.id !== 'string'
-                  || record.id === ''
-                  || typeof record.title !== 'string'
-                  || record.title === ''
-                ) {
-                  json(response, 400, { error: 'each surface must be { id, title } with non-empty strings' })
-                  return
-                }
-                surfaces.push({ id: record.id, title: record.title })
-              }
             }
             message = parsed.message.trim()
             context = typeof parsed.context === 'string' && parsed.context.trim() !== ''
@@ -1894,41 +1867,19 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             return
           }
           try {
-            const routed = await withSessionLock(routedHarness.sessionId, async () => {
-              if (busySessions.has(routedHarness.sessionId)) {
-                throw new SessionBusyError('agent is busy; wait for the current turn to finish before routing')
-              }
-              return await options.routeMode!(routedHarness.sessionId, message, context, surfaces)
-            })
+            // 路由是一次不写会话记录的模型判定；它不占用这一轮，所以别的会话在跑
+            // 也不该挡住新会话的第一句话。锁仍然要拿：换模式可能正在换 harness。
+            const routed = await withSessionLock(
+              routedHarness.sessionId,
+              async () => await options.routeMode!(routedHarness.sessionId, message, context),
+            )
             if (typeof routed.mode !== 'string' || routed.mode.trim() === '') {
               json(response, 500, { error: 'mode router returned an empty mode' })
               return
             }
-            let ui: ModeRouteUi | undefined
-            if (routed.ui !== undefined) {
-              if (routed.ui.kind === 'open-surface') {
-                if (typeof routed.ui.surface !== 'string' || routed.ui.surface === '') {
-                  json(response, 500, { error: 'mode router returned an empty surface' })
-                  return
-                }
-                const surfaceId = routed.ui.surface
-                if (surfaces !== undefined && !surfaces.some((surface) => surface.id === surfaceId)) {
-                  // 防止模型开出客户端不存在的表面；是否过滤由客户端决定，但这里先拒掉明显的坏值。
-                  json(response, 500, { error: `mode router returned unknown surface "${surfaceId}"` })
-                  return
-                }
-                ui = { kind: 'open-surface', surface: surfaceId }
-              } else if (routed.ui.kind === 'clear-sessions' || routed.ui.kind === 'new-session' || routed.ui.kind === 'inspect-mode') {
-                ui = { kind: routed.ui.kind }
-              } else {
-                json(response, 500, { error: 'mode router returned an unknown ui action' })
-                return
-              }
-            }
             json(response, 200, {
               mode: routed.mode,
               ...(typeof routed.reason === 'string' && routed.reason !== '' ? { reason: routed.reason } : {}),
-              ...(ui === undefined ? {} : { ui }),
             })
           } catch (error) {
             json(response, 500, { error: error instanceof Error ? error.message : String(error) })

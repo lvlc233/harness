@@ -1,0 +1,26 @@
+{
+  "name": "@new-harness/present",
+  "description": "present: the single path that puts a state on screen. Protocol, derived catalog, validation and session events.",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/context": "*",
+    "@new-harness/record": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/agent": "*",
+    "@new-harness/brand": "*",
+    "@new-harness/context": "*",
+    "@new-harness/fs-observation": "*",
+    "@new-harness/jobs": "*",
+    "@new-harness/record": "*",
+    "@new-harness/subagent": "*",
+    "@new-harness/tasks": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

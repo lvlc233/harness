@@ -3,19 +3,11 @@ import { Icon } from '../ui/icons'
 import { ErrorBoundary } from '../ui/ErrorBoundary'
 import type { SurfaceDef, SurfaceRenderProps } from '../runtime/surfaces'
 
-/** 面板头的钉住开关：钉住后运行结束不自动收起；取消钉住时若运行已结束就重新排收起。 */
-export interface SurfacePin {
-  readonly pinned: boolean
-  onToggle(): void
-}
-
 export interface SurfaceFrameProps {
   def: SurfaceDef
   params: Record<string, unknown>
   closing: boolean
   close: () => void
-  /** 只有 panel 形态渲染它；投影不管理的面板不传。 */
-  pin?: SurfacePin
 }
 
 /**
@@ -24,7 +16,7 @@ export interface SurfaceFrameProps {
  *
  * 根节点上的 `data-surface-id` 让焦点与 Esc 在多个面板并存时找对目标。
  */
-export function SurfaceFrame({ def, params, closing, close, pin }: SurfaceFrameProps) {
+export function SurfaceFrame({ def, params, closing, close }: SurfaceFrameProps) {
   const Body = def.component
   const bodyProps: SurfaceRenderProps = { close, params }
   const className = `surface ${def.kind}${closing ? ' is-closing' : ''}`
@@ -55,19 +47,6 @@ export function SurfaceFrame({ def, params, closing, close, pin }: SurfaceFrameP
         )}
         <h2 className="surface-title">{def.title}</h2>
         <div className="surface-actions">
-          {pin === undefined ? null : (
-            <button
-              type="button"
-              className="icon-button surface-pin"
-              data-active={pin.pinned ? 'true' : undefined}
-              aria-pressed={pin.pinned}
-              aria-label={pin.pinned ? '取消钉住面板' : '钉住面板'}
-              title={pin.pinned ? '取消钉住：运行结束后照常收起' : '钉住：运行结束后不自动收起'}
-              onClick={pin.onToggle}
-            >
-              <Icon name="pin" size={15} />
-            </button>
-          )}
           <button type="button" className="icon-button surface-close" onClick={close} aria-label="关闭">
             <Icon name="close" size={16} />
           </button>

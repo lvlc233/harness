@@ -1014,6 +1014,7 @@ export class TaskService extends Service {
   private readonly cwd: string
   private readonly readyPromise: Promise<void>
   private readonly offSettled: () => void
+  private loaded = false
   private disposed = false
 
   /**
@@ -1024,7 +1025,9 @@ export class TaskService extends Service {
     super(ctx, 'tasks')
     this.cwd = resolve(options.cwd)
     this.store = acquireStore(options.home)
-    this.readyPromise = this.store.ready()
+    this.readyPromise = this.store.ready().then(() => {
+      this.loaded = true
+    })
     this.readyPromise.catch(() => {})
     this.offSettled = this.ctx.on('jobs/settled', (job) => {
       this.store.handleSettled(job)
@@ -1065,6 +1068,22 @@ export class TaskService extends Service {
    */
   async list(owner?: string): Promise<readonly TaskRecord[]> {
     await this.ready()
+    return this.store.list(owner)
+  }
+
+  /**
+   * 同步读当前已加载的任务快照。
+   *
+   * 只给装配完成后的派生方（例如状态目录）用：`mountTaskTools()` 已经在挂载时
+   * 等过 `ready()`，之后的同步读拿到的是完整 journal；没等过就调用说明调用方
+   * 用错了入口，直接报错，不把半份 journal 冒充成空列表。
+   * @param owner - 调用方会话 id。
+   * @returns 可见任务，按更新时间从新到旧。
+   */
+  listLoaded(owner?: string): readonly TaskRecord[] {
+    if (!this.loaded) {
+      throw new Error('task store is still loading; sync reads are only available after mountTaskTools()')
+    }
     return this.store.list(owner)
   }
 

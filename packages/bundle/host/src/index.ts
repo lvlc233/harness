@@ -27,6 +27,7 @@ import { mountEnvironmentContext } from '@new-harness/environment-context'
 import { mountFeedbackTool } from '@new-harness/feedback'
 import { mountGoalTools } from '@new-harness/goal'
 import { toLlmMessage } from '@new-harness/loop'
+import { mountPresent } from '@new-harness/present'
 import { PluginHost } from '@new-harness/plugin'
 import { deriveMessageEntries } from '@new-harness/record'
 import type { ProfileBundle, RowMount } from '@new-harness/profile'
@@ -111,6 +112,15 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     configSchema: ENABLED_CONFIG_SCHEMA,
     mount: (ctx, input, config) => rowEnabled(config, input.options.environment)
       ? mountEnvironmentContext(ctx, { cwd: input.cwd })
+      : undefined,
+  },
+  {
+    // 状态上屏的唯一通道：目录与协议进系统提示词，present 事件由 loop 结算。
+    // 它不注册工具，所以没有工具面的 chat 也能用。
+    id: 'present',
+    configSchema: ENABLED_CONFIG_SCHEMA,
+    mount: (ctx, input, config) => rowEnabled(config, true)
+      ? mountPresent(ctx, { cwd: input.cwd })
       : undefined,
   },
   {

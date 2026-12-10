@@ -31,7 +31,7 @@ import { CapabilityHostError, argsHashOf, createCapabilityDaemon, createCapabili
 import type { CapabilityRuntime, GestureStore } from '@new-harness/capability-runtime'
 import { LeaseError, openHomeLease } from './lease.ts'
 import type { HomeLease } from './lease.ts'
-import type { ContextPressurePayload, FilePayload, LlmConfigPayload, LlmConfigProvider, LlmConfigUpdate, ModeRouteResult, ModeRouteUi, ModelsProviderModel, TreePayload, UsageModelRow, UsagePayload } from '@new-harness/host-api'
+import type { ContextPressurePayload, FilePayload, LlmConfigPayload, LlmConfigProvider, LlmConfigUpdate, ModeRouteResult, ModelsProviderModel, TreePayload, UsageModelRow, UsagePayload } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { searchSessions } from '@new-harness/session-query'
@@ -39,7 +39,7 @@ import { forkSession, listSessions, readSessionMeta, writeSessionMeta } from '@n
 import { readTrace } from '@new-harness/session-trace'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import { measureContext } from '@new-harness/llm-token-meter'
-import { assistantMessage, configError, systemMessage, userMessage } from '@new-harness/llm'
+import { configError, systemMessage, userMessage } from '@new-harness/llm'
 import type { LlmModelInfo, LlmProviderConfig } from '@new-harness/llm'
 import { BUILTIN_PROVIDER_IDS, loadProviderConfig } from '@new-harness/bundle-core'
 import type { LlmDeploymentDefault } from '@new-harness/bundle-core'
@@ -1349,19 +1349,20 @@ async function saveLlmConfig(input: {
  * 路由是一次真实的模型调用，不是关键词匹配；它不写会话记录，也不产生助手
  * 消息。候选集先按宿主能力过滤：当前 harness 挂不上工具面时，react 根本不进
  * 候选。模型回复里找不到候选集内的模式时直接报错，不默默回落。
+ *
+ * 它只判模式。让状态上屏是 present 的事（模型在回复里发起），不在路由里，
+ * 所以这里没有界面动作、动作表，也没有为了补 `ui` 字段的修复轮。
  * @param harness - 提供 LLM 与当前模型选择的 harness。
  * @param home - 数据根，模式文件所在目录。
  * @param message - 用户的新消息。
  * @param context - 客户端给的最近对话摘要；没有时只看新消息。
- * @param surfaces - 客户端当前可召唤的表面（id + 标题），用于“看会话”这类界面请求。
- * @returns 选中的模式、理由，以及可选的界面动作。
+ * @returns 选中的模式与理由。
  */
 async function routeModeIntent(
   harness: Harness,
   home: string,
   message: string,
   context?: string,
-  surfaces?: readonly { readonly id: string; readonly title: string }[],
 ): Promise<ModeRouteResult> {
   const modes = (await loadModes(home)).filter((mode) => canMountMode(harness, mode))
   if (modes.length === 0) throw new Error('没有可路由的 Agent 模式')
@@ -1372,109 +1373,48 @@ async function routeModeIntent(
     return { mode: 'react', reason: '自我迭代/改产品需要工具面；进入 react 后再决定候选与 keep' }
   }
   const list = modes.map((mode) => `- ${mode.id}${mode.description === undefined ? '' : `：${mode.description}`}`).join('\n')
-  const surfaceList = surfaces === undefined || surfaces.length === 0
-    ? ''
-    : surfaces.map((surface) => `- ${surface.id}：${surface.title}`).join('\n')
   const system = [
-    '你是 Harness 的路由器。每条消息先判两类之一：界面动作，或 Agent 任务。',
-    '界面动作是用户要系统对应用自身做事：看/打开/显示某个表面、清空全部会话、新建会话、查看当前方式。',
-    ...(surfaceList === '' ? [] : ['可召唤的表面：', surfaceList]),
+    '你是 Harness 的路由器，只判这条消息该由哪个 Agent 模式接。',
     '可路由的 Agent 模式：',
     list,
-    '界面动作表：',
-    '- 看/打开/显示某个表面 → ui={"kind":"open-surface","surface":"<上面的 id>"}',
-    '- 清空全部会话/删除全部会话 → ui={"kind":"clear-sessions"}',
-    '- 新开会话/新建会话 → ui={"kind":"new-session"}',
-    '- 询问现在是什么模式/方式/当前运行方式 → ui={"kind":"inspect-mode"}',
-    '硬规则：',
-    '1. 只要消息属于上面任一界面动作，JSON 必须带 ui；只给 mode、不带 ui 视为错误。',
-    '2. 不是界面动作时，ui 必须是 null，不能省略。',
-    '3. 不是界面动作才按任务选 mode：普通聊天/问答/解释 → chat；需要读文件、改工作区、执行命令或调用工具 → react；需要先给计划再执行 → plan-execute；用户明确要求某个自定义模式，或意图与某模式描述相符 → 对应模式；不确定时选 chat。',
-    '4. 只要消息在问或要求“自我修改/自我迭代/自我优化/改产品自己/改这个产品/harness 自己”，且 react 可用，就选 react；这是产品自我迭代入口，不要按普通聊天处理。',
-    '5. 只能输出一行 JSON，字段固定为 mode、ui、reason；不要 markdown、不要解释。',
+    '规则：',
+    '1. 普通聊天/问答/解释 → chat；需要读文件、改工作区、执行命令或调用工具 → react；需要先给计划再执行 → plan-execute；用户明确要求某个自定义模式，或意图与某模式描述相符 → 对应模式。',
+    '2. 只要消息在问或要求“自我修改/自我迭代/自我优化/改产品自己/改这个产品/harness 自己”，且 react 可用，就选 react；这是产品自我迭代入口，不要按普通聊天处理。',
+    '3. 只能输出一行 JSON，字段固定为 mode 与 reason；不要 markdown、不要解释。',
     '示例：',
-    '{"mode":"chat","ui":{"kind":"open-surface","surface":"sessions"},"reason":"看会话"}',
-    '{"mode":"chat","ui":{"kind":"inspect-mode"},"reason":"核对当前方式"}',
-    '{"mode":"chat","ui":null,"reason":"普通问候"}',
-    '{"mode":"react","ui":null,"reason":"需要读文件"}',
+    '{"mode":"chat","reason":"普通问候"}',
+    '{"mode":"react","reason":"需要读文件"}',
   ].join('\n')
   const content = context === undefined
     ? `新消息：${message}`
     : `最近对话：\n${context}\n\n新消息：${message}`
   const selection = harness.modelSelection
-  const call = async (messages: Parameters<typeof harness.ctx.llm.call>[0]['messages']): Promise<string> => {
-    const reply = await harness.ctx.llm.call({
-      route: { provider: selection.provider, model: selection.model },
-      messages,
-      maxTokens: 260,
-      temperature: 0,
-    })
-    return reply.text.trim()
-  }
+  const reply = await harness.ctx.llm.call({
+    route: { provider: selection.provider, model: selection.model },
+    messages: [systemMessage(system), userMessage(content)],
+    maxTokens: 200,
+    temperature: 0,
+  })
+  const text = reply.text.trim()
   const ids = modes.map((mode) => mode.id)
-  const surfaceIds = new Set((surfaces ?? []).map((surface) => surface.id))
-
-  /**
-   * 解析一行 JSON；没有 ui 字段时 hasUi 为 false，交给修复轮，不在本地默默补 null。
-   */
-  const parseRoute = (raw: string): { selected?: string; reason?: string; ui?: ModeRouteUi; hasUi: boolean } => {
-    const json = raw.match(/\{[\s\S]*\}/)
-    if (json === null) return { hasUi: false }
-    let parsed: Record<string, unknown>
-    try {
-      parsed = JSON.parse(json[0]) as Record<string, unknown>
-    } catch {
-      return { hasUi: false }
-    }
-    const hasUi = Object.prototype.hasOwnProperty.call(parsed, 'ui')
-    const selected = typeof parsed.mode === 'string' && ids.includes(parsed.mode) ? parsed.mode : undefined
-    const reason = typeof parsed.reason === 'string' && parsed.reason.trim() !== ''
-      ? parsed.reason.trim()
-      : undefined
-    let ui: ModeRouteUi | undefined
-    if (hasUi && parsed.ui !== null) {
-      if (typeof parsed.ui !== 'object') {
-        throw new Error(`模式路由的 ui 不是对象（模型回复：${raw.slice(0, 120)}）`)
-      }
-      const action = parsed.ui as { kind?: unknown; surface?: unknown }
-      if (action.kind === 'open-surface') {
-        if (typeof action.surface !== 'string' || !surfaceIds.has(action.surface)) {
-          throw new Error(`模式路由给出了不存在的表面（模型回复：${raw.slice(0, 120)}）`)
-        }
-        ui = { kind: 'open-surface', surface: action.surface }
-      } else if (action.kind === 'clear-sessions' || action.kind === 'new-session' || action.kind === 'inspect-mode') {
-        ui = { kind: action.kind }
-      } else {
-        throw new Error(`模式路由给出了未知的 ui 动作（模型回复：${raw.slice(0, 120)}）`)
-      }
-    }
-    return { selected, reason, ui, hasUi }
+  const json = text.match(/\{[\s\S]*\}/)
+  if (json === null) throw new Error(`模式路由没有返回 JSON（模型回复：${text.slice(0, 120)}）`)
+  let parsed: Record<string, unknown>
+  try {
+    parsed = JSON.parse(json[0]) as Record<string, unknown>
+  } catch {
+    throw new Error(`模式路由返回的 JSON 解析失败（模型回复：${text.slice(0, 120)}）`)
   }
-
-  let text = await call([systemMessage(system), userMessage(content)])
-  let routed = parseRoute(text)
-  if (!routed.hasUi) {
-    // 模型漏了 ui 字段：只修一次，不把“没给动作”当成“没有动作”。
-    text = await call([
-      systemMessage(system),
-      userMessage(content),
-      assistantMessage(text),
-      userMessage('上一条输出缺少 ui 字段。严格按固定 schema 重写一次：有界面动作就给 ui；没有就写 "ui": null。不要解释，只输出一行 JSON。'),
-    ])
-    routed = parseRoute(text)
-  }
-  if (!routed.hasUi) {
-    throw new Error(`模式路由没有给出 ui 字段（模型回复：${text.slice(0, 120)}）`)
-  }
-  if (routed.ui !== undefined) {
-    return { mode: routed.selected ?? 'chat', ...(routed.reason === undefined ? {} : { reason: routed.reason }), ui: routed.ui }
-  }
-  if (routed.selected === undefined) {
+  const selected = typeof parsed.mode === 'string' && ids.includes(parsed.mode) ? parsed.mode : undefined
+  if (selected === undefined) {
     throw new Error(`模式路由没有给出已知模式（模型回复：${text.slice(0, 120)}）`)
   }
+  const reason = typeof parsed.reason === 'string' && parsed.reason.trim() !== ''
+    ? parsed.reason.trim()
+    : undefined
   return {
-    mode: routed.selected,
-    ...(routed.reason === undefined ? {} : { reason: routed.reason }),
+    mode: selected,
+    ...(reason === undefined ? {} : { reason }),
   }
 }
 
@@ -1898,10 +1838,10 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         ...(meta.pinnedMode === undefined ? {} : { pinnedMode: meta.pinnedMode }),
       }
     },
-    routeMode: async (sessionId, message, context, surfaces) => {
+    routeMode: async (sessionId, message, context) => {
       const harness = sessionHost.get(sessionId)
       if (harness === undefined) throw new Error(`session "${sessionId}" is not open`)
-      return await routeModeIntent(harness, dataHome, message, context, surfaces)
+      return await routeModeIntent(harness, dataHome, message, context)
     },
     clearSessions: async () => {
       // 先建好新的空会话，再释放旧 host 与删除旧记录；新会话不在待删列表里。
@@ -2869,3 +2809,5 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     throw error
   }
 }
+
+

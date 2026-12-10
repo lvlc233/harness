@@ -35,7 +35,7 @@ new FsObservationPolicy(ctx) // provides ctx.fsObservation
 
 ## Understand the implementation
 
-`recordRead(path, { mtimeMs, size })` stores the stamp. `checkWrite(path, current)` returns `ok` when the file does not exist, `unread` when there is no stamp, `stale` when mtime or size differs, and `ok` when it matches. `tool-fs` records on read and checks before write; after a successful write it re-records the new stamp. The policy never touches disk.
+`recordRead(path, { mtimeMs, size })` stores the stamp. `checkWrite(path, current)` returns `ok` when the file does not exist, `unread` when there is no stamp, `stale` when mtime or size differs, and `ok` when it matches. `observed()` returns every path this session has recorded, in first-seen order — the whole set, unfiltered; it is the query `@new-harness/present` uses for its `files` state. `tool-fs` records on read and checks before write; after a successful write it re-records the new stamp. The policy never touches disk.
 
 ## Further Exploration
 

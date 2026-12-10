@@ -228,6 +228,10 @@ driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来�
 
 一轮的 `user/message` 走 `record.appendUserMessage()`，不走同步 `append()`：异步写入才做内联图片到附件引用的归一，纯文本轮也走同一条路径。`user/message` 带上来源标签（`queue` / `steer`）时也走这个入口，源标签只写进事件，不改变模型看到的内容。
 
+### present 块
+
+挂了 `ctx.present` 时，每段 assistant 正文先过 `@new-harness/present` 的 `PresentSplitter`，再成为 `loop/delta` 或 `assistant/message` 的一部分：`<present>…</present>` 块从可见正文里剥掉，不会以散文形式进 record。`assistant/message` 落盘后，拆出的每一段交给 `ctx.present.accept(record, payload)`，由服务按实时目录校验并写且只写一条 `present/action` 或 `present/failed`。没有挂 `ctx.present` 时没有拆分器，回复原样记录。它不是工具调用：`single`（chat）没有工具面也能用。
+
 ### Steering
 
 `ctx.agentLoop.steer(agent, text)` 只对**正在跑的轮**有效：driver 把一条 `user/message`（source `steer`）追加到当前轮的 record，下一次 step 组装历史时自然看到它；已经构造好、正在流式执行的那一步请求不受影响。它不新开一轮、不结束当前轮，也不改 agent 的 phase。没有进行中的轮（含刚写完 `turn/end`）时返回 `false`，调用方据此报错，避免把消息写进一个不会再被读取的日志位置。排队是另一条路径：`bundle-base` 的 `Harness.queueMessage()` 在轮结束后把消息投进 agent 的 inbox，由正常的一轮消费；steering 不经过 inbox。

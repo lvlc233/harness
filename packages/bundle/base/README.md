@@ -134,7 +134,7 @@ The persistence backend's `flush()` doubles as the loop's checkpoint barrier: be
 
 - [`@new-harness/bundle-core`](../core/README.md) — services, session resolution, providers, and `<home>/llm.json`.
 - [`@new-harness/bundle-tools`](../tools/README.md) — the capability rows.
-- [`@new-harness/bundle-host`](../host/README.md) — environment, subagents, prompts, plugins, compaction, post-session tools.
+- [`@new-harness/bundle-host`](../host/README.md) — environment, present catalog, subagents, prompts, plugins, compaction, post-session tools.
 - [`@new-harness/profile`](../../boot/profile/README.md) — `RowMount`, `applyRows`, `loadBundles`, `resolveComposeRows`.
 - [`@new-harness/loop`](../../agent/loop/README.md) — the driver that runs turns.
 - [`@new-harness/mode`](../../agent/mode/README.md) — the capability organization contract, built-in modes and `<home>/modes/<id>.md`.

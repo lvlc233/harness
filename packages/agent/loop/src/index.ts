@@ -29,6 +29,8 @@ import type { ImageAttachmentRef } from '@new-harness/attachment'
 import type { CallId, MessageBlock, Record as RecordLog, RecordId } from '@new-harness/record'
 import { repairDanglingToolCalls } from '@new-harness/record'
 import { LlmError } from '@new-harness/llm'
+import { PresentSplitter } from '@new-harness/present'
+import type { PresentPayload } from '@new-harness/present'
 import type {
   FinishReason,
   LlmAttemptReport,
@@ -62,7 +64,7 @@ export const CONTEXT_WINDOW_FAILURE_TEXT = '模型上下文窗口已满：压缩
 /** 校验过的绑定：模式已解析，`mode` 不再是可选项。 */
 type ResolvedBinding = LoopBinding & { readonly mode: AgentMode }
 
-/** 一次请求流的结果：正文、工具调用、推理块、图片引用与终止原因。 */
+/** 一次请求流的结果：正文、工具调用、推理块、图片引用、present 与终止原因。 */
 interface StepRound {
   /** 拼接好的回复正文。 */
   readonly text: string
@@ -72,6 +74,8 @@ interface StepRound {
   readonly images: readonly ImageAttachmentRef[]
   /** provider 在 `done.reasoning` 上带回的完整推理块。 */
   readonly reasoning: readonly ReasoningBlock[]
+  /** 正文里拆出来的 present：每段是解析成功或协议失败，交给 present 服务结算。 */
+  readonly presents: readonly PresentPayload[]
   /** 流的终止原因。 */
   readonly finishReason: FinishReason
 }
@@ -863,6 +867,7 @@ class LoopDriver implements AgentDriver {
             ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
           })
         }
+        this.#settlePresents(record, round.presents)
         record.append('step/end', { index: step, toolCalls: 0, outcome: 'failed', error })
         throw new Error(error)
       }
@@ -871,6 +876,7 @@ class LoopDriver implements AgentDriver {
           content: reply.text,
           ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
         })
+        this.#settlePresents(record, round.presents)
         record.append('step/end', { index: step, toolCalls: 0 })
         return true
       }
@@ -893,6 +899,7 @@ class LoopDriver implements AgentDriver {
         toolCalls,
         ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
       })
+      this.#settlePresents(record, round.presents)
       // 屏障 2：带 tool calls 的 assistant 已记录；每个调用真正开始前由 onStart
       // 同步写 tool/call 并 flush，因此 assistant/message 与第一条 tool/call 会
       // 在同一次 flush 里一起落盘，工具正文之前的落盘保证仍然成立。
@@ -986,6 +993,24 @@ class LoopDriver implements AgentDriver {
   }
 
   /**
+   * 结算一步里拆出来的 present。
+   *
+   * 每段交给 present 服务：接受写 `present/action`，拒绝写 `present/failed`。
+   * 没有挂 present 服务时正文里不会出现协议，也就没有可结算的段；真出现说明
+   * 解析与挂载对不上，直接报错，不静默丢弃。
+   * @param record - 本步写入的 record。
+   * @param presents - 拆出来的 present 段，按到达顺序。
+   */
+  #settlePresents(record: RecordLog, presents: readonly PresentPayload[]): void {
+    if (presents.length === 0) return
+    const present = this.#ctx.get('present')
+    if (present === undefined) {
+      throw new Error('present blocks were parsed but ctx.present is not mounted')
+    }
+    for (const payload of presents) present.accept(record, payload)
+  }
+
+  /**
    * 发一次真实请求：组装、写请求日志、落盘、流式消费到终止事件。
    *
    * 溢出重试会再次调用它：每次都重新组装请求（压缩可能刚改写了历史），写入新的
@@ -1033,6 +1058,9 @@ class LoopDriver implements AgentDriver {
     // 屏障 1：请求日志已写；必须在模型适配器构造/开始流之前落盘。
     await this.checkpoint(record, 'request')
     const parts: string[] = []
+    // present 只在这条通道挂着时解析：目录与协议由同一个服务挂进系统提示词，
+    // 没有它就没有协议文本，正文里也不该出现 present 块。
+    const splitter = this.#ctx.get('present') === undefined ? undefined : new PresentSplitter()
     const requested: Array<{ callId: string; name: string; arguments: string }> = []
     // provider 在回复流里带回的图片：先存成附件引用，随 assistant/message 的
     // blocks 写进日志；字节不进 record。
@@ -1071,8 +1099,12 @@ class LoopDriver implements AgentDriver {
     }
     for await (const event of this.#ctx.llm.streamResolved(request, { signal: controller.signal, onAttempt })) {
       if (event.type === 'text-delta') {
-        parts.push(event.text)
-        this.#ctx.emit('loop/delta', agent, event.text)
+        // present 块从可见正文里剥掉：屏幕上不出现协议，块外的字一个不丢。
+        const visible = splitter === undefined ? event.text : splitter.push(event.text)
+        if (visible !== '') {
+          parts.push(visible)
+          this.#ctx.emit('loop/delta', agent, visible)
+        }
       } else if (event.type === 'tool-call') {
         requested.push({ callId: event.callId, name: event.name, arguments: event.arguments })
       } else if (event.type === 'image') {
@@ -1099,11 +1131,18 @@ class LoopDriver implements AgentDriver {
     }
     // 注册表保证流以终止事件结束，因此走到这里一定有 done；保留兜底只为类型收窄。
     if (finishReason === undefined) throw new Error('llm stream ended without a done event')
+    // 流结束时把还压在缓冲里的正文交出去；没闭合的 present 块在这里记成协议失败。
+    const tail = splitter?.flush() ?? ''
+    if (tail !== '') {
+      parts.push(tail)
+      this.#ctx.emit('loop/delta', agent, tail)
+    }
     return {
       text: parts.join(''),
       toolCalls: requested,
       images,
       reasoning,
+      presents: splitter?.take() ?? [],
       finishReason,
     }
   }

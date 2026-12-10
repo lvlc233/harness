@@ -6,8 +6,11 @@ import type {
   ChatApprovalItem,
   ChatAssistantItem,
   ChatItem,
+  ChatPresentItem,
   ChatToolItem,
   Effort,
+  PresentBlock,
+  PresentForm,
   SessionStatus,
   ToolKind,
   ToolRun,
@@ -110,6 +113,7 @@ export type PageEvent = { at?: number } & (
     /** 模型回复里的图片附件；有图片时才有。 */
     attachments: Attachment[]
   }
+  | { type: 'present'; by: 'user' | 'agent'; reason: string; form: PresentForm; blocks: PresentBlock[] }
   | { type: 'error'; message: string }
   | { type: 'done' }
 )
@@ -168,6 +172,7 @@ export class LiveRunReducer {
   private assistant: ChatAssistantItem | null = null
   private textCount = 0
   private errorCount = 0
+  private presentCount = 0
   private hadError = false
   private readonly tools = new Map<string, ChatToolItem>()
 
@@ -411,6 +416,25 @@ export class LiveRunReducer {
         this.run.items.push(approval)
       }
       this.run.status = 'waiting'
+      return
+    }
+
+    if (event.type === 'present') {
+      // 状态上屏的留痕行：一条不可编辑的记录，块本身由投影层按形态画。
+      this.closeAssistant()
+      this.presentCount += 1
+      this.run.items.push({
+        kind: 'present',
+        id: `${this.run.id}:present:${this.presentCount}`,
+        ts: at,
+        present: {
+          by: event.by,
+          reason: event.reason,
+          form: event.form,
+          blocks: event.blocks.map((block) => ({ ...block, params: { ...block.params } })),
+        },
+      })
+      if (this.run.status === 'waiting') this.run.status = 'running'
       return
     }
 
@@ -670,6 +694,62 @@ function phaseOfTurn(outcome: HistoryTurn['outcome']): RunView['status'] {
 }
 
 /**
+ * 把 record 里的 `present/action` 负载收成页面事件。
+ *
+ * 形状是写入方的契约：字段缺失或取值不认识就报错，不按缺省值画一块假的东西。
+ * 状态是否存在、壳画不画得出，不在这一层判断——那是收到事件后的投影层。
+ * @param data - 事件 data。
+ * @returns 页面侧的 present 事件。
+ */
+export function presentEventOf(data: Record<string, unknown> | undefined): PageEvent {
+  if (data === undefined) throw new Error('present/action history event has no data')
+  const by = data.by
+  if (by !== 'user' && by !== 'agent') {
+    throw new Error(`present/action by must be "user" or "agent", got ${JSON.stringify(by)}`)
+  }
+  const reason = data.reason
+  if (typeof reason !== 'string' || reason === '') {
+    throw new Error('present/action reason must be a non-empty string')
+  }
+  const form = data.form
+  if (form !== 'inline' && form !== 'focused' && form !== 'ambient') {
+    throw new Error(`present/action form is unknown: ${JSON.stringify(form)}`)
+  }
+  if (!Array.isArray(data.blocks) || data.blocks.length === 0) {
+    throw new Error('present/action blocks must be a non-empty array')
+  }
+  const blocks: PresentBlock[] = data.blocks.map((entry) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error('present/action block must be an object')
+    }
+    const block = entry as Record<string, unknown>
+    if (typeof block.state !== 'string' || block.state === '') {
+      throw new Error('present/action block needs a non-empty state')
+    }
+    if (block.params === null || typeof block.params !== 'object' || Array.isArray(block.params)) {
+      throw new Error(`present/action block "${block.state}" needs a params object`)
+    }
+    if (block.lifetime !== 'task' && block.lifetime !== 'session') {
+      throw new Error(`present/action block "${block.state}" has an unknown lifetime`)
+    }
+    if (typeof block.hadContent !== 'boolean') {
+      throw new Error(`present/action block "${block.state}" needs a boolean hadContent`)
+    }
+    if (block.text !== undefined && (typeof block.text !== 'string' || block.text === '')) {
+      throw new Error(`present/action block "${block.state}" text must be a non-empty string when present`)
+    }
+    return {
+      state: block.state,
+      params: block.params as Record<string, unknown>,
+      lifetime: block.lifetime,
+      hadContent: block.hadContent,
+      ...(block.text === undefined ? {} : { text: block.text as string }),
+    }
+  })
+  return { type: 'present', by, reason, form, blocks }
+}
+
+/**
  * 把一轮的原始 record 事件翻译成页面事件，顺序与实时 SSE 一致：文本、这一条
  * assistant 请求的工具调用，然后是配对的 `tool/result`。
  *
@@ -677,6 +757,7 @@ function phaseOfTurn(outcome: HistoryTurn['outcome']): RunView['status'] {
  * 输入文本与状态由调用方从摘要取。`assistant/attempt` 只在“这一步没有成功调用”
  * 时给一条 error 通知——重试或 fallback 已经在同一步恢复时，前面失败的 attempt
  * 不该变成一张错误卡；用户自己取消的尝试也不是错误，状态由轮次结果表达。
+ * present 的接受写一条记录行，拒绝写一条可见的失败。
  * @param turn - 历史轮次。
  * @returns 页面事件；老会话没有 events 时是空数组。
  */
@@ -724,6 +805,15 @@ export function pageEventsFromTurn(turn: HistoryTurn): PageEvent[] {
           ...(typeof fields.arguments === 'string' ? { arguments: fields.arguments } : {}),
         })
       }
+      continue
+    }
+    if (event.type === 'present/action') {
+      emit(presentEventOf(data))
+      continue
+    }
+    if (event.type === 'present/failed') {
+      const error = typeof data?.error === 'string' && data.error !== '' ? data.error : 'present 失败'
+      emit({ type: 'error', message: `present 失败：${error}` })
       continue
     }
     if (event.type === 'tool/result') {

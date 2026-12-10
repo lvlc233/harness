@@ -35,7 +35,7 @@ new FsObservationPolicy(ctx) // provides ctx.fsObservation
 
 ## Understand the implementation
 
-`recordRead(path, { mtimeMs, size })` 保存文件戳。`checkWrite(path, current)`：文件不存在返回 `ok`，没有记录返回 `unread`，mtime 或 size 不同返回 `stale`，一致返回 `ok`。`tool-fs` 读取时记录、写入前检查；写入成功后重新记录新戳。策略不碰磁盘。
+`recordRead(path, { mtimeMs, size })` 保存文件戳。`checkWrite(path, current)`：文件不存在返回 `ok`，没有记录返回 `unread`，mtime 或 size 不同返回 `stale`，一致返回 `ok`。`observed()` 返回本会话登记过的全部路径（按首次登记顺序），不做过滤；`@new-harness/present` 的 `files` 状态用它。`tool-fs` 读取时记录、写入前检查；写入成功后重新记录新戳。策略不碰磁盘。
 
 ## Further Exploration
 
