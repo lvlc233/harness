@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from 'react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
-import { SurfaceProvider, useSurfaces } from './runtime/surfaces'
+import { SurfaceOutlet, SurfaceProvider, useSurfaces } from './runtime/surfaces'
 import { surfaceDefs } from './surfaces/registry'
 import { usePluginSurfaces } from './runtime/plugin-surfaces'
 import { useStudioTheme } from './runtime/theme'
@@ -8,7 +8,11 @@ import { CapabilityHostProvider, useCapabilityHost } from './runtime/capability-
 import { capabilitySurfaceDefsOf } from './surfaces/content/capability'
 import { Conversation } from './conversation/Conversation'
 import { SessionBar } from './ui/SessionBar'
+import { SessionRail } from './ui/SessionRail'
 import { ToastStack } from './ui/ToastStack'
+import { hasToolLoop, useModeContract } from './runtime/mode'
+import { useSessionRailLayout } from './runtime/layout'
+import { useSurfaceProjection } from './runtime/surface-projection'
 
 /**
  * 全局快捷键：⌘K 命令中心，⌘, 设置，⌘I 查看当前方式。
@@ -45,12 +49,23 @@ function useStudioShortcuts(): void {
 
 function StudioShell() {
   useStudioShortcuts()
+  const session = useUIStore((state) => state.sessions.find((entry) => entry.id === state.activeSessionId))
+  const mode = useModeContract(session?.mode)
+  const wide = useSessionRailLayout()
+  // 左列与它承担的三个入口同时出现、同时收起：chat 方式或首屏无会话时保持极简。
+  const rail = wide && session !== undefined && mode.contract !== undefined && hasToolLoop(mode.contract.organization)
+  const projection = useSurfaceProjection()
+
   return (
     <div className="studio">
-      <SessionBar />
-      <main className="stage" id="main-content" tabIndex={-1}>
-        <Conversation />
-      </main>
+      {rail ? <SessionRail /> : null}
+      <div className="workspace">
+        <SessionBar minimal={rail} />
+        <main className="stage" id="main-content" tabIndex={-1}>
+          <Conversation />
+        </main>
+      </div>
+      <SurfaceOutlet pin={projection.pin} />
       <ToastStack />
     </div>
   )

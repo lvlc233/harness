@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { IconName } from '../ui/icons'
-import { SurfaceFrame } from '../surfaces/frame'
+import { SurfaceFrame, type SurfacePin } from '../surfaces/frame'
 
 /** 表面形态：右侧面板、居中纸页、铺满画布的舞台、命令中心。 */
 export type SurfaceKind = 'panel' | 'sheet' | 'stage' | 'command'
@@ -49,6 +49,18 @@ export interface SurfaceDef {
 interface SurfaceEntry {
   id: string
   params: Record<string, unknown>
+  /** 打开时是否把键盘焦点移进表面。 */
+  focus: boolean
+}
+
+/** 召唤一个表面时的交互选项。 */
+export interface SurfaceOpenOptions {
+  /**
+   * 是否把键盘焦点移进表面；默认 true。
+   *
+   * 运行投影自动打开面板时传 false：对话不中断，用户正在输入时不抢焦点。
+   */
+  focus?: boolean
 }
 
 /** `useSurfaces()` 的返回值。 */
@@ -56,14 +68,25 @@ export interface SurfaceApi {
   /** 当前注册的全部表面。 */
   readonly defs: readonly SurfaceDef[]
   /** 按 id 打开一个表面；id 不存在时只告警。 */
-  open(id: string, params?: Record<string, unknown>): void
+  open(id: string, params?: Record<string, unknown>, options?: SurfaceOpenOptions): void
   /** 关闭当前表面。 */
   close(): void
   /** 当前打开的表面 id。 */
   readonly activeId?: string
+  /** 当前打开表面的召唤参数。 */
+  readonly activeParams?: Readonly<Record<string, unknown>>
+}
+
+/** 表面栈的完整状态：`SurfaceOutlet` 用它渲染当前表面。 */
+interface SurfaceStack {
+  readonly entry: SurfaceEntry | null
+  readonly defs: readonly SurfaceDef[]
+  readonly closing: boolean
+  close(): void
 }
 
 const SurfaceContext = createContext<SurfaceApi | undefined>(undefined)
+const StackContext = createContext<SurfaceStack | undefined>(undefined)
 
 /** 读表面上下文；必须在 `SurfaceProvider` 内使用。 */
 export function useSurfaces(): SurfaceApi {
@@ -94,7 +117,8 @@ export interface SurfaceProviderProps {
  * 表面栈：同一时刻只渲染一个表面；打开新表面替换旧的，Esc/背板/关闭按钮退出。
  *
  * 焦点在召唤点与表面之间往返；纸页/舞台/命令中心按模态处理，面板不阻断对话。
- * 退场动画结束后才卸载，焦点也在这时归还。
+ * 表面由调用方放到页面里的 `SurfaceOutlet` 渲染：面板因此能成为布局里的右列，
+ * 纸页/舞台/命令中心仍是固定在视口上的浮层。
  */
 export function SurfaceProvider({ defs, children }: SurfaceProviderProps) {
   const [entry, setEntry] = useState<SurfaceEntry | null>(null)
@@ -104,7 +128,7 @@ export function SurfaceProvider({ defs, children }: SurfaceProviderProps) {
   const entryRef = useRef<SurfaceEntry | null>(null)
   entryRef.current = entry
 
-  const open = useCallback((id: string, params: Record<string, unknown> = {}) => {
+  const open = useCallback((id: string, params: Record<string, unknown> = {}, options?: SurfaceOpenOptions) => {
     const def = defs.find((candidate) => candidate.id === id)
     if (def === undefined) {
       console.warn(`[studio] 没有注册表面 ${id}`)
@@ -114,11 +138,14 @@ export function SurfaceProvider({ defs, children }: SurfaceProviderProps) {
       window.clearTimeout(timerRef.current)
       timerRef.current = undefined
     }
-    // 打开第一个表面时记住召唤点；表面之间切换不覆盖它。
+    // 打开第一个表面时记住召唤点；表面之间切换不覆盖它。自动投影打开的
+    // 面板没有召唤点，关闭时也就没有焦点要归还。
     if (entryRef.current === null) {
-      triggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      triggerRef.current = options?.focus === false
+        ? null
+        : (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     }
-    setEntry({ id, params })
+    setEntry({ id, params, focus: options?.focus !== false })
     setClosing(false)
   }, [defs])
 
@@ -143,31 +170,38 @@ export function SurfaceProvider({ defs, children }: SurfaceProviderProps) {
     defs,
     open,
     close,
-    ...(entry === null ? {} : { activeId: entry.id }),
+    ...(entry === null ? {} : { activeId: entry.id, activeParams: entry.params }),
   }), [defs, open, close, entry])
+
+  const stack = useMemo<SurfaceStack>(() => ({
+    entry,
+    defs,
+    closing,
+    close,
+  }), [entry, defs, closing, close])
 
   return (
     <SurfaceContext.Provider value={api}>
-      {children}
-      <SurfaceHost entry={entry} defs={defs} closing={closing} close={close} />
+      <StackContext.Provider value={stack}>{children}</StackContext.Provider>
     </SurfaceContext.Provider>
   )
 }
 
-interface SurfaceHostProps {
-  entry: SurfaceEntry | null
-  defs: readonly SurfaceDef[]
-  closing: boolean
-  close: () => void
+export interface SurfaceOutletProps {
+  /** 面板头的钉住开关；只对 panel 形态生效。 */
+  readonly pin?: SurfacePin
 }
 
 /**
- * 渲染当前表面并管理焦点：打开后焦点进入表面，Tab 在模态表面内循环，Esc 关闭。
+ * 当前表面的渲染出口，由页面放在布局里（面板成为右列，浮层不受布局影响）。
  *
- * 定义按 id 从当前注册表取：插件制品热替换后，已打开的表面直接换成新组件；
- * 表面被移除时自动关闭。
+ * 焦点：面板不阻断对话，自动打开的面板不抢输入焦点；模态表面内 Tab 循环，
+ * Esc 关闭当前表面（面板只在焦点位于表面内时响应 Esc）。
  */
-function SurfaceHost({ entry, defs, closing, close }: SurfaceHostProps) {
+export function SurfaceOutlet({ pin }: SurfaceOutletProps) {
+  const stack = useContext(StackContext)
+  if (stack === undefined) throw new Error('SurfaceOutlet 必须在 SurfaceProvider 内使用')
+  const { entry, defs, closing, close } = stack
   const def = entry === null ? undefined : defs.find((candidate) => candidate.id === entry.id)
 
   useEffect(() => {
@@ -177,10 +211,13 @@ function SurfaceHost({ entry, defs, closing, close }: SurfaceHostProps) {
   useEffect(() => {
     if (entry === null || def === undefined) return
     const root = surfaceRoot()
-    root?.focus()
+    if (entry.focus) root?.focus()
     const modal = def.kind !== 'panel'
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        // 非模态面板不拦下别处的 Esc：焦点还在对话里时，Esc 属于对话。
+        const current = surfaceRoot()
+        if (!modal && (current === undefined || !current.contains(document.activeElement))) return
         event.preventDefault()
         event.stopPropagation()
         close()
@@ -221,6 +258,7 @@ function SurfaceHost({ entry, defs, closing, close }: SurfaceHostProps) {
       params={entry.params}
       closing={closing}
       close={close}
+      {...(def.kind === 'panel' && pin !== undefined ? { pin } : {})}
     />
   )
 }

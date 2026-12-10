@@ -4,14 +4,25 @@
 .studio {
   position: fixed;
   inset: 0;
+  display: flex;
   overflow: hidden;
   background: var(--bg);
   isolation: isolate;
 }
 
+/* 对话列：会话条浮在它顶部，左列与右栏 dock 是它的左右邻居。 */
+.workspace {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+}
+
 .stage {
   position: relative;
-  height: 100%;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -129,14 +140,16 @@
   outline: none;
 }
 
+/* 面板是布局里的右栏 dock：对话与输入框不被遮挡；纸页/舞台/命令中心仍是浮层。 */
 .surface.panel {
-  top: 64px;
-  right: 16px;
-  bottom: 16px;
-  width: min(420px, calc(100vw - 32px));
-  border-radius: var(--r-lg);
+  position: relative;
+  flex: 0 0 auto;
+  width: min(380px, 30vw);
+  height: 100%;
+  border-width: 0 0 0 1px;
+  border-radius: 0;
   background: var(--veil);
-  box-shadow: var(--shadow-panel);
+  box-shadow: none;
   animation: panel-in var(--dur-3) var(--ease-spring);
 }
 
@@ -214,8 +227,19 @@
   color: var(--text);
 }
 
-.surface-close {
+.surface-actions {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.surface-pin[data-active='true'] {
+  color: var(--accent);
+}
+
+.surface-pin[data-active='true']:hover {
+  color: var(--accent-hover);
 }
 
 .surface-body {
@@ -430,16 +454,6 @@
 /* ---- 断点 ---- */
 
 @media (max-width: 900px) {
-  .surface.panel {
-    top: auto;
-    right: 8px;
-    bottom: 8px;
-    left: 8px;
-    width: auto;
-    max-height: min(72vh, 640px);
-    border-radius: var(--r-xl);
-  }
-
   .surface.stage {
     inset: 8px;
     border-radius: var(--r-xl);

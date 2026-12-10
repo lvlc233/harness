@@ -4,7 +4,8 @@
 .conversation,
 .hero {
   --msg-in: 240ms;
-  --content-w: min(680px, calc(100vw - 48px));
+  /* 相对对话列而不是视口：右栏 dock 打开时内容自己收窄，不会被裁掉。 */
+  --content-w: min(680px, calc(100% - 48px));
 }
 
 /* ---- 画布与滚动 ---- */
@@ -1806,7 +1807,7 @@ button.att-thumb:active {
 @media (max-width: 900px) {
   .conversation,
   .hero {
-    --content-w: calc(100vw - 32px);
+    --content-w: calc(100% - 32px);
   }
 
   .conversation-content {
@@ -1825,7 +1826,7 @@ button.att-thumb:active {
 @media (max-width: 640px) {
   .conversation,
   .hero {
-    --content-w: calc(100vw - 24px);
+    --content-w: calc(100% - 24px);
   }
 
   .conversation-content {

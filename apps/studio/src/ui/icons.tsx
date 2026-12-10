@@ -47,6 +47,7 @@ export type IconName =
   | 'trash'
   | 'play'
   | 'expand'
+  | 'pin'
 
 const paths: Record<IconName, ReactNode> = {
   command: (
@@ -226,6 +227,12 @@ const paths: Record<IconName, ReactNode> = {
   play: <path d="M8 5.5 18 12 8 18.5v-13Z" fill="currentColor" stroke="none" />,
   expand: (
     <path d="M9 4.5H4.5V9M15 4.5h4.5V9M9 19.5H4.5V15M15 19.5h4.5V15" />
+  ),
+  pin: (
+    <>
+      <path d="M9.5 4h5M10 4v5.6L7.6 12.4a1 1 0 0 0 .8 1.6h7.2a1 1 0 0 0 .8-1.6L14 9.6V4" />
+      <path d="M12 14v6" />
+    </>
   ),
 }
 
