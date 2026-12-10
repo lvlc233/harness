@@ -112,6 +112,11 @@ server.listen(port, '127.0.0.1', () => process.stdout.write('fixture hostd liste
 async function makeStableModules(): Promise<string> {
   const modules = await mkdtemp(join(tmpdir(), 'build-modules-'))
   await writeFile(join(modules, 'stable-marker.txt'), 'stable-deps\n', 'utf8')
+  // hostd launcher 用 <artifact>/node_modules/tsx 装载源码；稳定副本里要有可解析的 tsx。
+  await mkdir(join(modules, 'tsx', 'dist'), { recursive: true })
+  await writeFile(join(modules, 'tsx', 'dist', 'cli.mjs'), '// fixture tsx launcher\n', 'utf8')
+  // 稳定副本可以只带外部依赖；@new-harness 由 artifact 自己的候选包补齐。
+  await mkdir(join(modules, '@new-harness'), { recursive: true })
   return modules
 }
 
@@ -183,6 +188,43 @@ test('build turns a worktree into a shell-only artifact with stable deps', async
     // 构建只写候选与 artifact：live repo 干净，live node_modules 未被替换。
     assert.equal(await git(['status', '--porcelain'], repo), '')
     assert.equal(await readFile(join(modules, 'stable-marker.txt'), 'utf8'), 'stable-deps\n')
+  } finally {
+    await rm(home, { recursive: true, force: true })
+    await rm(repo, { recursive: true, force: true })
+    await rm(artifactRoot, { recursive: true, force: true })
+    await rm(modules, { recursive: true, force: true })
+  }
+})
+
+test('shell artifact gets its own node_modules layer so tsx resolves', async () => {
+  const repo = await makeBuildRepo()
+  const home = await mkdtemp(join(tmpdir(), 'build-link-home-'))
+  const artifactRoot = await mkdtemp(join(tmpdir(), 'build-link-current-'))
+  const modules = await makeStableModules()
+  const current = await makeCurrentArtifact(artifactRoot)
+  const currentIdentity = await readReleaseIdentity(current)
+  try {
+    // 这个 current 的 hostd 没有 packages 目录：壳 artifact 复制后也没有候选包，
+    // 只链稳定模块；这是壳构建必须接受的真实形态，不能因此失败或静默产出起不来的 artifact。
+    assert.equal(await stat(join(current, 'hostd', 'packages')).catch(() => undefined), undefined)
+    const entry = await createWorktree({ home, repo, id: 'cand-link' })
+    await writeFile(join(entry.path, 'studio.txt'), 'linked-shell\n', 'utf8')
+    const built = await buildShellArtifact({
+      home,
+      worktree: entry.path,
+      currentArtifact: current,
+      command: ['node', 'build.mjs'],
+      timeoutMs: 20_000,
+      nodeModulesSource: modules,
+    })
+    // 根解析层存在，launcher 能解析 tsx。
+    assert.equal((await stat(join(built.artifactDir, 'node_modules', 'tsx', 'dist', 'cli.mjs'))).isFile(), true)
+    // 解析层不进身份：hostd/schema/bundle 仍与 current 一致。
+    const identity = await readReleaseIdentity(built.artifactDir)
+    assert.equal(identity.content.hostd, currentIdentity.content.hostd)
+    assert.equal(identity.content.schema, currentIdentity.content.schema)
+    assert.equal(identity.content.bundle, currentIdentity.content.bundle)
+    assert.notEqual(identity.content.shell, currentIdentity.content.shell)
   } finally {
     await rm(home, { recursive: true, force: true })
     await rm(repo, { recursive: true, force: true })

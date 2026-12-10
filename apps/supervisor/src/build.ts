@@ -258,13 +258,26 @@ async function ensureStableNodeModules(worktree: string, source: string): Promis
 }
 
 /**
- * 列出候选 worktree 里的 workspace 包：包名 → 目录。
- * @param packagesRoot - worktree 的 packages 目录。
+ * 列出候选 packages 根里的 workspace 包：包名 → 目录。
+ *
+ * 壳 artifact 的 hostd 从 current 复制，可能根本没有 packages 目录（测试夹具、
+ * 只装 hostd 的旧 world）：`required=false` 时这是正常的“没有候选包”，只返回空表；
+ * world 构建要求候选包存在，缺目录或缺 @new-harness 包都明确失败，不静默降级。
+ * @param packagesRoot - artifact 里的候选 packages 根。
+ * @param required - 是否要求这里必须有候选包。
  * @returns 包名到目录的映射。
  */
-async function candidatePackages(packagesRoot: string): Promise<Map<string, string>> {
+async function candidatePackages(packagesRoot: string, required: boolean): Promise<Map<string, string>> {
   const found = new Map<string, string>()
-  const groups = await readdir(packagesRoot, { withFileTypes: true }).catch(() => [])
+  const info = await stat(packagesRoot).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  })
+  if (info === undefined || !info.isDirectory()) {
+    if (!required) return found
+    throw new BuildError('artifact-missing', `candidate packages root ${packagesRoot} is not a directory`)
+  }
+  const groups = await readdir(packagesRoot, { withFileTypes: true })
   for (const group of groups) {
     if (!group.isDirectory()) continue
     const children = await readdir(join(packagesRoot, group.name), { withFileTypes: true }).catch(() => [])
@@ -281,7 +294,7 @@ async function candidatePackages(packagesRoot: string): Promise<Map<string, stri
       }
     }
   }
-  if (found.size === 0) {
+  if (required && found.size === 0) {
     throw new BuildError('artifact-missing', `candidate packages under ${packagesRoot} contain no @new-harness package`)
   }
   return found
@@ -295,9 +308,15 @@ async function candidatePackages(packagesRoot: string): Promise<Map<string, stri
  * @param artifactDir - artifact 根。
  * @param stableModules - 稳定 node_modules 目录。
  * @param packagesRoot - artifact 里的候选 packages 根。
+ * @param options - `requireCandidatePackages`：world 构建要求候选包存在，壳构建允许没有。
  */
-async function linkArtifactDependencies(artifactDir: string, stableModules: string, packagesRoot: string): Promise<void> {
-  const candidates = await candidatePackages(packagesRoot)
+async function linkArtifactDependencies(
+  artifactDir: string,
+  stableModules: string,
+  packagesRoot: string,
+  options: { readonly requireCandidatePackages: boolean },
+): Promise<void> {
+  const candidates = await candidatePackages(packagesRoot, options.requireCandidatePackages)
   const modules = join(artifactDir, 'node_modules')
   await mkdir(join(modules, '@new-harness'), { recursive: true })
   for (const [name, directory] of candidates) {
@@ -306,15 +325,27 @@ async function linkArtifactDependencies(artifactDir: string, stableModules: stri
   const stableEntries = await readdir(stableModules)
   for (const entry of stableEntries) {
     if (entry === '@new-harness') continue
+    const source = join(stableModules, entry)
+    // 顶层文件（.package-lock.json 之类）不是可解析模块，也不该链成目录链接。
+    const info = await stat(source)
+    if (!info.isDirectory()) continue
     const target = join(modules, entry)
     const exists = await lstat(target).catch(() => undefined)
     if (exists !== undefined) continue
-    await symlink(join(stableModules, entry), target, process.platform === 'win32' ? 'junction' : 'dir')
+    await symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir')
   }
   // 候选 worktree 里没有的内部包：用稳定 live 副本补齐；候选里有的绝不覆盖。
-  for (const entry of await readdir(join(stableModules, '@new-harness'))) {
-    if (candidates.has(`@new-harness/${entry}`)) continue
-    await symlink(join(stableModules, '@new-harness', entry), join(modules, '@new-harness', entry), process.platform === 'win32' ? 'junction' : 'dir')
+  // 稳定副本可以只有外部依赖（夹具、精简部署），没有 @new-harness 就没有可补的内部包。
+  const internalRoot = join(stableModules, '@new-harness')
+  const internalInfo = await stat(internalRoot).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  })
+  if (internalInfo !== undefined && internalInfo.isDirectory()) {
+    for (const entry of await readdir(internalRoot)) {
+      if (candidates.has(`@new-harness/${entry}`)) continue
+      await symlink(join(internalRoot, entry), join(modules, '@new-harness', entry), process.platform === 'win32' ? 'junction' : 'dir')
+    }
   }
 }
 
@@ -395,7 +426,7 @@ const child = spawn(process.execPath, [
 child.on('exit', (code, signal) => process.exit(code ?? (signal === null ? 1 : 0)))
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { child.kill(sig) })
 `, 'utf8')
-    await linkArtifactDependencies(artifactDir, stableModules, join(artifactDir, 'hostd', 'packages'))
+    await linkArtifactDependencies(artifactDir, stableModules, join(artifactDir, 'hostd', 'packages'), { requireCandidatePackages: true })
     // 在组装好的 artifact 上装载候选 hostd 入口做检查：候选 packages 的语法/入口
     // 错误在这里失败，不会生成可 keep 的候选，也不会回落 live 包。
     const check = await runChildProcess(
@@ -499,9 +530,13 @@ export async function buildShellArtifact(request: BuildArtifactRequest): Promise
     )
   }
   const started = (request.now ?? Date.now)()
-  if (request.nodeModulesSource !== undefined) {
-    await ensureStableNodeModules(worktree, resolve(request.nodeModulesSource))
+  if (request.nodeModulesSource === undefined) {
+    // 壳 artifact 也要能直接 boot：launcher 从 <artifact>/node_modules/tsx 装载 hostd，
+    // 没有稳定模块来源就装不出解析层，明确拒绝而不是产出一个起不来的 artifact。
+    throw new BuildError('build-invalid-request', 'shell build needs a stable node_modules source for the artifact dependency layer')
   }
+  const stableModules = resolve(request.nodeModulesSource)
+  await ensureStableNodeModules(worktree, stableModules)
   const output = request.output ?? DEFAULT_BUILD_OUTPUT
   const timeoutMs = request.timeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS
   const command = request.command ?? defaultBuildCommand()
@@ -557,6 +592,7 @@ export async function buildShellArtifact(request: BuildArtifactRequest): Promise
       )
     }
     await mkdir(artifactDir, { recursive: true })
+    await linkArtifactDependencies(artifactDir, stableModules, join(artifactDir, 'hostd', 'packages'), { requireCandidatePackages: false })
     return {
       id,
       artifactDir,

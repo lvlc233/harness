@@ -2,7 +2,7 @@
 
 对话优先的 Harness 工作台：静止时只有一个输入框和一行极简入口（当前模型、命令中心、设置），没有导航栏与预置面板。每次空闲发送由路由模型决定用哪个 Agent 模式回答（会话固定了方式时除外）；判定结果与当前方式不同时，宿主在同一个会话上切换到新模式，界面随之变形。文件、会话、任务、用量、轨迹、扩展、设置与插件表面都在对话需要时被召唤。React 19 + Vite。
 
-由 `apps/web` 伺服；构建产物在 `apps/studio/dist`，宿主用 `HARNESS_DIST=apps/studio/dist` 装载。
+唯一的 Web 壳。正式路径下 `apps/web` 伺服 supervisor 当前 release artifact 里的壳；`HARNESS_DIST=apps/studio/dist` 是 dev 覆盖。
 
 ## 结构
 

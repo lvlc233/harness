@@ -28,6 +28,7 @@ kind: "application-reference"
 通过 workspace 跑 CLI：
 
 ```text
+npx tsx apps/supervisor/src/bin.ts up [--home <home>] [--release-root <dir>] [--repo <dir>]
 npx tsx apps/supervisor/src/bin.ts serve --home <home> --release-root <dir> [--repo <live-repo>]
 npx tsx apps/supervisor/src/bin.ts bootstrap --home <home> --from <artifact-dir> [--release-root <dir>]
 npx tsx apps/supervisor/src/bin.ts candidate --from <artifact-dir> | --from-worktree <id>
@@ -40,7 +41,9 @@ npx tsx apps/supervisor/src/bin.ts status | current | previous | candidate
 npx tsx apps/supervisor/src/bin.ts stop
 ```
 
-`serve` 取单实例锁、boot current，boot 失败回 previous，并在 loopback 上提供控制面。端口缺省值：
+`up` 是显式启动入口：`--home` 缺省取 `resolveHarnessHome(HARNESS_HOME, cwd)`，`--release-root` 缺省 `<home>/releases`，`--repo` 缺省当前目录。它先用 `ensureHomeIdentity()` 落盘 `<home>/home.json` 身份，再从 state 的 current release 启动常驻 supervisor；端口缺省值与 `serve` 相同。没有 `state.json`、或 state 里没有 `current` 时，`up` 以 `state-missing`/`no-current` 失败，并提示先跑 `bootstrap --home <home> --from <artifact-dir> --release-root <release-root>`；`up` 不负责从源码构建首个 artifact。
+
+`serve` 仍要求显式 `--home` 与 `--release-root`：取单实例锁、boot current，boot 失败回 previous，并在 loopback 上提供控制面。端口缺省值：
 
 | 端口 | 缺省 | flag |
 | --- | --- | --- |

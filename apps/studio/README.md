@@ -2,7 +2,7 @@
 
 A conversation-first Harness workspace: at rest there is one input and one quiet entry row — current model, command center, settings — with no navigation rail. On each idle message a routing model decides which Agent mode should answer (unless the session pins one); when the decision differs from the current mode the host rebuilds the same session under the new mode and the UI reshapes. Files, sessions, tasks, usage, trace, extensions, settings and plugin surfaces are summoned when the conversation needs them. React 19 + Vite.
 
-This is the only web shell; `apps/web` serves its build output from `apps/studio/dist`.
+This is the only web shell. In the supervised product `apps/web` serves the shell inside the supervisor's current release artifact; `HARNESS_DIST=apps/studio/dist` is the dev override.
 
 ## Layout
 

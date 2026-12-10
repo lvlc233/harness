@@ -4,12 +4,15 @@
 
 ## Summary
 
-harness 的 Web host：服务 `HARNESS_DIST` 指向的壳产物（任意带 `index.html` 的目录；正式产物是 `apps/studio/dist`）、`@new-harness/host-api` 路由，以及可切换会话的 `SessionHost`。它复用 `@new-harness/base` 的 `createHarness`；服务端不拥有页面标记。产物缺失时启动直接报错，不回落到任何其它页面。
+harness 的 Web host：服务 `HARNESS_DIST` 指向的壳产物（dev 覆盖，任意带 `index.html` 的目录），没设时服务 supervisor 当前 release artifact 的壳、`@new-harness/host-api` 路由，以及可切换会话的 `SessionHost`。它复用 `@new-harness/base` 的 `createHarness`；服务端不拥有页面标记。没有壳来源时启动直接报错，不回落到任何其它页面。
 
 ## Usage
 
 ```sh
-npm run build:studio                      # 构建 studio 壳到 apps/studio/dist
+npx tsx apps/supervisor/src/bin.ts up     # 正式：boot 当前 release artifact
+npm run web:serve                          # 服务该 release 的壳；不设 HARNESS_DIST
+
+npm run build:studio                      # dev：构建 studio 壳到 apps/studio/dist
 HARNESS_DIST=apps/studio/dist npm run web:serve
 HARNESS_DIST=apps/studio/dist npm run web:serve -- --port 4173 --cwd ./project --home ./.harness
 HARNESS_DIST=apps/studio/dist npm run web:serve -- --profile coder
@@ -31,7 +34,7 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --profile coder
 
 ## API
 
-- `GET /`——`HARNESS_DIST` 指向的壳产物入口 `index.html`（studio 的构建产物在 `apps/studio/dist`）；产物缺失时启动直接报错，不再回落到其它页面。其它 GET 路径回落到入口页（SPA）；
+- `GET /`——壳产物入口 `index.html`：设了 `HARNESS_DIST` 用它，否则用 supervisor 当前 release artifact 的壳；没有壳来源时启动直接报错，不再回落到其它页面。其它 GET 路径回落到入口页（SPA）；
 - `GET /assets/*`、`/favicon.svg`——构建资源，按扩展名给 content-type，不需要 token；
 - `GET /ui-plugins/boot.json`——合成后的 UI 插件启动图：`{ release: { version, commit }, revision, entries: [{ id, url, inject, rows, rev, external, styles }], warnings }`。条目来自 `<home>/ui-plugins/*/package.json` 的 `newHarness.client`，按 `inject` 拓扑排序；被禁用、缺失或成环的插件剔除并写 warning；`entry.rev` 是该插件的制品哈希，`external`/`styles` 从清单透传，启动图或任一制品变化时 `revision` 必变；
 - `GET /ui-plugins/<dir>/<file>`——插件包内文件（两段路径，只放行 `.js`/`.mjs`/`.css`/`.json`/`.map`，模块给 `text/javascript`），响应带 `cache-control: no-store`；逃逸、包外子目录、符号链接、其它扩展名一律 `404`；
@@ -92,5 +95,5 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --profile coder
 - 任务只在宿主进程里：`/api/jobs` 能列历史，但重启后输出环消失，`/output` 对历史任务返回 `unavailable`；任务页用轮询而不是推送。
 - shell 审批是页面里逐次 Allow/Deny；`--yes` 自动放行。`ask_user` 没有对话框，因为宿主没有传 `ask`。
 - 搜索：启动时 `TAVILY_API_KEY` 或 `SEARXNG_URL` 取第一个命中的提供 `web_search`；都没有就不注册该工具。
-- 壳由 `HARNESS_DIST` 指向的产物提供（studio 的构建产物在 `apps/studio/dist`）；产物缺失时启动直接报错，没有回落页。流断开不会自动重连。
+- 壳产物：设了 `HARNESS_DIST` 用它，否则用 supervisor 当前 release artifact 的壳；没有壳来源时启动直接报错，没有回落页。流断开不会自动重连。
 - 没有 agent 树或 DAG 视图：父子关系只体现在会话下拉的分组和 Subagents 面板的 `depth`。

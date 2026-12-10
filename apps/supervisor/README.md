@@ -28,6 +28,7 @@ English | [中文](README.zh.md)
 Run the CLI through the workspace:
 
 ```text
+npx tsx apps/supervisor/src/bin.ts up [--home <home>] [--release-root <dir>] [--repo <dir>]
 npx tsx apps/supervisor/src/bin.ts serve --home <home> --release-root <dir> [--repo <live-repo>]
 npx tsx apps/supervisor/src/bin.ts bootstrap --home <home> --from <artifact-dir> [--release-root <dir>]
 npx tsx apps/supervisor/src/bin.ts candidate --from <artifact-dir> | --from-worktree <id>
@@ -40,7 +41,9 @@ npx tsx apps/supervisor/src/bin.ts status | current | previous | candidate
 npx tsx apps/supervisor/src/bin.ts stop
 ```
 
-`serve` takes the single-instance lock, boots the current release, falls back to `previous` when that boot fails, and serves a loopback control plane. The ports default to:
+`up` is the explicit start path: `--home` defaults to `resolveHarnessHome(HARNESS_HOME, cwd)`, `--release-root` to `<home>/releases`, and `--repo` to the current directory. It writes the `<home>/home.json` identity through `ensureHomeIdentity()` and then starts the resident supervisor on the state's current release. Ports default to the same values as `serve`. With no `state.json`, or a state that has no `current`, `up` fails with `state-missing`/`no-current` and tells you to run `bootstrap --home <home> --from <artifact-dir> --release-root <release-root>`; `up` never builds the first artifact from source.
+
+`serve` stays explicit: it requires `--home` and `--release-root`, takes the single-instance lock, boots the current release, falls back to `previous` when that boot fails, and serves a loopback control plane. The ports default to:
 
 | port | default | flag |
 | --- | --- | --- |
