@@ -1,4 +1,4 @@
-/**
+﻿/**
  * supervisor：独立的 world 监护进程。
  *
  * 它拥有 `state.json` 里的 world 指针：current/previous 各是一份 release
@@ -30,7 +30,8 @@ import { execFile, spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
-import { rm, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
+import { removeLinkedTree } from './links.ts'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
@@ -574,7 +575,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
    * @param id - 候选 id。
    */
   const removeCandidateDir = async (id: string): Promise<void> => {
-    await rm(join(candidateRoot, id), { recursive: true, force: true })
+    await removeLinkedTree(join(candidateRoot, id))
   }
 
   /**
@@ -1634,3 +1635,4 @@ export { SupervisorError, appendJournal, readSupervisorState, writeSupervisorSta
 export type { CandidateRef, JournalEntry, SupervisorErrorCode, SupervisorState, WorldRef } from './state.ts'
 export { describeRelease, scanReleaseRoot } from './release.ts'
 export type { ReleaseRef, ReleaseRootScan } from './release.ts'
+

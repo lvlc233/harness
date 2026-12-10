@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 候选 worktree：agent 自我修改用的源代码副本。
  *
  * 它只是手段：从 live repo 的当前 commit 建一条 `candidate/<id>` 分支到
@@ -12,7 +12,8 @@
  */
 
 import { execFile } from 'node:child_process'
-import { lstat, mkdir, readFile, rm, unlink } from 'node:fs/promises'
+import { lstat, mkdir, readFile, unlink } from 'node:fs/promises'
+import { removeLinkedTree } from './links.ts'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { randomUUID } from 'node:crypto'
@@ -223,7 +224,7 @@ export async function createWorktree(request: { readonly home: string; readonly 
   try {
     await run('git', ['-C', repo, 'worktree', 'add', '-b', branch, path, commit])
   } catch (error) {
-    await rm(path, { recursive: true, force: true }).catch(() => undefined)
+    await removeLinkedTree(path).catch(() => undefined)
     throw new WorktreeError(
       'worktree-create-failed',
       `git worktree add failed for ${path}: ${error instanceof Error ? error.message : String(error)}`,
@@ -308,10 +309,11 @@ export async function removeWorktree(request: { readonly home: string; readonly 
       `cannot delete branch ${entry.branch}: ${error instanceof Error ? error.message : String(error)}`,
     )
   })
-  await rm(entry.path, { recursive: true, force: true })
+  await removeLinkedTree(entry.path)
   await writeRegistry(home, {
     format: REGISTRY_FORMAT,
     worktrees: registry.worktrees.filter((candidate) => candidate.id !== request.id),
   })
   return entry
 }
+

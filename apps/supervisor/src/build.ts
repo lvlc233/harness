@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Build service：把候选 worktree 的源码构建成 release artifact。
  *
  * 只读候选源码，产物写到 `<home>/artifacts/<id>`；live/current 一个字节都不写。
@@ -12,7 +12,8 @@
  */
 
 import { spawn } from 'node:child_process'
-import { cp, lstat, mkdir, readFile, readdir, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, readFile, readdir, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { removeLinkedTree } from './links.ts'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { readReleaseIdentity, readReleaseManifest } from '../../../packages/release/src/index.ts'
@@ -243,7 +244,7 @@ async function ensureStableNodeModules(worktree: string, source: string): Promis
     await unlink(target).catch(() => undefined)
   } else if (existing !== undefined) {
     // 真目录：候选里的依赖可能是 agent 改过的；删掉换稳定链接，不拿它当身份。
-    await rm(target, { recursive: true, force: true })
+    await removeLinkedTree(target)
   }
   const type = process.platform === 'win32' ? 'junction' : 'dir'
   const { symlink } = await import('node:fs/promises')
@@ -488,7 +489,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { child.kill(sig)
       sameShell: identity.content.shell === currentIdentity.content.shell,
     }
   } catch (error) {
-    await rm(artifactDir, { recursive: true, force: true })
+    await removeLinkedTree(artifactDir)
     if (error instanceof BuildError) throw error
     throw new BuildError(
       'build-failed',
@@ -603,7 +604,7 @@ export async function buildShellArtifact(request: BuildArtifactRequest): Promise
       sameShell: identity.content.shell === currentIdentity.content.shell,
     }
   } catch (error) {
-    await rm(artifactDir, { recursive: true, force: true })
+    await removeLinkedTree(artifactDir)
     if (error instanceof BuildError) throw error
     throw new BuildError(
       'build-failed',
@@ -611,3 +612,4 @@ export async function buildShellArtifact(request: BuildArtifactRequest): Promise
     )
   }
 }
+
