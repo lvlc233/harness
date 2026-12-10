@@ -32,6 +32,14 @@ export function SessionRail() {
 
   const rows = sessions
     .filter((session) => session.projectId === activeProjectId)
+    // 宿主每次启动都会建一个初始空会话；空会话不是历史，只有当前这一条或
+    // 正在跑的那条值得出现，否则重启几次就多出一排「新会话」。
+    .filter((session) => (
+      session.id === activeSessionId
+      || session.messages.length > 0
+      || session.status === 'running'
+      || session.status === 'waiting'
+    ))
     .slice()
     .sort((left, right) => right.updatedAt - left.updatedAt)
 
