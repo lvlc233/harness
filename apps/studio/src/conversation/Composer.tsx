@@ -14,6 +14,7 @@ import { useUIStore } from '@new-harness/client-ui-core/store'
 import { useStudioMode, hasToolLoop, useModeContract } from '../runtime/mode'
 import { useSurfaces } from '../runtime/surfaces'
 import { switchToMode, routeMessage, routerContextOf, type ModeRoute } from '../runtime/router'
+import { decideUiIntent } from '../runtime/ui-intent'
 import { modeDisplayName } from './mode-name'
 import { useCapabilityHost } from '../runtime/capability-host'
 import type { CapabilityHostFacts } from '../runtime/capability-host'
@@ -502,6 +503,52 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     // 能力路由先给出 act/clarify 时不再等 prepare，它的失败也就不再有人看。
     void prepare.catch(() => {})
 
+    /**
+     * 按路由判定把这句话发出去；普通路由与界面动作共用这一段判定，不各写一份。
+     *
+     * 路由期间切了会话时不发、输入保留；要先换会话时建新会话、把判定出的方式写成
+     * 新会话的草稿方式再发；同一会话里方式相同直接发，不同先切成功再发并显示
+     * `方式换成…`（自动切不写 pin）。
+     * @param route - 路由判定：方式与理由。
+     * @param hostMode - 宿主报告的当前方式；没有会话时 undefined。
+     * @param options - `newSession` 为 true 表示先把这句话发进一个新会话。
+     */
+    const sendUnderRoute = async (
+      route: ModeRoute,
+      hostMode: string | undefined,
+      options: { readonly newSession?: boolean } = {},
+    ): Promise<void> => {
+      const deliver = () => {
+        useUIStore.getState().sendMessage(text)
+        onSend?.()
+      }
+      const current = useUIStore.getState()
+      const stillHere = current.sessions.find((entry) => entry.id === current.activeSessionId)?.id
+      // 路由期间切了会话：不把这条消息发到另一条会话里，输入保留。
+      if (stillHere !== sessionId) return
+      if (options.newSession === true) {
+        // 新会话用判定出的方式：hero 页的默认草稿不吃，否则这句话跑在别的方式里。
+        current.createSession()
+        window.dispatchEvent(new CustomEvent('studio:focus-composer'))
+        useUIStore.getState().setDraftMode(route.mode)
+        deliver()
+        return
+      }
+      if (hostMode === route.mode) {
+        // 宿主报告的方式与判定相同：直接发送，不调用 /api/session/mode。
+        deliver()
+        return
+      }
+      // 先切成功再发送；切失败保留输入、显示原文，会话保持可用。
+      // 这是路由器的自动切，不写 pin：pin 只能来自用户的显式动作。
+      await switchToMode(route.mode)
+      setModeNotice({
+        title: `方式换成${modeDisplayName(route.mode)}`,
+        ...(route.reason === undefined ? {} : { detail: route.reason }),
+      })
+      deliver()
+    }
+
     try {
       let intent: CapabilityIntent
       try {
@@ -541,48 +588,31 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         return
       }
       const route = await routePromise
-      if (route.ui !== undefined) {
-        // 界面请求不交给 agent。清空会话在输入区上方问一次，输入保留到用户回答。
-        if (route.ui.kind === 'clear-sessions') {
-          setClearPending(true)
-          return
-        }
-        useUIStore.getState().setComposerDraft('')
-        if (route.ui.kind === 'open-surface') {
-          surfaces.open(route.ui.surface)
-        } else if (route.ui.kind === 'inspect-mode') {
-          surfaces.open('mode-info')
-        } else {
-          useUIStore.getState().createSession()
-          window.dispatchEvent(new CustomEvent('studio:focus-composer'))
-        }
-        return
-      }
       if (!candidateIds.includes(route.mode)) {
         // 路由器给了候选集之外的方式：按路由失败处理，不切、不发。
         throw new Error(`模式路由给出了候选集之外的方式：${route.mode}`)
       }
-      const current = useUIStore.getState()
-      const stillHere = current.sessions.find((entry) => entry.id === current.activeSessionId)?.id
-      // 路由期间切了会话：不把这条消息发到另一条会话里，输入保留。
-      if (stillHere !== sessionId) return
-      if (sessionId === undefined) {
-        current.setDraftMode(route.mode)
-        current.sendMessage(text)
-      } else if (hostMode === route.mode) {
-        // 宿主报告的方式与判定相同：直接发送，不调用 /api/session/mode。
-        current.sendMessage(text)
-      } else {
-        // 先切成功再发送；切失败保留输入、显示原文，会话保持可用。
-        // 这是路由器自动切，不写 pin：pin 只能来自用户的显式动作。
-        await switchToMode(route.mode)
-        setModeNotice({
-          title: `方式换成${modeDisplayName(route.mode)}`,
-          ...(route.reason === undefined ? {} : { detail: route.reason }),
-        })
-        useUIStore.getState().sendMessage(text)
+      if (route.ui !== undefined) {
+        // 界面是动作的投影：投影照常发生，这句话也照常作为一条用户消息发出去。
+        // 只有清空全部会话例外——破坏性、要确认，只出确认条。
+        const decision = decideUiIntent(
+          route.ui,
+          surfaces.defs.map((def) => def.id),
+          sessionId !== undefined,
+        )
+        if (decision.confirmClear) {
+          setClearPending(true)
+          return
+        }
+        if (decision.missingSurface !== undefined) {
+          // 打开失败要用户看得见：缺的表面直接说出来，这句话照常发。
+          pushToast(`没有「${decision.missingSurface}」这个表面，这条消息照常发送`, 'error')
+        }
+        if (decision.open !== undefined) surfaces.open(decision.open)
+        if (decision.send) await sendUnderRoute(route, hostMode, { newSession: decision.newSession })
+        return
       }
-      onSend?.()
+      await sendUnderRoute(route, hostMode)
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : String(failure)
       if (/agent is busy|busy; wait|执行中/i.test(message)) {

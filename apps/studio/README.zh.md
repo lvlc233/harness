@@ -8,7 +8,7 @@
 
 - `src/conversation`：常驻层——裸空态、时间线、markdown、工具活动、审批、计划评审、附件、输入区、运行状态。
 - `src/surfaces`：被召唤的表面。`frame.tsx` 是共用的面板/纸页/舞台/命令中心外壳；`content/` 放内建表面；`content/index.ts` 导出注册项。
-- `src/runtime`：表面栈（`surfaces.tsx`）、模式路由（`router.ts`）、模式投影（`mode.ts`）、Studio 外观（`appearance.ts`）、命令中心、UI 插件桥（`plugin-surfaces.ts`）。
+- `src/runtime`：表面栈（`surfaces.tsx`）、模式路由（`router.ts`）、界面动作结论（`ui-intent.ts`）、模式投影（`mode.ts`）、Studio 外观（`appearance.ts`）、命令中心、UI 插件桥（`plugin-surfaces.ts`）。
 - `src/ui`：图标、会话条、toast、错误边界。
 - `src/styles`：纸白/中性 tokens、base、外壳、对话与表面样式。
 
@@ -36,7 +36,7 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --port 4173
 
 对话是唯一常驻界面。每次空闲发送时，输入区把消息、一小段最近对话与可召唤表面清单发给 `POST /api/session/route`；宿主用一次真实模型调用返回 `{ mode, reason?, ui? }`。随后：
 
-- **界面意图**：用户说“看会话 / 打开文件 / 看任务 / 看用量 / 打开设置”时返回 `ui.open-surface`，输入区直接打开对应表面而不是发消息；“清空会话”返回 `ui.clear-sessions`，在输入区上方出现两个词的内联确认（不是纸页）；“新建会话”返回 `ui.new-session`；“现在是什么模式”返回 `ui.inspect-mode`，打开“当前方式”卡。
+- **界面意图**：用户说“看会话 / 打开文件 / 看任务 / 看用量 / 打开设置”时返回 `ui.open-surface`，输入区打开对应表面，这句话同时作为一条用户消息进入会话并跑一轮；请求的表面不在注册表里时不打开，用 toast 说明缺了哪张表面，消息照发。“新建会话”返回 `ui.new-session`，先换到新会话再把这句话发进新会话；“现在是什么模式”返回 `ui.inspect-mode`，打开“当前方式”卡，消息照发。“清空会话”返回 `ui.clear-sessions`，只有这一条例外：在输入区上方出现两个词的内联确认（不是纸页），不发送、草稿保留。
 - **模式**：有固定方式（会话头 `pinnedMode`）时路由次数为 0，消息直接进该方式。固定方式在每次空闲发送前从宿主会话头读（`GET /api/session`，按请求的会话），不读本地会话列表，所以另一个客户端设的 pin、刷新前留下的 pin 都生效。没有固定时每次空闲提交判定一次方式（Hybrid）；“当前方式”卡只写这个行为，不提供策略开关，也没有 `dynamic` 选项。宿主只把当前 harness 能力满足的方式放进候选集（`GET /api/modes` 的 `routable`）；路由器给了候选集之外的方式按路由失败处理。没有打开的会话时把判定结果记成草稿模式并用它建会话；已有会话把判定结果与会话头的当前方式比较，相同就直接发送，不同就先对请求的会话调 `POST /api/session/mode`（`pin: false`）等新 harness 建好再发送。宿主先建新 harness 再释放旧的，切换失败后会话仍可用；切换或路由失败都保留输入并显示宿主原文。排队消息（运行中 `Enter`、`POST /api/session/queue`）不重新判定，各自成为一轮、沿用会话方式。判定导致方式变化时在输入区上方出现一行提示（`方式换成 <展示名>：<理由>`，不含 id）。在“当前方式”卡里显式换方式同时会固定为新方式，“跟随系统选择”清除固定。固定方式只在会话头，不建第二份本地状态。
 
 路由失败时显示宿主原文并提供重试，消息不发送、模式不默默回落；候选集之外与切换失败同样不发送，会话继续用旧 harness 服务。运行中 `Enter` 仍然排队（`POST /api/session/queue`），`⌘↵`/`Ctrl ↵` 注入当前轮（`POST /api/session/steer`），停止按钮取消本轮。清空是破坏性操作：`DELETE /api/sessions` 删除当前 home 下全部已保存会话并启动一个全新会话；只在空闲时可用，且必须经过内联确认。
