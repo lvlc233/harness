@@ -124,7 +124,13 @@ export interface SupervisorOptions {
   readonly bootTimeoutMs?: number
   /** node 解释器；缺省当前进程。 */
   readonly nodeExecutable?: string
-  /** 子进程工作目录；缺省 supervisor 自己的 cwd。 */
+  /**
+   * 子进程工作目录兼 agent 工作区。
+   *
+   * 启动 hostd 时写进 argv 的 `--cwd`：release artifact 的 launcher 用
+   * `cwd: artifactRoot` 起 hostd（模块解析需要），所以工作区必须显式传，不能靠
+   * 继承进程 cwd。缺省 supervisor 自己的 cwd，即启动它的目录。
+   */
   readonly cwd?: string
   /** 额外环境变量。 */
   readonly env?: NodeJS.ProcessEnv
@@ -400,8 +406,11 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     if (!(await stat(target.home).then((info) => info.isDirectory()).catch(() => false))) {
       throw new SupervisorError('home-missing', `hostd home ${target.home} is not a directory`)
     }
-    const child = spawn(nodeExecutable, [target.hostdEntry, '--home', target.home, '--port', String(target.port), '--yes'], {
-      cwd: options.cwd ?? process.cwd(),
+    // artifact launcher 用 artifactRoot 起 hostd（模块解析），工作区只能显式传：
+    // 进程 cwd 是装载目录，不是用户项目。
+    const workspace = resolve(options.cwd ?? process.cwd())
+    const child = spawn(nodeExecutable, [target.hostdEntry, '--home', target.home, '--port', String(target.port), '--cwd', workspace, '--yes'], {
+      cwd: workspace,
       env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
