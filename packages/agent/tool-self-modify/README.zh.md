@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/tool-self-modify` 在 `ctx.tools` 上声明三个工具——`self_modify`、`self_modify_keep`、`self_modify_cancel`——通过 HTTP 驱动 `HARNESS_SUPERVISOR_URL` 指向的 supervisor 控制面。它自己不改代码：`self_modify` 把 instruction 发过去，supervisor 建候选 worktree 与候选，父 agent 查看 preview 地址后 keep 或 cancel。没有 `HARNESS_SUPERVISOR_URL` 时这三个工具根本不声明，独立 hostd 不会向模型提供它没有的控制面。
+`@new-harness/tool-self-modify` 在 `ctx.tools` 上声明三个工具——`self_modify`、`self_modify_keep`、`self_modify_cancel`——通过 HTTP 驱动 `HARNESS_SUPERVISOR_URL` 指向的 supervisor 控制面。它自己不改代码：`self_modify` 把 instruction 发过去，supervisor 提交候选 worktree、从那条提交构建候选，父 agent 查看 preview 地址后 keep 或 cancel。keep 先过 supervisor 的门槛、把提交落回 live 分支、再切指针；不产生产物的改动（文档、测试、脚本）直接落回并返回 `kind: "source"`。没有 `HARNESS_SUPERVISOR_URL` 时这三个工具根本不声明，独立 hostd 不会向模型提供它没有的控制面。
 
 ## Table of Contents
 
@@ -33,7 +33,7 @@ new SelfModifyTool(ctx, { selection: { provider: 'deepseek', model: 'deepseek-ch
 
 `selection` 只是子 agent 的默认值；`self_modify` 每次调用都可以覆盖 `provider` / `model`。`hostd` 只在自己被 supervisor 托管时（`HARNESS_SUPERVISOR_URL` 已设置）挂载这三个工具，挂载失败会写日志而不是悄悄吞掉。
 
-`self_modify` 接受 `{ instruction, label?, provider?, model? }`，返回 `outcome: "candidate-ready"` 的 JSON：worktree id、candidate id、`previewUrl`，`world` 候选还带 `hostdUrl`。`self_modify_keep` 与 `self_modify_cancel` 接受 `{}`。
+`self_modify` 接受 `{ instruction, label?, provider?, model? }`，返回 `outcome: "candidate-ready"` 的 JSON：worktree id、候选种类（`world`、`shell` 或 `full`）、candidate id、`previewUrl`，`world` 与 `full` 候选还带 `hostdUrl`。子 agent 只改了不产生产物的文件时返回 `outcome: "source-landed"` 和落回的提交。`self_modify_keep` 与 `self_modify_cancel` 接受 `{}`。
 
 ## Understand the implementation
 
@@ -65,7 +65,7 @@ supervisor 一旦给出应答，工具就不会自己重发写请求：
 
 ### What the model sees
 
-三条工具说明：`self_modify` 讲清它只在候选 worktree 里改、不动 live 工作区、之后必须调 `self_modify_keep` 或 `self_modify_cancel`。结果是一小段 JSON，模型读 `previewUrl`/`hostdUrl` 决定下一步。
+三条工具说明：`self_modify` 讲清它只在候选 worktree 里改、live 工作区与 live 分支到 `self_modify_keep` 之前都不动、之后必须调 `self_modify_keep` 或 `self_modify_cancel`。结果是一小段 JSON，模型读 `previewUrl`/`hostdUrl` 决定下一步。
 
 ### Token effect
 

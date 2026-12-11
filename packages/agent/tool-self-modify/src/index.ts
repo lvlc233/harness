@@ -421,7 +421,7 @@ export class SelfModifyTool extends Service {
 
     ctx.tools.declare({
       name: 'self_modify',
-      description: 'Ask a child agent to modify this project inside an isolated candidate worktree, then build a candidate and return its preview URL. Does not change the live workspace; call self_modify_keep or self_modify_cancel afterwards.',
+      description: 'Ask a child agent to modify this project inside an isolated candidate worktree. The supervisor commits the worktree, builds a candidate artifact from that commit, and returns its preview URL. The live workspace and live branch are untouched until self_modify_keep. Changes that produce no runnable artifact (docs/tests/scripts only) are landed into the live branch immediately and return kind "source".',
       parameters: {
         type: 'object',
         properties: {
@@ -471,6 +471,16 @@ export class SelfModifyTool extends Service {
               ...(candidate.release?.releaseId === undefined ? {} : { releaseId: candidate.release.releaseId }),
             }
           }
+          if (result.kind === 'source') {
+            return {
+              content: JSON.stringify({
+                outcome: 'source-landed',
+                worktree: result.worktree?.id,
+                commit: (result as { commit?: string }).commit,
+                note: 'The change only touched files that produce no runnable artifact (docs, tests, scripts), so it was committed straight into the live branch. Nothing to keep or cancel.',
+              }, null, 2),
+            }
+          }
           return {
             content: JSON.stringify({
               outcome: 'candidate-ready',
@@ -493,7 +503,7 @@ export class SelfModifyTool extends Service {
 
     ctx.tools.declare({
       name: 'self_modify_keep',
-      description: 'Keep the candidate created by self_modify: switch current to the candidate world/shell. Requires that the candidate is healthy.',
+      description: 'Keep the candidate created by self_modify: the supervisor runs the keep gate, lands the candidate commit into the live branch, then switches current to the candidate artifact. A gate failure leaves both the pointer and the source untouched.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       execute: async (): Promise<ToolResult> => {
         try {

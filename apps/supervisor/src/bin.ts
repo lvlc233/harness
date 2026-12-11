@@ -186,9 +186,9 @@ async function main(): Promise<void> {
   serve      --home <dir> --release-root <dir> [--repo <live-repo>] [--port 4175] [--candidate-port 4176]
              [--preview-port 4177] [--candidate-root <dir>] [--control-port 4178] [--boot-timeout 30000]
   bootstrap  --home <dir> --from <artifact-dir> [--release-root <dir>]
-  candidate  --from <artifact-dir> | --from-worktree <id> [--control-port 4178]
-  candidate-shell --from <artifact-dir> | --from-worktree <id> [--control-port 4178]
-  build --from-worktree <id> [--kind shell|world] [--control-port 4178]
+  candidate  --from <artifact-dir> --commit <sha> | --from-worktree <id> [--control-port 4178]
+  candidate-shell --from <artifact-dir> --commit <sha> | --from-worktree <id> [--control-port 4178]
+  build --from-worktree <id> [--kind shell|world|full] [--control-port 4178]
   rollout --from-repo [--repo <dir>] [--home <dir>] [--control-port 4178]
   keep|cancel [--control-port 4178]
   rollback   [--control-port 4178]
@@ -228,7 +228,9 @@ async function main(): Promise<void> {
     const fromWorktree = valueOf(args, '--from-worktree')
     if (fromWorktree === undefined) throw new Error('build needs --from-worktree <id>')
     const kind = valueOf(args, '--kind')
-    if (kind !== undefined && kind !== 'shell' && kind !== 'world') throw new Error('--kind must be shell or world')
+    if (kind !== undefined && kind !== 'shell' && kind !== 'world' && kind !== 'full') {
+      throw new Error('--kind must be shell, world or full')
+    }
     print(await control(controlPort, '/build', 'POST', { fromWorktree, ...(kind === undefined ? {} : { kind }) }))
     return
   }
@@ -240,27 +242,20 @@ async function main(): Promise<void> {
     await printRollout(controlPort, { repo, home })
     return
   }
-  if (command === 'candidate') {
+  if (command === 'candidate' || command === 'candidate-shell') {
     const fromWorktree = valueOf(args, '--from-worktree')
     const from = valueOf(args, '--from')
+    const commit = valueOf(args, '--commit')
     if (fromWorktree === undefined && from === undefined) {
-      throw new Error('candidate needs --from <artifact-dir> or --from-worktree <id>')
+      throw new Error(`${command} needs --from <artifact-dir> or --from-worktree <id>`)
     }
-    print(await control(controlPort, '/candidate', 'POST', {
+    if (fromWorktree === undefined && commit === undefined) {
+      throw new Error(`${command} --from <artifact-dir> needs --commit <sha>: keep lands that commit, so an artifact without a source commit cannot be kept`)
+    }
+    print(await control(controlPort, `/${command}`, 'POST', {
       ...(fromWorktree === undefined ? {} : { fromWorktree }),
       ...(from === undefined ? {} : { from }),
-    }))
-    return
-  }
-  if (command === 'candidate-shell') {
-    const fromWorktree = valueOf(args, '--from-worktree')
-    const from = valueOf(args, '--from')
-    if (fromWorktree === undefined && from === undefined) {
-      throw new Error('candidate-shell needs --from <artifact-dir> or --from-worktree <id>')
-    }
-    print(await control(controlPort, '/candidate-shell', 'POST', {
-      ...(fromWorktree === undefined ? {} : { fromWorktree }),
-      ...(from === undefined ? {} : { from }),
+      ...(commit === undefined ? {} : { commit }),
     }))
     return
   }

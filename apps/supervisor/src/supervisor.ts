@@ -26,10 +26,9 @@
  * @module @new-harness/supervisor
  */
 
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { promisify } from 'node:util'
 import { stat } from 'node:fs/promises'
 import { removeLinkedTree } from './links.ts'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -45,10 +44,14 @@ import type { ReleaseRef, ReleaseRootScan } from './release.ts'
 import { startPreviewShell } from './preview-shell.ts'
 import type { PreviewShell } from './preview-shell.ts'
 import { createWorktree, listWorktrees, removeWorktree, WorktreeError } from './worktree.ts'
-import { buildShellArtifact, buildWorldArtifact, BuildError, defaultBuildCommand, DEFAULT_BUILD_OUTPUT, DEFAULT_BUILD_TIMEOUT_MS, runChildProcess } from './build.ts'
+import { buildFullArtifact, buildShellArtifact, buildWorldArtifact, BuildError, defaultBuildCommand, DEFAULT_BUILD_OUTPUT, DEFAULT_BUILD_TIMEOUT_MS, runChildProcess } from './build.ts'
 import type { BuildArtifactResult } from './build.ts'
 import { RolloutError, syncRepoWorkingTree } from './rollout.ts'
 import type { RolloutResult, RolloutRelease, RolloutStep } from './rollout.ts'
+import { defaultKeepGate, KeepGateError } from './gate.ts'
+import type { GateCheck, KeepGate } from './gate.ts'
+import { SourceError, changedPathsBetween, commitPaths, commitWorktree, headCommit, landCommit, requireClean, revertCommit, worktreeChanges } from './gitrepo.ts'
+import type { LandedCommit } from './gitrepo.ts'
 import { readReleaseIdentity } from '../../../packages/release/src/index.ts'
 
 /** 默认 boot 超时：30 秒。 */
@@ -125,6 +128,12 @@ export interface SupervisorOptions {
   readonly candidateRoot?: string
   /** boot 健康检查超时（毫秒）；缺省 30 秒。 */
   readonly bootTimeoutMs?: number
+  /**
+   * keep 前的门槛；缺省 {@link defaultKeepGate}。
+   *
+   * 换清单不改 keep 事务：事务只认「过 / 没过 + 哪一条没过」。
+   */
+  readonly keepGate?: KeepGate
   /** node 解释器；缺省当前进程。 */
   readonly nodeExecutable?: string
   /**
@@ -178,6 +187,13 @@ export interface SupervisorStatus {
 export interface CandidateRequest {
   /** 候选 artifact 目录。 */
   readonly from: string
+  /**
+   * 这份 artifact 构建自哪个提交。
+   *
+   * keep 靠它把源码落回 live 仓库；不给就表示候选没有源码来源，keep 时必须拒绝
+   * 而不是只切指针。
+   */
+  readonly commit: string
 }
 
 /** 一个运行中的 supervisor。 */
@@ -206,14 +222,19 @@ export interface Supervisor {
   createCandidate(request: CandidateRequest): Promise<CandidateRef>
   /** 创建一个 Studio 壳候选（B：home 不变，preview-shell 只读代理 current hostd）。 */
   createShellCandidate(request: CandidateRequest): Promise<CandidateRef>
-  /** 从候选 worktree 构建 artifact；kind 缺省 shell。 */
-  buildFromWorktree(selector: string, kind?: 'shell' | 'world'): Promise<BuildArtifactResult>
+  /** 从候选 worktree 构建 artifact；kind 缺省按提交改到的路径分类。 */
+  buildFromWorktree(selector: string, kind?: 'shell' | 'world' | 'full'): Promise<BuildArtifactResult>
   /**
-   * 把 live repo 的当前工作区发布成 current release：先 world 后 shell，
-   * 每一种变更各走 build → candidate → keep。
+   * 把 live repo 的当前工作区发布成 current release：一个提交、一份 artifact、
+   * 一次 keep。
    */
   rolloutFromRepo(request: { readonly repo: string; readonly home: string }): Promise<RolloutResult>
-  /** agent 自动自我修改：worktree → 子 agent → build → candidate。 */
+  /**
+   * agent 自动自我修改：worktree → 子 agent → 提交 → 构建 → 候选。
+   *
+   * 只有源码改动（docs/tests/scripts）时没有 artifact 可发布，直接落回源码，
+   * 返回 kind='source' 且不带候选。
+   */
   selfModify(request: {
     readonly instruction: string
     readonly label?: string
@@ -221,19 +242,19 @@ export interface Supervisor {
     readonly model?: string
   }): Promise<{
     worktree: { id: string; branch: string; path: string }
-    kind: 'shell' | 'world'
-    build: BuildArtifactResult
-    candidate: CandidateRef
+    commit: string
+    kind: 'world' | 'shell' | 'full' | 'source'
+    paths: readonly string[]
+    build?: BuildArtifactResult
+    candidate?: CandidateRef
     selection: { provider?: string; model?: string }
   }>
-  /** 保留候选：切到候选 release 并用 live home 启动新 current。 */
-  keepCandidate(): Promise<{ readonly current: WorldRef; readonly previous: WorldRef | null }>
+  /** keep：门槛 → 源码落回 → 切到候选 release 并用 live home 启动新 current。 */
+  keepCandidate(): Promise<{ readonly current: WorldRef; readonly previous: WorldRef | null; readonly checks: readonly GateCheck[] }>
   /** 取消候选：停候选 hostd、删 scratch home。 */
   cancelCandidate(): Promise<void>
-  /** 切回 previous 的 release（artifact 指针；live home 不变）。 */
-  rollback(): Promise<{ readonly current: WorldRef; readonly previous: WorldRef | null }>
-  /** keep：world keep 由 keepCandidate 承载；这个入口只用于旧控制面语义。 */
-  keep(): never
+  /** 切回 previous 的 release，并把 current 的那条提交 revert 掉。 */
+  rollback(): Promise<{ readonly current: WorldRef; readonly previous: WorldRef | null; readonly commit: string }>
   /** 停 hostd、关控制面、放锁。 */
   shutdown(): Promise<void>
   /** 内部：控制面 server。 */
@@ -349,6 +370,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
   const previewUrl = `http://127.0.0.1:${previewPort}`
   const controlUrl = `http://127.0.0.1:${controlPort}`
   const nodeExecutable = options.nodeExecutable ?? process.execPath
+  const keepGate = options.keepGate ?? defaultKeepGate
   const childEnv: NodeJS.ProcessEnv = {
     ...process.env,
     HARNESS_SUPERVISOR: '1',
@@ -805,12 +827,22 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
    */
   const errorPayload = (error: unknown): { status: number; body: unknown } => {
     if (error instanceof SupervisorError
-      && (error.code === 'self-modify-failed' || error.code === 'self-modify-no-change'
-        || error.code === 'self-modify-mixed-change' || error.code === 'self-modify-unsupported-change')) {
+      && (error.code === 'self-modify-failed' || error.code === 'self-modify-no-change')) {
       return { status: 500, body: { error: { code: error.code, message: error.message } } }
     }
     if (error instanceof SupervisorError && error.code === 'self-modify-timeout') {
       return { status: 503, body: { error: { code: error.code, message: error.message } } }
+    }
+    if (error instanceof KeepGateError) {
+      // 门槛拒绝不是内部故障：候选还在，current 没动，调用方可以修完再来。
+      return {
+        status: 409,
+        body: { error: { code: error.code, message: error.message, check: error.check, checks: error.checks } },
+      }
+    }
+    if (error instanceof SourceError) {
+      const status = error.code === 'repo-not-git' || error.code === 'source-detached' ? 400 : 409
+      return { status, body: { error: { code: error.code, message: error.message } } }
     }
     if (error instanceof BuildError) {
       const status = error.code === 'worktree-not-found'
@@ -855,9 +887,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
         || error.code === 'shell-candidate-invalid'
         || error.code === 'schema-mismatch'
         ? 409
-        : error.code === 'keep-not-implemented'
-          ? 501
-          : error.code === 'boot-failed' || error.code === 'boot-timeout'
+        : error.code === 'boot-failed' || error.code === 'boot-timeout'
             ? 503
             : error.code === 'candidate-home-failed'
               ? 500
@@ -894,24 +924,40 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
   }
 
   /**
-   * 变更分类：只有 apps/studio 是 shell，apps/hostd 与 packages 是 world。
-   * @param worktree - 候选 worktree。
-   * @returns 分类后的变更路径。
+   * 从 worktree 选择器解析出条目（id 与路径）。
+   * @param selector - worktree id 或路径。
+   * @returns 条目。
    */
-  const changedPaths = async (worktree: string): Promise<{ shell: string[]; world: string[]; other: string[] }> => {
-    const { stdout } = await promisify(execFile)('git', ['-C', worktree, 'status', '--porcelain'])
-    const shell: string[] = []
-    const world: string[] = []
-    const other: string[] = []
-    for (const line of stdout.split(/\r?\n/)) {
-      if (line.trim() === '') continue
-      const tail = line.slice(3).trim()
-      const path = (tail.includes(' -> ') ? tail.split(' -> ').pop()! : tail).replaceAll('\\', '/')
-      if (path.startsWith('apps/studio/')) shell.push(path)
-      else if (path.startsWith('apps/hostd/') || path.startsWith('packages/')) world.push(path)
-      else other.push(path)
+  const worktreeEntry = async (selector: string): Promise<{ id: string; path: string }> => {
+    const entries = await listWorktrees(home)
+    const byId = entries.find((entry) => entry.id === selector)
+    if (byId !== undefined) {
+      if (!byId.present) throw new BuildError('worktree-not-found', `worktree ${selector} is registered but its directory is missing`)
+      return { id: byId.id, path: byId.path }
     }
-    return { shell, world, other }
+    const path = await resolveWorktree(selector)
+    return { id: basename(path), path }
+  }
+
+  /**
+   * 按一次提交改到的路径判断要构建什么。
+   *
+   * 世界是 `apps/hostd` 与 `packages`，壳是 `apps/studio`，其余（docs、tests、
+   * scripts、根配置）都算源码——它们不改变运行产物，但属于「自己」，一样要落回。
+   * @param paths - 提交改到的相对路径。
+   * @returns 构建类别与源码路径。
+   */
+  const classifyPaths = (paths: readonly string[]): { kind: 'world' | 'shell' | 'full' | 'source'; source: string[] } => {
+    let world = false
+    let shell = false
+    const source: string[] = []
+    for (const path of paths) {
+      if (path.startsWith('apps/studio/')) shell = true
+      else if (path.startsWith('apps/hostd/') || path.startsWith('packages/')) world = true
+      else source.push(path)
+    }
+    const kind = world && shell ? 'full' : world ? 'world' : shell ? 'shell' : 'source'
+    return { kind, source }
   }
 
   /**
@@ -973,9 +1019,54 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
   }
 
   /**
-   * agent 自动自我修改入口：建 worktree → 子 agent → build → candidate。
+   * 在候选 worktree 里把改动提交掉；已经干净时用当前 HEAD。
+   *
+   * 提交发生在 worktree 的 scratch 分支上：live 仓库的分支一点没动，worktree 坏了
+   * 删掉就没了。真正「成为自己」是 keep 里的落回。
+   * @param entry - 候选 worktree。
+   * @param subject - 提交标题。
+   * @returns 提交 sha。
+   */
+  const commitWorktreeIfDirty = async (
+    entry: { readonly id: string; readonly path: string },
+    subject: string,
+  ): Promise<string> => {
+    const changes = await worktreeChanges(entry.path)
+    if (changes.length === 0) return await headCommit(entry.path)
+    const committed = await commitWorktree({
+      worktree: entry.path,
+      subject,
+      body: `candidate ${entry.id}\n\nsupervisor self-modify commit; the artifact for this keep is built from this commit.`,
+    })
+    return committed.commit
+  }
+
+  /**
+   * 要求 live 源码与 current 对齐。
+   *
+   * current 的来源提交已知时，HEAD 必须就是它：不一致说明源码里已经有 current
+   * 之外的提交，再自我修改会把那些改动静默带进新 world。
+   */
+  const assertSourceAtCurrent = async (): Promise<void> => {
+    const current = state.current
+    if (current === null) throw new SupervisorError('no-current', 'supervisor has no current world')
+    if (current.sourceCommit === undefined) return
+    const head = await headCommit(repo)
+    if (head !== current.sourceCommit) {
+      throw new SourceError(
+        'source-moved',
+        `${repo} HEAD is ${head.slice(0, 8)} but current was built from ${current.sourceCommit.slice(0, 8)}; commit, discard or publish (rollout) the difference before modifying this project again`,
+      )
+    }
+  }
+
+  /**
+   * agent 自动自我修改入口：建 worktree → 子 agent → 提交 → 按提交构建 → 候选。
+   *
+   * 提交改到的路径决定构建什么：世界、壳、两者（同一份 artifact），或什么都不建
+   * （docs/tests/scripts 只落回源码）。
    * @param request - instruction 与可选 label。
-   * @returns worktree、构建与候选。
+   * @returns worktree、提交、构建与候选。
    */
   const selfModify = async (request: {
     readonly instruction: string
@@ -984,9 +1075,11 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     readonly model?: string
   }): Promise<{
     worktree: { id: string; branch: string; path: string }
-    kind: 'shell' | 'world'
-    build: BuildArtifactResult
-    candidate: CandidateRef
+    commit: string
+    kind: 'world' | 'shell' | 'full' | 'source'
+    paths: readonly string[]
+    build?: BuildArtifactResult
+    candidate?: CandidateRef
     selection: { provider?: string; model?: string }
   }> => {
     if (closed) throw new SupervisorError('shutting-down', 'supervisor is shutting down')
@@ -994,6 +1087,8 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
       throw new SupervisorError('candidate-exists', `candidate ${state.candidate.id} is already preparing; keep or cancel it first`)
     }
     if (state.current === null) throw new SupervisorError('no-current', 'supervisor has no current world')
+    await requireClean(repo, 'self_modify cuts its candidate worktree from HEAD, so uncommitted changes would be silently left out')
+    await assertSourceAtCurrent()
     const id = `self-${randomUUID().slice(0, 8)}`
     const entry = await createWorktree({ home, repo, id })
     const selection = {
@@ -1015,70 +1110,73 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
         `child agent for worktree ${entry.id} failed with exit ${String(child.code)}; last output: ${child.output.split(/\r?\n/).filter((line) => line.trim() !== '').slice(-10).join(' | ')}`,
       )
     }
-    const changes = await changedPaths(entry.path)
-    if (changes.other.length > 0) {
-      throw new SupervisorError(
-        'self-modify-unsupported-change',
-        `child agent changed paths that are neither shell nor world: ${changes.other.slice(0, 8).join(', ')}; worktree ${entry.id}`,
-      )
+    const subject = `self_modify: ${request.instruction.split(/\r?\n/)[0]!.trim().slice(0, 72)}`
+    let commit: string
+    try {
+      commit = await commitWorktreeIfDirty(entry, subject)
+    } catch (error) {
+      if (error instanceof SourceError && error.code === 'no-changes') {
+        await journal({ at: Date.now(), action: 'self-modify', outcome: 'failed', error: `self-modify-no-change: worktree ${entry.id}` })
+        throw new SupervisorError('self-modify-no-change', `child agent made no file changes; worktree ${entry.id}`)
+      }
+      throw error
     }
-    if (changes.shell.length === 0 && changes.world.length === 0) {
-      throw new SupervisorError('self-modify-no-change', `child agent made no file changes; worktree ${entry.id}`)
+    const paths = await commitPaths(entry.path, commit)
+    const { kind } = classifyPaths(paths)
+    if (kind === 'source') {
+      // 只有源码改动（docs/tests/scripts）：没有运行产物可发布，落回就是全部。
+      const landed = await landCommit({ repo, commit })
+      await journal({ at: Date.now(), action: 'source', outcome: 'switched', commit: landed.commit })
+      await journal({ at: Date.now(), action: 'self-modify', outcome: 'switched', commit: landed.commit })
+      return { worktree: entry, commit: landed.commit, kind, paths, selection }
     }
-    if (changes.shell.length > 0 && changes.world.length > 0) {
-      throw new SupervisorError(
-        'self-modify-mixed-change',
-        `child agent changed both shell and world files; split into two self_modify calls; worktree ${entry.id}`,
-      )
-    }
-    const kind: 'shell' | 'world' = changes.world.length > 0 ? 'world' : 'shell'
-    const built = await (kind === 'world' ? buildFromWorktree(entry.id, 'world') : buildFromWorktree(entry.id, 'shell'))
-    const candidate = kind === 'world'
-      ? await createCandidate({ from: built.artifactDir })
-      : await createShellCandidate({ from: built.artifactDir })
+    const built = await buildFromWorktree(entry.id, kind)
+    const candidate = kind === 'shell'
+      ? await createShellCandidate({ from: built.artifactDir, commit })
+      : await createCandidate({ from: built.artifactDir, commit })
     await journal({ at: Date.now(), action: 'self-modify', outcome: 'switched', to: `${kind}:${candidate.id}` })
-    return { worktree: entry, kind, build: built, candidate, selection }
+    return { worktree: entry, commit, kind, paths, build: built, candidate, selection }
   }
 
   /**
    * 在候选 worktree 里构建 artifact；调用方必须已经持有串行链。
    * @param selector - worktree id 或路径。
-   * @param kind - 'shell' 构建 Studio 壳；'world' 构建 hostd 源码 artifact。
-   * @param options - `allowSameHostd`：world 内容与 current 相同时返回结果而不是失败。
+   * @param kind - 'shell' 构建 Studio 壳；'world' 只构建 hostd；'full' 一次构建 hostd 与壳。
    * @returns 构建结果。
    */
   const buildArtifact = async (
     selector: string,
-    kind: 'shell' | 'world' = 'shell',
-    options?: { readonly allowSameHostd?: boolean },
+    kind: 'shell' | 'world' | 'full' = 'shell',
   ): Promise<BuildArtifactResult> => {
     if (closed) throw new SupervisorError('shutting-down', 'supervisor is shutting down')
     const currentWorld = state.current
     if (currentWorld === null) throw new SupervisorError('no-current', 'supervisor has no current world to compare against')
     const worktree = await resolveWorktree(selector)
+    const shared = {
+      home,
+      worktree,
+      currentArtifact: currentWorld.directory,
+      artifactRoot: releaseRoot,
+      command: buildCommand,
+      output: buildOutput,
+      timeoutMs: buildTimeoutMs,
+      nodeModulesSource,
+    }
     let built: BuildArtifactResult
     try {
-      built = kind === 'world'
-        ? await buildWorldArtifact({
-          home,
-          worktree,
-          currentArtifact: currentWorld.directory,
-          artifactRoot: releaseRoot,
+      if (kind === 'full') {
+        built = await buildFullArtifact({
+          ...shared,
           ...(hostdCheckCommand === undefined ? {} : { checkCommand: hostdCheckCommand }),
-          timeoutMs: buildTimeoutMs,
-          nodeModulesSource,
-          ...(options?.allowSameHostd === true ? { allowSameHostd: true } : {}),
         })
-        : await buildShellArtifact({
-          home,
-          worktree,
-          currentArtifact: currentWorld.directory,
-          artifactRoot: releaseRoot,
-          command: buildCommand,
-          output: buildOutput,
-          timeoutMs: buildTimeoutMs,
-          nodeModulesSource,
+      } else if (kind === 'world') {
+        built = await buildWorldArtifact({
+          ...shared,
+          ...(hostdCheckCommand === undefined ? {} : { checkCommand: hostdCheckCommand }),
         })
+      } else {
+        built = await buildShellArtifact(shared)
+      }
     } catch (error) {
       if (error instanceof BuildError) {
         await journal({ at: Date.now(), action: 'build', outcome: 'failed', error: `${error.code}: ${error.message}` })
@@ -1092,10 +1190,10 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
   /**
    * 在候选 worktree 里构建 artifact。
    * @param selector - worktree id 或路径。
-   * @param kind - 'shell' 构建 Studio 壳；'world' 构建 hostd 源码 artifact。
+   * @param kind - 'shell' 构建 Studio 壳；'world' 只构建 hostd；'full' 一次构建 hostd 与壳。
    * @returns 构建结果。
    */
-  const buildFromWorktree = async (selector: string, kind: 'shell' | 'world' = 'shell'): Promise<BuildArtifactResult> =>
+  const buildFromWorktree = async (selector: string, kind: 'shell' | 'world' | 'full' = 'shell'): Promise<BuildArtifactResult> =>
     await run(async () => await buildArtifact(selector, kind))
 
   /**
@@ -1121,6 +1219,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
       id: randomUUID(),
       kind: 'shell',
       release,
+      commit: request.commit,
       url,
       previewUrl: url,
       port: previewPort,
@@ -1192,6 +1291,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
       id,
       kind: 'world',
       release,
+      commit: request.commit,
       url: candidateUrl,
       previewUrl: preview,
       port: candidatePort,
@@ -1212,57 +1312,134 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     await run(async () => await createCandidateNow(request))
 
   /**
-   * 保留候选；调用方必须已经持有串行链。切 current 到候选 artifact；world 候选用 live home 启动新 current。
-   * @returns 切换后的 current 与 previous。
+   * 保留候选；调用方必须已经持有串行链。
+   *
+   * 顺序固定为：门槛 → 源码落回 → 切指针 → 启动。任何一步失败都回到原样：源码没
+   * 落回就不切指针；落了回但指针没切成，就把那条提交 revert 掉。
+   * @returns 切换后的 current 与 previous，以及门槛跑过的检查。
    */
-  const keepCandidateNow = async (): Promise<{ current: WorldRef; previous: WorldRef | null }> => {
+  const keepCandidateNow = async (): Promise<{
+    current: WorldRef
+    previous: WorldRef | null
+    checks: readonly GateCheck[]
+  }> => {
     if (closed) throw new SupervisorError('shutting-down', 'supervisor is shutting down')
     const candidate = state.candidate
     if (candidate === undefined) throw new SupervisorError('no-candidate', 'no candidate is preparing')
-    if (state.current === null) throw new SupervisorError('no-current', 'supervisor has no current world')
+    const oldCurrent = state.current
+    if (oldCurrent === null) throw new SupervisorError('no-current', 'supervisor has no current world')
+    const commit = candidate.commit
+    if (commit === undefined) {
+      throw new SupervisorError(
+        'no-source',
+        `candidate ${candidate.id} was staged from an artifact and has no source commit; keep would change what runs without changing the project, so it is refused`,
+      )
+    }
+    if (candidate.kind === 'shell') await assertShellOnly(candidate.release.directory, oldCurrent.directory)
+    let checks: readonly GateCheck[]
+    try {
+      checks = await keepGate({
+        home,
+        repo,
+        nodeModulesSource,
+        nodeExecutable,
+        candidate,
+        current: oldCurrent,
+        candidateHome: join(candidateRoot, candidate.id, 'home'),
+        typesTimeoutMs: buildTimeoutMs ?? 180_000,
+      })
+    } catch (error) {
+      await journal({
+        at: Date.now(),
+        action: 'keep',
+        outcome: 'failed',
+        from: oldCurrent.releaseId,
+        to: candidate.release.releaseId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      throw error
+    }
+    let landed: LandedCommit
+    try {
+      landed = await landCommit({ repo, commit })
+    } catch (error) {
+      await journal({
+        at: Date.now(),
+        action: 'keep',
+        outcome: 'failed',
+        from: oldCurrent.releaseId,
+        to: candidate.release.releaseId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      throw error
+    }
+    await journal({ at: Date.now(), action: 'source', outcome: 'switched', commit: landed.commit })
+    const oldPrevious = state.previous
+    const nextWorld: WorldRef = { ...candidate.release, sourceCommit: landed.commit }
+
+    /**
+     * 把已经落回的提交退回去；指针未切时用它撤掉半截状态。
+     * @returns 失败说明；成功时 undefined。
+     */
+    const undoSource = async (): Promise<string | undefined> => {
+      // 落回方式是 already 时源码在 keep 之前就已经在这个提交上：撤掉它等于删掉
+      // 一条不是 keep 写的提交，所以什么都不做。
+      if (landed.mode === 'already') return undefined
+      try {
+        const reverted = await revertCommit({ repo, commit: landed.commit })
+        await journal({ at: Date.now(), action: 'source', outcome: 'switched', commit: reverted })
+        return undefined
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error)
+      }
+    }
+
     if (candidate.kind === 'shell') {
       // B：只换 artifact 的壳，home 不动；hostd 不重启，对话/数据原样。
-      const healthy = await fetch(`${candidate.previewUrl}/shell-health`, { signal: AbortSignal.timeout(2_000) })
-        .then(async (response) => response.ok && (await response.json() as { ok?: unknown }).ok === true)
-        .catch(() => false)
-      if (!healthy) {
-        throw new SupervisorError('candidate-unhealthy', 'candidate shell preview is not healthy; keep refused')
-      }
-      const identity = await describeRelease(candidate.release.directory)
-      if (identity.releaseId !== candidate.release.releaseId) {
-        throw new SupervisorError('candidate-identity-changed', 'candidate artifact content changed after it was staged; keep refused')
-      }
-      await assertShellOnly(candidate.release.directory, state.current.directory)
       if (!(await probeHealth(hostdUrl))) {
-        throw new SupervisorError('boot-failed', 'current hostd is not healthy; shell keep refused')
+        const undone = await undoSource()
+        throw new SupervisorError(
+          'boot-failed',
+          `current hostd is not healthy; shell keep refused and its commit was ${undone === undefined ? 'reverted' : `left in place because reverting also failed: ${undone}`}`,
+        )
       }
       await closePreviewShell()
-      const oldCurrent = state.current
-      const nextWorld: WorldRef = candidate.release
       const switched: SupervisorState = { ...state, current: nextWorld, previous: oldCurrent, candidate: undefined }
-      await writeSupervisorState(home, switched)
+      try {
+        await writeSupervisorState(home, switched)
+      } catch (error) {
+        const undone = await undoSource()
+        throw new SupervisorError(
+          'state-invalid',
+          `cannot write the new current pointer (${error instanceof Error ? error.message : String(error)}); source ${undone === undefined ? 'was reverted' : `could not be reverted: ${undone}`}`,
+        )
+      }
       state = switched
       await journal({ at: Date.now(), action: 'keep', outcome: 'switched', from: oldCurrent.releaseId, to: nextWorld.releaseId })
-      return { current: nextWorld, previous: oldCurrent }
+      return { current: nextWorld, previous: oldCurrent, checks }
     }
-    if (!(await probeHealth(candidate.url))) {
-      throw new SupervisorError('candidate-unhealthy', `candidate hostd at ${candidate.url} is not healthy; keep refused`)
-    }
-    const identity = await describeRelease(candidate.release.directory)
-    if (identity.releaseId !== candidate.release.releaseId) {
-      throw new SupervisorError('candidate-identity-changed', 'candidate artifact content changed after it was staged; keep refused')
-    }
-    if (candidate.release.schema !== state.current.schema) {
-      throw new SupervisorError('schema-mismatch', 'candidate schema no longer matches the live world; keep refused')
-    }
-    const oldCurrent = state.current
-    const oldPrevious = state.previous
-    const nextWorld: WorldRef = candidate.release
+
     await closePreviewShell()
     await stopCandidateHostd()
     await stopHostd()
     const switched: SupervisorState = { ...state, current: nextWorld, previous: oldCurrent, candidate: undefined }
-    await writeSupervisorState(home, switched)
+    try {
+      await writeSupervisorState(home, switched)
+    } catch (error) {
+      const undone = await undoSource()
+      try {
+        await boot({ hostdEntry: oldCurrent.hostdEntry, home, releaseId: oldCurrent.releaseId, port: hostdPort, url: hostdUrl, role: 'current' })
+      } catch (restartError) {
+        throw new SupervisorError(
+          'boot-failed',
+          `cannot write the new current pointer (${error instanceof Error ? error.message : String(error)}) and the previous world could not be restarted (${restartError instanceof Error ? restartError.message : String(restartError)}); source ${undone === undefined ? 'was reverted' : `could not be reverted: ${undone}`}`,
+        )
+      }
+      throw new SupervisorError(
+        'state-invalid',
+        `cannot write the new current pointer (${error instanceof Error ? error.message : String(error)}); source ${undone === undefined ? 'was reverted' : `could not be reverted: ${undone}`} and the previous world was restarted`,
+      )
+    }
     state = switched
     try {
       // 数据始终留在 live home：新 current 用同一个 home 启动。
@@ -1278,13 +1455,14 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
         process.stderr.write(`supervisor: cannot remove promoted candidate scratch ${join(candidateRoot, candidate.id)}: ${removeError instanceof Error ? removeError.message : String(removeError)}\n`)
       })
       await journal({ at: Date.now(), action: 'keep', outcome: 'switched', from: oldCurrent.releaseId, to: nextWorld.releaseId })
-      return { current: nextWorld, previous: oldCurrent }
+      return { current: nextWorld, previous: oldCurrent, checks }
     } catch (error) {
       const failure = error instanceof Error ? error.message : String(error)
       await journal({ at: Date.now(), action: 'keep', outcome: 'failed', from: oldCurrent.releaseId, to: nextWorld.releaseId, error: failure })
       const restored: SupervisorState = { ...state, current: oldCurrent, previous: oldPrevious, candidate }
       await writeSupervisorState(home, restored)
       state = restored
+      const undone = await undoSource()
       try {
         await boot({
           hostdEntry: oldCurrent.hostdEntry,
@@ -1299,22 +1477,25 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
         await journal({ at: Date.now(), action: 'keep', outcome: 'failed', from: nextWorld.releaseId, to: oldCurrent.releaseId, error: restartFailure })
         throw new SupervisorError(
           'boot-failed',
-          `new current failed to boot (${failure}) and the previous world could not be restarted (${restartFailure}); supervisor is not serving a world`,
+          `new current failed to boot (${failure}) and the previous world could not be restarted (${restartFailure}); supervisor is not serving a world; source ${undone === undefined ? `commit ${landed.commit.slice(0, 8)} was reverted` : `could not be reverted: ${undone}`}`,
         )
       }
       throw new SupervisorError(
         'boot-failed',
-        `new current failed to boot (${failure}); current pointer was restored to ${oldCurrent.releaseId.slice(0, 8)}`,
+        `new current failed to boot (${failure}); current pointer was restored to ${oldCurrent.releaseId.slice(0, 8)}; source ${undone === undefined ? `commit ${landed.commit.slice(0, 8)} was reverted` : `could not be reverted: ${undone}`}`,
       )
     }
   }
 
   /**
-   * 保留候选：切 current 到候选 artifact；world 候选用 live home 启动新 current。
-   * @returns 切换后的 current 与 previous。
+   * 保留候选：门槛 → 源码落回 → 切 current 指针；world 候选用 live home 启动新 current。
+   * @returns 切换后的 current 与 previous，以及门槛跑过的检查。
    */
-  const keepCandidate = async (): Promise<{ current: WorldRef; previous: WorldRef | null }> =>
-    await run(async () => await keepCandidateNow())
+  const keepCandidate = async (): Promise<{
+    current: WorldRef
+    previous: WorldRef | null
+    checks: readonly GateCheck[]
+  }> => await run(async () => await keepCandidateNow())
 
   /**
    * 执行 rollout 的一个步骤；失败时带上步骤名与已完成步骤。
@@ -1334,14 +1515,12 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
   }
 
   /**
-   * 把 live repo 的当前工作区发布成 current：先 world 后 shell，每种变更各自
-   * build → candidate → keep。
+   * 把 live repo 的当前工作区发布成 current：同步 → 一个提交 → 按提交改到的路径
+   * 构建一份 artifact → 候选 → keep（含源码落回）。
    *
-   * 是否发布由构建产物与 current 的内容身份决定：world 构建比较 hostd 内容，
-   * shell 构建比较壳内容；相同就不建候选、不切指针。world 在前，所以 world
-   * 构建沿用当前壳、shell 构建沿用新 world。
-   *
-   * 任一步失败都不切换 current（此前已经 keep 的步骤保留，错误里列出已完成的步骤）。
+   * 混合改动（世界与壳同时改）只构建一份 artifact：hostd 与壳来自同一个提交，一次
+   * 切换同时换掉两者。只有源码改动（docs/tests/scripts）时没有产物可发布，直接落回。
+   * 任一步失败都不切换 current，错误里列出已完成的步骤。
    * @param request - 目标 home 与 repo；必须就是本 supervisor 的 live home/repo。
    * @returns 发布结果。
    */
@@ -1364,37 +1543,49 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     const worktree = await rolloutStep('worktree', completed, () =>
       createWorktree({ home, repo, id: `rollout-${randomUUID().slice(0, 8)}` }))
     await rolloutStep('sync', completed, () => syncRepoWorkingTree(repo, worktree.path))
-    const releases: RolloutRelease[] = []
-    let current = startCurrent
-    const world = await rolloutStep('world-build', completed, async () => {
-      const result = await buildArtifact(worktree.id, 'world', { allowSameHostd: true })
-      // hostd 内容与 current 相同：这份构建不是要发布的 world，删掉重复 artifact。
-      if (result.sameHostd === true) await removeLinkedTree(result.artifactDir)
-      return result
+    const commit = await rolloutStep('commit', completed, async () => {
+      const changes = await worktreeChanges(worktree.path)
+      if (changes.length === 0) {
+        // 工作区没有改动：发布的就是 HEAD 本身（例如直接 git commit 过）。
+        return await headCommit(worktree.path)
+      }
+      const committed = await commitWorktree({
+        worktree: worktree.path,
+        subject: `rollout: ${String(changes.length)} path(s) from the live working tree`,
+        body: 'the supervisor committed the live working tree so the release it publishes can be built from source again.',
+      })
+      return committed.commit
     })
-    if (world.sameHostd !== true) {
-      await rolloutStep('world-candidate', completed, () => createCandidateNow({ from: world.artifactDir }))
-      const kept = await rolloutStep('world-keep', completed, () => keepCandidateNow())
-      current = kept.current
-      releases.push({ kind: 'world', releaseId: world.releaseId, artifactDir: world.artifactDir })
+    const paths = startCurrent.sourceCommit === undefined
+      ? await commitPaths(worktree.path, commit)
+      : await changedPathsBetween(repo, startCurrent.sourceCommit, commit)
+    if (paths.length === 0) {
+      throw new SupervisorError('invalid-request', `rollout has nothing to publish: ${repo} HEAD is already what current was built from`)
     }
-    const shell = await rolloutStep('shell-build', completed, async () => {
-      const result = await buildArtifact(worktree.id, 'shell')
-      // 壳内容与 current 相同：不是有效候选，删掉重复 artifact。
-      if (result.sameShell) await removeLinkedTree(result.artifactDir)
-      return result
-    })
-    if (!shell.sameShell) {
-      await rolloutStep('shell-candidate', completed, () => createShellCandidateNow({ from: shell.artifactDir }))
-      const kept = await rolloutStep('shell-keep', completed, () => keepCandidateNow())
-      current = kept.current
-      releases.push({ kind: 'shell', releaseId: shell.releaseId, artifactDir: shell.artifactDir })
+    const { kind } = classifyPaths(paths)
+    if (kind === 'source') {
+      const landed = await rolloutStep('source-land', completed, () => landCommit({ repo, commit }))
+      await journal({ at: Date.now(), action: 'source', outcome: 'switched', commit: landed.commit })
+      return {
+        kind,
+        commit: landed.commit,
+        releases: [],
+        current: { ...startCurrent, sourceCommit: landed.commit },
+        worktree: { id: worktree.id, path: worktree.path },
+      }
     }
+    const built = await rolloutStep('build', completed, () => buildArtifact(worktree.id, kind))
+    await rolloutStep('candidate', completed, () => kind === 'shell'
+      ? createShellCandidateNow({ from: built.artifactDir, commit })
+      : createCandidateNow({ from: built.artifactDir, commit }))
+    const kept = await rolloutStep('keep', completed, () => keepCandidateNow())
+    const releases: RolloutRelease[] = [{ kind, releaseId: built.releaseId, artifactDir: built.artifactDir }]
     return {
-      shellChanged: releases.some((release) => release.kind === 'shell'),
-      worldChanged: releases.some((release) => release.kind === 'world'),
+      kind,
+      commit: kept.current.sourceCommit ?? commit,
+      checks: kept.checks,
       releases,
-      current,
+      current: kept.current,
       worktree: { id: worktree.id, path: worktree.path },
     }
   })
@@ -1415,45 +1606,75 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
   })
 
   /**
-   * 切回 previous 的 release：只切 artifact 指针，用 live home 重启 hostd；数据不回滚。
-   * @returns 切换后的 current 与 previous。
+   * 切回 previous 的 release，并把 current 那条提交 revert 掉；数据不回滚。
+   *
+   * 源码先退、指针后切：revert 失败（冲突、源已前进）时什么都不动。指针切了但新
+   * current 起不来，就把那条 revert 也退回去，再恢复指针与旧 world。
+   * @returns 切换后的 current 与 previous，以及这次 revert 产生的提交。
    */
-  const rollback = async (): Promise<{ current: WorldRef; previous: WorldRef | null }> => await run(async () => {
+  const rollback = async (): Promise<{
+    current: WorldRef
+    previous: WorldRef | null
+    commit: string
+  }> => await run(async () => {
     if (closed) throw new SupervisorError('shutting-down', 'supervisor is shutting down')
     if (state.candidate !== undefined) {
       throw new SupervisorError('candidate-exists', 'a candidate is preparing; keep or cancel it before rolling back')
     }
     if (state.previous === null) throw new SupervisorError('no-previous', 'no previous world to roll back to')
-    if (state.current === null) throw new SupervisorError('no-current', 'supervisor has no current world')
-    const target = await verifiedWorld(state.previous)
     const old = state.current
+    if (old === null) throw new SupervisorError('no-current', 'supervisor has no current world')
+    const target = await verifiedWorld(state.previous)
+    let reverted: string
+    if (old.sourceCommit === undefined) {
+      throw new SupervisorError(
+        'no-source',
+        `current ${old.releaseId.slice(0, 8)} has no source commit (it was installed, not built here), so there is nothing to revert; rolling the pointer back alone would leave the source ahead of the world`,
+      )
+    }
+    const head = await headCommit(repo)
+    if (head !== old.sourceCommit) {
+      throw new SourceError(
+        'source-moved',
+        `${repo} HEAD is ${head.slice(0, 8)} but current was built from ${old.sourceCommit.slice(0, 8)}; rolling back would revert someone else's commit, so commit or discard the difference first`,
+      )
+    }
+    reverted = await revertCommit({ repo, commit: old.sourceCommit })
+    await journal({ at: Date.now(), action: 'source', outcome: 'switched', commit: reverted })
+    const nextTarget: WorldRef = { ...target, sourceCommit: reverted }
     await stopHostd()
-    const swapped: SupervisorState = { ...state, current: target, previous: old }
+    const swapped: SupervisorState = { ...state, current: nextTarget, previous: old }
     await writeSupervisorState(home, swapped)
     state = swapped
     try {
-      await boot({ hostdEntry: target.hostdEntry, home, releaseId: target.releaseId, port: hostdPort, url: hostdUrl, role: 'current' })
-      await journal({ at: Date.now(), action: 'rollback', outcome: 'switched', from: old.releaseId, to: target.releaseId })
-      return { current: target, previous: old }
+      await boot({ hostdEntry: nextTarget.hostdEntry, home, releaseId: nextTarget.releaseId, port: hostdPort, url: hostdUrl, role: 'current' })
+      await journal({ at: Date.now(), action: 'rollback', outcome: 'switched', from: old.releaseId, to: nextTarget.releaseId })
+      return { current: nextTarget, previous: old, commit: reverted }
     } catch (error) {
       const failure = error instanceof Error ? error.message : String(error)
-      await journal({ at: Date.now(), action: 'rollback', outcome: 'failed', from: old.releaseId, to: target.releaseId, error: failure })
-      const reverted: SupervisorState = { ...state, current: old, previous: target }
-      await writeSupervisorState(home, reverted)
-      state = reverted
+      await journal({ at: Date.now(), action: 'rollback', outcome: 'failed', from: old.releaseId, to: nextTarget.releaseId, error: failure })
+      const unswapped: SupervisorState = { ...state, current: old, previous: target }
+      await writeSupervisorState(home, unswapped)
+      state = unswapped
+      let undo: string | undefined
+      try {
+        await revertCommit({ repo, commit: reverted })
+      } catch (undoError) {
+        undo = undoError instanceof Error ? undoError.message : String(undoError)
+      }
       try {
         await boot({ hostdEntry: old.hostdEntry, home, releaseId: old.releaseId, port: hostdPort, url: hostdUrl, role: 'current' })
       } catch (restartError) {
         const restartFailure = restartError instanceof Error ? restartError.message : String(restartError)
-        await journal({ at: Date.now(), action: 'rollback', outcome: 'failed', from: target.releaseId, to: old.releaseId, error: restartFailure })
+        await journal({ at: Date.now(), action: 'rollback', outcome: 'failed', from: nextTarget.releaseId, to: old.releaseId, error: restartFailure })
         throw new SupervisorError(
           'boot-failed',
-          `rollback to ${target.releaseId.slice(0, 8)} failed (${failure}) and the previous world could not be restarted (${restartFailure})`,
+          `rollback to ${nextTarget.releaseId.slice(0, 8)} failed (${failure}) and the previous world could not be restarted (${restartFailure}); source ${undo === undefined ? 'was restored' : `could not be restored: ${undo}`}`,
         )
       }
       throw new SupervisorError(
         'boot-failed',
-        `rollback to ${target.releaseId.slice(0, 8)} failed: ${failure}; current pointer was restored to ${old.releaseId.slice(0, 8)}`,
+        `rollback to ${nextTarget.releaseId.slice(0, 8)} failed: ${failure}; current pointer was restored to ${old.releaseId.slice(0, 8)} and source ${undo === undefined ? 'was restored' : `could not be restored: ${undo}`}`,
       )
     }
   })
@@ -1528,18 +1749,20 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
         const body = await readBody(request)
         const fromWorktree = body.fromWorktree
         const from = body.from
+        const explicitCommit = typeof body.commit === 'string' && body.commit !== '' ? body.commit : undefined
         if (typeof fromWorktree === 'string' && fromWorktree !== '') {
           const built = await buildFromWorktree(fromWorktree, 'world')
-          sendJson(response, 200, {
-            build: built,
-            candidate: await createCandidate({ from: built.artifactDir }),
-          })
+          const commit = explicitCommit ?? await commitWorktreeIfDirty(await worktreeEntry(fromWorktree), 'candidate: staged from a worktree')
+          sendJson(response, 200, { build: built, candidate: await createCandidate({ from: built.artifactDir, commit }) })
           return
         }
         if (typeof from !== 'string' || from === '') {
           throw new SupervisorError('invalid-request', 'candidate needs from: <artifact-dir> or fromWorktree: <id|path>')
         }
-        sendJson(response, 200, { candidate: await createCandidate({ from }) })
+        if (explicitCommit === undefined) {
+          throw new SupervisorError('invalid-request', 'candidate from an artifact needs commit: <sha>; without it keep cannot land the source')
+        }
+        sendJson(response, 200, { candidate: await createCandidate({ from, commit: explicitCommit }) })
         return
       }
       if (path === '/self-modify' && method === 'POST') {
@@ -1559,7 +1782,9 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
         })
         sendJson(response, 200, {
           worktree: { id: result.worktree.id, branch: result.worktree.branch, path: result.worktree.path },
+          commit: result.commit,
           kind: result.kind,
+          paths: result.paths,
           build: result.build,
           candidate: result.candidate,
           selection: result.selection,
@@ -1585,7 +1810,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
         if (typeof fromWorktree !== 'string' || fromWorktree === '') {
           throw new BuildError('build-invalid-request', 'build needs fromWorktree: <id|path>')
         }
-        const kind = body.kind === 'world' ? 'world' : 'shell'
+        const kind = body.kind === 'world' || body.kind === 'full' ? body.kind : 'shell'
         sendJson(response, 200, { build: await buildFromWorktree(fromWorktree, kind) })
         return
       }
@@ -1621,16 +1846,21 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
       if (path === '/candidate-shell' && method === 'POST') {
         const body = await readBody(request)
         const fromWorktree = body.fromWorktree
+        const explicitCommit = typeof body.commit === 'string' && body.commit !== '' ? body.commit : undefined
         if (typeof fromWorktree === 'string' && fromWorktree !== '') {
           const built = await buildFromWorktree(fromWorktree, 'shell')
-          sendJson(response, 200, { build: built, candidate: await createShellCandidate({ from: built.artifactDir }) })
+          const commit = explicitCommit ?? await commitWorktreeIfDirty(await worktreeEntry(fromWorktree), 'candidate: staged from a worktree')
+          sendJson(response, 200, { build: built, candidate: await createShellCandidate({ from: built.artifactDir, commit }) })
           return
         }
         const from = body.from
         if (typeof from !== 'string' || from === '') {
           throw new SupervisorError('invalid-request', 'candidate-shell needs from: <artifact-dir> or fromWorktree: <id|path>')
         }
-        sendJson(response, 200, { candidate: await createShellCandidate({ from }) })
+        if (explicitCommit === undefined) {
+          throw new SupervisorError('invalid-request', 'candidate-shell from an artifact needs commit: <sha>; without it keep cannot land the source')
+        }
+        sendJson(response, 200, { candidate: await createShellCandidate({ from, commit: explicitCommit }) })
         return
       }
       if (path === '/candidate/keep' && method === 'POST') {
@@ -1645,9 +1875,6 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
       if (path === '/rollback' && method === 'POST') {
         sendJson(response, 200, await rollback())
         return
-      }
-      if (path === '/keep' && method === 'POST') {
-        throw new SupervisorError('keep-not-implemented', 'world keep is managed by /candidate/keep; nothing was changed')
       }
       if (path === '/shutdown' && method === 'POST') {
         sendJson(response, 200, { closing: true })
@@ -1726,9 +1953,6 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     keepCandidate,
     cancelCandidate,
     rollback,
-    keep: () => {
-      throw new SupervisorError('keep-not-implemented', 'world keep is managed by keepCandidate(); nothing was changed')
-    },
     shutdown,
     controlServer,
   }

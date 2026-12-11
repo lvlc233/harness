@@ -40,6 +40,7 @@ async function git(args: readonly string[], cwd?: string): Promise<string> {
 async function makeRepo(): Promise<string> {
   const repo = await mkdtemp(join(tmpdir(), 'worktree-repo-'))
   await git(['init', '-q'], repo)
+  await writeFile(join(repo, '.gitignore'), 'node_modules/\ndist/\n', 'utf8')
   await git(['config', 'user.email', 'worker@example.com'], repo)
   await git(['config', 'user.name', 'worker'], repo)
   await git(['config', 'core.autocrlf', 'false'], repo)
@@ -49,6 +50,16 @@ async function makeRepo(): Promise<string> {
   await git(['add', '.'], repo)
   await git(['commit', '-q', '-m', 'initial'], repo)
   return repo
+}
+
+/**
+ * 造一条空提交，作为候选 artifact 的源码来源。
+ * @param repo - 仓库目录。
+ * @returns 提交 sha。
+ */
+async function stageCommit(repo: string): Promise<string> {
+  await git(['commit', '-q', '--allow-empty', '-m', 'candidate artifact'], repo)
+  return (await git(['rev-parse', 'HEAD'], repo)).trim()
 }
 
 /**
@@ -84,6 +95,11 @@ const server = createServer((request, response) => {
   if (request.method === 'GET' && request.url === '/api/status') {
     response.writeHead(200, { 'content-type': 'application/json' })
     response.end(JSON.stringify({ sessionId: 'fixture', home, accepting: true }))
+    return
+  }
+  if (request.method === 'GET' && request.url === '/api/sessions') {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ sessions: [] }))
     return
   }
   response.writeHead(404)
@@ -146,6 +162,8 @@ async function launch(dirs: { home: string; releaseRoot: string; candidateRoot: 
     releaseRoot: dirs.releaseRoot,
     candidateRoot: dirs.candidateRoot,
     repo: dirs.repo,
+    // 这些用例验证候选与指针；夹具仓库没有 tsconfig，类型检查由门槛自己的用例覆盖。
+    keepGate: async () => [],
     controlPort,
     hostdPort,
     candidatePort,
@@ -343,7 +361,7 @@ test('a broken candidate never switches or breaks the running current', async ()
     assert.equal((await fetch(`http://127.0.0.1:${hostdPort}/api/status`)).status, 200)
 
     // 坏代码构建出来的 world 候选（hostd 语法错）启动失败：不切。
-    const broken = await control(controlPort, '/candidate', 'POST', { from: brokenHostd })
+    const broken = await control(controlPort, '/candidate', 'POST', { from: brokenHostd, commit: await stageCommit(repo) })
     assert.notEqual(broken.status, 200)
     assert.equal(broken.body.error.code, 'boot-failed')
     const afterBroken = await control(controlPort, '/status')
@@ -352,7 +370,7 @@ test('a broken candidate never switches or breaks the running current', async ()
     assert.equal(afterBroken.body.hostd.health, 'healthy')
 
     // 修好之后的壳候选可以 keep，再 rollback 回来；live home 不动。
-    const shellCandidate = await control(controlPort, '/candidate-shell', 'POST', { from: worldB })
+    const shellCandidate = await control(controlPort, '/candidate-shell', 'POST', { from: worldB, commit: await stageCommit(repo) })
     assert.equal(shellCandidate.status, 200)
     const kept = await control(controlPort, '/candidate/keep', 'POST', {})
     assert.equal(kept.status, 200)

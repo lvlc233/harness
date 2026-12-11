@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/tool-self-modify` declares three tools on `ctx.tools` — `self_modify`, `self_modify_keep`, and `self_modify_cancel` — that drive the supervisor's control plane at `HARNESS_SUPERVISOR_URL` over HTTP. It writes no code itself: `self_modify` posts an instruction, the supervisor builds a candidate worktree and a candidate, and the parent agent inspects the preview URL, then keeps or cancels that candidate. Without `HARNESS_SUPERVISOR_URL` the tools are not declared at all, so a standalone host never advertises a control plane it does not have.
+`@new-harness/tool-self-modify` declares three tools on `ctx.tools` — `self_modify`, `self_modify_keep`, and `self_modify_cancel` — that drive the supervisor's control plane at `HARNESS_SUPERVISOR_URL` over HTTP. It writes no code itself: `self_modify` posts an instruction, the supervisor commits the candidate worktree, builds a candidate from that commit, and the parent agent inspects the preview URL, then keeps or cancels that candidate. Keep runs the supervisor's gate and lands the commit into the live branch before switching the pointer; a change that produces no artifact (docs, tests, scripts) is landed immediately and returns `kind: "source"`. Without `HARNESS_SUPERVISOR_URL` the tools are not declared at all, so a standalone host never advertises a control plane it does not have.
 
 ## Table of Contents
 
@@ -33,7 +33,7 @@ new SelfModifyTool(ctx, { selection: { provider: 'deepseek', model: 'deepseek-ch
 
 `selection` is only a default for the child agent; both `provider` and `model` can be overridden per `self_modify` call. `hostd` mounts the tools only when it is itself supervised (`HARNESS_SUPERVISOR_URL` is set), and logs a mount failure instead of hiding it.
 
-`self_modify` takes `{ instruction, label?, provider?, model? }` and returns JSON with `outcome: "candidate-ready"`, the worktree id, the candidate id, `previewUrl`, and — for a `world` candidate — `hostdUrl`. `self_modify_keep` and `self_modify_cancel` take `{}`.
+`self_modify` takes `{ instruction, label?, provider?, model? }` and returns JSON with `outcome: "candidate-ready"`, the worktree id, the candidate kind (`world`, `shell` or `full`), the candidate id, `previewUrl`, and — for a `world` or `full` candidate — `hostdUrl`. When the child only changed files that produce no artifact it returns `outcome: "source-landed"` with the landed commit instead. `self_modify_keep` and `self_modify_cancel` take `{}`.
 
 ## Understand the implementation
 
@@ -65,7 +65,7 @@ When the retries run out, the tool reports `cannot reach supervisor at <url> aft
 
 ### What the model sees
 
-Three tool descriptions: `self_modify` explains that it works in an isolated candidate worktree, does not touch the live workspace, and must be followed by `self_modify_keep` or `self_modify_cancel`. Its result is JSON, so the model reads `previewUrl`/`hostdUrl` and decides the next call.
+Three tool descriptions: `self_modify` explains that it works in an isolated candidate worktree, that the live workspace and live branch stay untouched until `self_modify_keep`, and that it must be followed by `self_modify_keep` or `self_modify_cancel`. Its result is JSON, so the model reads `previewUrl`/`hostdUrl` and decides the next call.
 
 ### Token effect
 

@@ -12,11 +12,13 @@
  */
 
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { createServer } from 'node:net'
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { promisify } from 'node:util'
 import { ensureHomeIdentity } from '@new-harness/home-paths'
 import { bootstrapSupervisor, describeRelease, readSupervisorState, startSupervisor } from '../src/supervisor.ts'
 import type { Supervisor } from '../src/supervisor.ts'
@@ -53,6 +55,7 @@ const server = createServer((request, response) => {
     send(200, { sessionId: 'fixture', home, accepting: true })
     return
   }
+  if (request.method === 'GET' && request.url === '/api/sessions') { send(200, { sessions: [] }); return }
   send(404, { error: 'not found' })
 })
 server.listen(port, '127.0.0.1', () => process.stdout.write('fixture hostd listening on ' + port + '\\n'))
@@ -107,6 +110,45 @@ async function makeDirs(prefix: string): Promise<{ home: string; releaseRoot: st
   }
 }
 
+const run = promisify(execFile)
+
+/**
+ * 跑一次 git。
+ * @param args - 参数。
+ * @param cwd - 仓库目录。
+ * @returns 标准输出。
+ */
+async function git(args: readonly string[], cwd: string): Promise<string> {
+  const { stdout } = await run('git', ['-C', cwd, ...args], { maxBuffer: 16 * 1024 * 1024, windowsHide: true })
+  return stdout
+}
+
+/**
+ * 造一个临时 git 仓库，带一条初始提交。
+ * @returns 仓库目录。
+ */
+async function makeRepo(): Promise<string> {
+  const repo = await mkdtemp(join(tmpdir(), 'resume-repo-'))
+  await git(['init', '-q'], repo)
+  await git(['config', 'user.email', 'worker@example.com'], repo)
+  await git(['config', 'user.name', 'worker'], repo)
+  await git(['config', 'core.autocrlf', 'false'], repo)
+  await writeFile(join(repo, '.gitignore'), 'node_modules/\ndist/\n', 'utf8')
+  await git(['add', '-A'], repo)
+  await git(['commit', '-q', '-m', 'init'], repo)
+  return repo
+}
+
+/**
+ * 造一条空提交，作为候选 artifact 的源码来源。
+ * @param repo - 仓库目录。
+ * @returns 提交 sha。
+ */
+async function stageCommit(repo: string): Promise<string> {
+  await git(['commit', '-q', '--allow-empty', '-m', 'candidate artifact'], repo)
+  return (await git(['rev-parse', 'HEAD'], repo)).trim()
+}
+
 /**
  * 起一个 supervisor，端口每次新取。
  * @param options - home、release 根与候选根。
@@ -116,12 +158,16 @@ async function launch(options: {
   readonly home: string
   readonly releaseRoot: string
   readonly candidateRoot: string
+  readonly repo: string
 }): Promise<{ supervisor: Supervisor; controlPort: number }> {
   const controlPort = await freePort()
   const supervisor = await startSupervisor({
     home: options.home,
     releaseRoot: options.releaseRoot,
     candidateRoot: options.candidateRoot,
+    repo: options.repo,
+    // 这些用例验证候选恢复，不验证门槛内容；门槛由默认实现自己的用例覆盖。
+    keepGate: async () => [],
     controlPort,
     hostdPort: await freePort(),
     candidatePort: await freePort(),
@@ -159,15 +205,16 @@ async function assertPreviewHealthy(previewUrl: string): Promise<void> {
 }
 
 test('1) world 候选在重启后被恢复：/candidate 非空、候选 hostd 与 preview 健康、keep 可用', async () => {
+  const repo = await makeRepo()
   const { home, releaseRoot, candidateRoot } = await makeDirs('resume-world')
   const worldA = await makeArtifact(releaseRoot, 'world-a', '')
   const worldB = await makeArtifact(releaseRoot, 'world-b', 'candidate hostd content')
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
-  const first = await launch({ home, releaseRoot, candidateRoot })
+  const first = await launch({ home, releaseRoot, candidateRoot, repo })
   let resumed: Supervisor | undefined
   let secondControl = 0
   try {
-    const created = await control(first.controlPort, '/candidate', { from: worldB })
+    const created = await control(first.controlPort, '/candidate', { from: worldB, commit: await stageCommit(repo) })
     assert.equal(created.status, 200, JSON.stringify(created.body))
     const candidate = created.body.candidate as { id: string; previewUrl: string; release: { releaseId: string } }
     await assertPreviewHealthy(candidate.previewUrl)
@@ -180,7 +227,7 @@ test('1) world 候选在重启后被恢复：/candidate 非空、候选 hostd �
     const scratch = join(candidateRoot, candidate.id, 'home')
     await rm(join(candidateRoot, candidate.id), { recursive: true, force: true })
 
-    const restarted = await launch({ home, releaseRoot, candidateRoot })
+    const restarted = await launch({ home, releaseRoot, candidateRoot, repo })
     resumed = restarted.supervisor
     secondControl = restarted.controlPort
 
@@ -221,22 +268,23 @@ test('1) world 候选在重启后被恢复：/candidate 非空、候选 hostd �
 })
 
 test('2) shell 候选在重启后被恢复：只读 preview 健康、cancel 可用、current 不动', async () => {
+  const repo = await makeRepo()
   const { home, releaseRoot, candidateRoot } = await makeDirs('resume-shell')
   const shellA = await makeArtifact(releaseRoot, 'shell-a', '')
   // 与 shell-a 只差 shell 内容：hostd/schema/buildRuntime 完全一致。
   const shellB = await makeArtifact(releaseRoot, 'shell-b', '')
   await bootstrapSupervisor({ home, from: shellA, releaseRoot })
-  const first = await launch({ home, releaseRoot, candidateRoot })
+  const first = await launch({ home, releaseRoot, candidateRoot, repo })
   let resumed: Supervisor | undefined
   try {
-    const created = await control(first.controlPort, '/candidate-shell', { from: shellB })
+    const created = await control(first.controlPort, '/candidate-shell', { from: shellB, commit: await stageCommit(repo) })
     assert.equal(created.status, 200, JSON.stringify(created.body))
     const candidate = created.body.candidate as { id: string; kind: string; previewUrl: string }
     assert.equal(candidate.kind, 'shell')
     await assertPreviewHealthy(candidate.previewUrl)
 
     await first.supervisor.shutdown()
-    const restarted = await launch({ home, releaseRoot, candidateRoot })
+    const restarted = await launch({ home, releaseRoot, candidateRoot, repo })
     resumed = restarted.supervisor
 
     const afterRestart = await control(restarted.controlPort, '/candidate')
@@ -262,14 +310,15 @@ test('2) shell 候选在重启后被恢复：只读 preview 健康、cancel 可�
 })
 
 test('3) artifact 丢失时候选无法恢复：明确清理、记 candidate-recovery-failed、删 scratch', async () => {
+  const repo = await makeRepo()
   const { home, releaseRoot, candidateRoot } = await makeDirs('resume-fail')
   const worldA = await makeArtifact(releaseRoot, 'world-a', '')
   const worldB = await makeArtifact(releaseRoot, 'world-b', 'candidate hostd content')
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
-  const first = await launch({ home, releaseRoot, candidateRoot })
+  const first = await launch({ home, releaseRoot, candidateRoot, repo })
   let resumed: Supervisor | undefined
   try {
-    const created = await control(first.controlPort, '/candidate', { from: worldB })
+    const created = await control(first.controlPort, '/candidate', { from: worldB, commit: await stageCommit(repo) })
     assert.equal(created.status, 200)
     const candidate = created.body.candidate as { id: string; release: { directory: string } }
     const scratch = join(candidateRoot, candidate.id, 'home')
@@ -279,7 +328,7 @@ test('3) artifact 丢失时候选无法恢复：明确清理、记 candidate-rec
     // 候选 artifact 被外力删掉：恢复必须失败并清理。
     await rm(candidate.release.directory, { recursive: true, force: true })
 
-    const restarted = await launch({ home, releaseRoot, candidateRoot })
+    const restarted = await launch({ home, releaseRoot, candidateRoot, repo })
     resumed = restarted.supervisor
     const afterRestart = await control(restarted.controlPort, '/candidate')
     assert.equal(afterRestart.body.candidate, null)
@@ -304,20 +353,21 @@ test('3) artifact 丢失时候选无法恢复：明确清理、记 candidate-rec
 })
 
 test('4) 重启恢复不重复建候选：服务端拒绝第二个候选，状态里只有一个', async () => {
+  const repo = await makeRepo()
   const { home, releaseRoot, candidateRoot } = await makeDirs('resume-single')
   const worldA = await makeArtifact(releaseRoot, 'world-a', '')
   const worldB = await makeArtifact(releaseRoot, 'world-b', 'candidate hostd content')
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
-  const first = await launch({ home, releaseRoot, candidateRoot })
+  const first = await launch({ home, releaseRoot, candidateRoot, repo })
   let resumed: Supervisor | undefined
   try {
-    const created = await control(first.controlPort, '/candidate', { from: worldB })
+    const created = await control(first.controlPort, '/candidate', { from: worldB, commit: await stageCommit(repo) })
     assert.equal(created.status, 200)
     await first.supervisor.shutdown()
-    const restarted = await launch({ home, releaseRoot, candidateRoot })
+    const restarted = await launch({ home, releaseRoot, candidateRoot, repo })
     resumed = restarted.supervisor
 
-    const again = await control(restarted.controlPort, '/candidate', { from: worldB })
+    const again = await control(restarted.controlPort, '/candidate', { from: worldB, commit: await stageCommit(repo) })
     assert.equal(again.status, 409)
     assert.equal(again.body.error.code, 'candidate-exists')
     const state = JSON.parse(await readFile(join(home, 'supervisor', 'state.json'), 'utf8')) as {

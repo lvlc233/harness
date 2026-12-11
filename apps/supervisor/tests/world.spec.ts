@@ -41,6 +41,7 @@ const marker = '${marker}'
 const server = createServer((request, response) => {
   const send = (status: number, body: unknown) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
   if (request.method === 'GET' && request.url === '/api/status') { send(200, { sessionId: 'candidate-hostd', home, marker, pkg: exampleMarker, accepting: true }); return }
+  if (request.method === 'GET' && request.url === '/api/sessions') { send(200, { sessions: [] }); return }
   send(404, { error: 'not found' })
 })
 server.listen(port, '127.0.0.1', () => process.stdout.write('fixture candidate hostd listening\\n'))
@@ -65,6 +66,7 @@ function packageSource(marker: string): string {
 async function makeHostdRepo(marker = 'hostd-v1', pkgMarker = 'pkg-v1'): Promise<string> {
   const repo = await mkdtemp(join(tmpdir(), 'pkg-repo-'))
   await git(['init', '-q'], repo)
+  await writeFile(join(repo, '.gitignore'), 'node_modules/\ndist/\n', 'utf8')
   await git(['config', 'user.email', 'worker@example.com'], repo)
   await git(['config', 'user.name', 'worker'], repo)
   await git(['config', 'core.autocrlf', 'false'], repo)
@@ -102,6 +104,7 @@ const home = args[args.indexOf('--home') + 1]
 const server = createServer((request, response) => {
   const send = (status, body) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
   if (request.method === 'GET' && request.url === '/api/status') { send(200, { sessionId: 'current-hostd', home, marker: '${hostdMarker}', accepting: true }); return }
+  if (request.method === 'GET' && request.url === '/api/sessions') { send(200, { sessions: [] }); return }
   send(404, { error: 'not found' })
 })
 server.listen(port, '127.0.0.1', () => process.stdout.write('current fixture hostd listening\\n'))
@@ -229,6 +232,8 @@ test('worktree package → candidate → keep the artifact → rollback; live ho
     releaseRoot: artifactRoot,
     candidateRoot,
     repo,
+    // 这些用例验证候选与源码落回；夹具仓库没有 tsconfig，类型检查由门槛自己的用例覆盖。
+    keepGate: async () => [],
     controlPort,
     hostdPort,
     candidatePort: await freePort(),

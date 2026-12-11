@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import test from 'node:test'
 import { ensureHomeIdentity } from '@new-harness/home-paths'
-import { buildShellArtifact, BuildError } from '../src/build.ts'
+import { buildFullArtifact, buildShellArtifact, BuildError } from '../src/build.ts'
 import { createWorktree } from '../src/worktree.ts'
 import { bootstrapSupervisor, startSupervisor } from '../src/supervisor.ts'
 import type { Supervisor } from '../src/supervisor.ts'
@@ -57,6 +57,7 @@ console.log('built ' + marker)
 async function makeBuildRepo(): Promise<string> {
   const repo = await mkdtemp(join(tmpdir(), 'build-repo-'))
   await git(['init', '-q'], repo)
+  await writeFile(join(repo, '.gitignore'), 'node_modules/\ndist/\n', 'utf8')
   await git(['config', 'user.email', 'worker@example.com'], repo)
   await git(['config', 'user.name', 'worker'], repo)
   await git(['config', 'core.autocrlf', 'false'], repo)
@@ -86,6 +87,7 @@ const home = args[args.indexOf('--home') + 1]
 const server = createServer((request, response) => {
   const send = (status, body) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
   if (request.method === 'GET' && request.url === '/api/status') { send(200, { sessionId: 'fixture', home, accepting: true }); return }
+  if (request.method === 'GET' && request.url === '/api/sessions') { send(200, { sessions: [] }); return }
   send(404, { error: 'not found' })
 })
 server.listen(port, '127.0.0.1', () => process.stdout.write('fixture hostd listening on ' + port + '\\n'))
@@ -174,7 +176,6 @@ test('build turns a worktree into a shell-only artifact with stable deps', async
       timeoutMs: 20_000,
       nodeModulesSource: modules,
     })
-    assert.equal(built.sameShell, false)
     const identity = await readReleaseIdentity(built.artifactDir)
     assert.equal(identity.content.hostd, currentIdentity.content.hostd)
     assert.equal(identity.content.schema, currentIdentity.content.schema)
@@ -188,6 +189,58 @@ test('build turns a worktree into a shell-only artifact with stable deps', async
     // 构建只写候选与 artifact：live repo 干净，live node_modules 未被替换。
     assert.equal(await git(['status', '--porcelain'], repo), '')
     assert.equal(await readFile(join(modules, 'stable-marker.txt'), 'utf8'), 'stable-deps\n')
+  } finally {
+    await rm(home, { recursive: true, force: true })
+    await rm(repo, { recursive: true, force: true })
+    await rm(artifactRoot, { recursive: true, force: true })
+    await rm(modules, { recursive: true, force: true })
+  }
+})
+
+test('a change touching hostd and the shell builds one artifact from the same worktree', async () => {
+  const repo = await makeBuildRepo()
+  // 混合改动的仓库：同时有 hostd 入口与 workspace 包，壳由 build.mjs 产出。
+  await mkdir(join(repo, 'apps', 'hostd', 'src'), { recursive: true })
+  await writeFile(join(repo, 'apps', 'hostd', 'src', 'bin.ts'), 'export const marker = "hostd-old"\n', 'utf8')
+  await mkdir(join(repo, 'packages', 'demo', 'demo', 'src'), { recursive: true })
+  await writeFile(join(repo, 'packages', 'demo', 'demo', 'package.json'), JSON.stringify({
+    name: '@new-harness/demo',
+    version: '0.0.0',
+    type: 'module',
+    main: 'src/index.ts',
+  }), 'utf8')
+  await writeFile(join(repo, 'packages', 'demo', 'demo', 'src', 'index.ts'), 'export const demo = "old"\n', 'utf8')
+  await git(['add', '.'], repo)
+  await git(['commit', '-q', '-m', 'mixed fixture'], repo)
+
+  const home = await mkdtemp(join(tmpdir(), 'build-full-home-'))
+  const artifactRoot = await mkdtemp(join(tmpdir(), 'build-full-current-'))
+  const modules = await makeStableModules()
+  const current = await makeCurrentArtifact(artifactRoot)
+  const currentIdentity = await readReleaseIdentity(current)
+  try {
+    const entry = await createWorktree({ home, repo, id: 'cand-full' })
+    await writeFile(join(entry.path, 'studio.txt'), 'mixed-shell\n', 'utf8')
+    await writeFile(join(entry.path, 'packages', 'demo', 'demo', 'src', 'index.ts'), 'export const demo = "new"\n', 'utf8')
+    const built = await buildFullArtifact({
+      home,
+      worktree: entry.path,
+      currentArtifact: current,
+      command: ['node', 'build.mjs'],
+      timeoutMs: 20_000,
+      nodeModulesSource: modules,
+      // 夹具 hostd 入口不是真 hostd：装载检查由 world 构建自己的用例覆盖。
+      checkCommand: ['node', '-e', '0'],
+    })
+    const identity = await readReleaseIdentity(built.artifactDir)
+    // 一份 artifact 同时换了世界与壳：两者都来自这个 worktree。
+    assert.notEqual(identity.content.hostd, currentIdentity.content.hostd)
+    assert.notEqual(identity.content.shell, currentIdentity.content.shell)
+    assert.equal(identity.content.schema, currentIdentity.content.schema)
+    assert.match(await readFile(join(built.artifactDir, 'shell', 'index.html'), 'utf8'), /mixed-shell/)
+    assert.match(await readFile(join(built.artifactDir, 'hostd', 'packages', 'demo', 'demo', 'src', 'index.ts'), 'utf8'), /"new"/)
+    const manifest = JSON.parse(await readFile(join(built.artifactDir, 'release.json'), 'utf8')) as { name: string }
+    assert.match(manifest.name, /^full-/)
   } finally {
     await rm(home, { recursive: true, force: true })
     await rm(repo, { recursive: true, force: true })
@@ -335,20 +388,27 @@ test('worktree → build → preview → keep → rollback, and a broken build c
     await writeFile(join(worktreePath, 'studio.txt'), 'edited-by-agent\n', 'utf8')
     const candidate = await control(controlPort, '/candidate-shell', 'POST', { fromWorktree: 'selfmod-e2e' })
     assert.equal(candidate.status, 200, JSON.stringify(candidate.body))
-    assert.equal(candidate.body.build.sameShell, false)
     assert.match(candidate.body.build.releaseId, /^[0-9a-f]{16,}$/)
     const previewUrl = candidate.body.candidate.previewUrl as string
     const preview = await fetch(previewUrl + '/')
     assert.match(await preview.text(), /edited-by-agent/)
 
     const kept = await control(controlPort, '/candidate/keep', 'POST', {})
-    assert.equal(kept.status, 200)
+    assert.equal(kept.status, 200, JSON.stringify(kept.body))
     assert.equal(kept.body.current.releaseId, candidate.body.build.releaseId)
+    // keep 把源码落回：HEAD 前进到候选提交，current 的 sourceCommit 就是它。
+    const committed = await git(['rev-parse', 'HEAD'], repo)
+    assert.equal(kept.body.current.sourceCommit, committed.trim())
+    assert.equal(await git(['status', '--porcelain'], repo), '')
     assert.match(await (await fetch(web.url + '/')).text(), /edited-by-agent/)
     assert.equal((await control(controlPort, '/status')).body.hostd.pid, hostdPid)
 
     const rolled = await control(controlPort, '/rollback', 'POST', {})
-    assert.equal(rolled.status, 200)
+    assert.equal(rolled.status, 200, JSON.stringify(rolled.body))
+    // rollback 用一条 revert 提交把源码退回去，指针一起回去。
+    assert.equal(rolled.body.commit, (await git(['rev-parse', 'HEAD'], repo)).trim())
+    assert.match(await git(['log', '--oneline', '-1'], repo), /Revert/)
+    assert.equal(await (await readFile(join(repo, 'studio.txt'), 'utf8')), 'old-shell\n')
     assert.match(await (await fetch(web.url + '/')).text(), /old-shell/)
     // rollback 用 live home 重启 hostd；失败候选不该再动它。
     const pidAfterRollback = (await control(controlPort, '/status')).body.hostd.pid as number

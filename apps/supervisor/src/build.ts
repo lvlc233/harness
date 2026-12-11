@@ -2,9 +2,16 @@
  * Build service：把候选 worktree 的源码构建成 release artifact。
  *
  * 只读候选源码，产物写到 `<home>/artifacts/<id>`；live/current 一个字节都不写。
- * artifact 里的 hostd / schema / bundle / buildRuntime 从 current artifact 复制
- * （候选只改壳），壳用 worktree 里构建出来的 dist。node_modules 用指向 live
- * node_modules 的稳定链接，candidate 里被改过的依赖不会成为身份。
+ * 三种构建各自决定哪几部分来自源码：
+ *
+ * - world：hostd（apps/hostd + packages）来自源码，壳/schema/bundle/buildRuntime 从
+ *   current 复制；
+ * - shell：只有壳 dist 来自源码，其余从 current 复制；
+ * - full：hostd 与壳都来自同一个 worktree（同一次提交），用于一次改动同时碰到
+ *   apps/hostd 或 packages 与 apps/studio。
+ *
+ * 构建前先在 worktree 里构建壳（需要时）并检查 hostd 入口能装载；artifact 的身份由
+ * 内容哈希复核，不是候选自报。
  *
  * 失败一律明确：构建命令失败、超时、产物缺失、身份不符、worktree 不在候选根里。
  *
@@ -95,12 +102,16 @@ export interface BuildWorldRequest {
   /** 时钟；缺省 Date.now。 */
   readonly now?: () => number
   /**
-   * 允许 hostd 内容与 current 相同。
-   *
-   * 普通 build 用它判断“没有可迭代的 world”，因此默认拒绝；rollout 要把
-   * “构建出来与 current 相同”当成“world 没变”而不是失败，才显式打开。
+   * 壳内容来源：给出 worktree 里的 dist 目录时，artifact 的壳用这份构建产物，
+   * 与 hostd 同源（一次提交同时改了世界与壳）；省略时壳从 current 复制。
    */
-  readonly allowSameHostd?: boolean
+  readonly shellDist?: string
+}
+
+/** 一次 full（hostd + 壳）构建请求：两份内容都来自同一个 worktree。 */
+export interface BuildFullRequest extends BuildArtifactRequest {
+  /** 构建前检查命令；缺省用稳定 tsx 装载候选 hostd 入口。 */
+  readonly checkCommand?: readonly string[]
 }
 
 /** 一次构建的结果。 */
@@ -117,10 +128,6 @@ export interface BuildArtifactResult {
   readonly durationMs: number
   /** 构建输出末尾若干行。 */
   readonly logTail: readonly string[]
-  /** 壳内容是否与 current 完全相同（相同则不是有效候选）。 */
-  readonly sameShell: boolean
-  /** 构建出的 hostd 内容是否与 current 相同；只有 allowSameHostd 请求填这个字段。 */
-  readonly sameHostd?: boolean
 }
 
 /** 默认构建超时：180 秒。 */
@@ -417,7 +424,10 @@ export async function buildWorldArtifact(request: BuildWorldRequest): Promise<Bu
       filter: (source: string) => !source.includes(`${sep}node_modules`) && !source.includes(`${sep}.git`),
     })
     await cp(join(currentArtifact, currentManifest.schema), join(artifactDir, 'schema'), { recursive: true })
-    await cp(join(currentArtifact, currentManifest.shell), join(artifactDir, 'shell'), { recursive: true })
+    const shellSource = request.shellDist === undefined
+      ? join(currentArtifact, currentManifest.shell)
+      : resolve(request.shellDist)
+    await cp(shellSource, join(artifactDir, 'shell'), { recursive: true })
     for (const bundlePath of currentManifest.bundle) {
       await cp(join(currentArtifact, bundlePath), join(artifactDir, bundlePath), { recursive: true })
     }
@@ -463,7 +473,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { child.kill(sig)
       )
     }
     const manifest: ReleaseManifest = {
-      name: `world-${id}`,
+      name: `${request.shellDist === undefined ? 'world' : 'full'}-${id}`,
       hostd: 'hostd',
       hostdEntry: HOSTD_LAUNCHER,
       shell: 'shell',
@@ -483,10 +493,13 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { child.kill(sig)
       )
     }
     const sameHostd = identity.content.hostd === currentIdentity.content.hostd
-    if (sameHostd && request.allowSameHostd !== true) {
+    const sameShell = identity.content.shell === currentIdentity.content.shell
+    if (sameHostd && sameShell) {
       throw new BuildError(
         'identity-mismatch',
-        'built world artifact has the same hostd content as current; nothing to iterate on',
+        request.shellDist === undefined
+          ? 'built world artifact has the same hostd content as current; nothing to iterate on'
+          : 'built artifact has the same hostd and shell content as current; nothing to iterate on',
       )
     }
     return {
@@ -496,8 +509,6 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { child.kill(sig)
       manifest,
       durationMs: (request.now ?? Date.now)() - started,
       logTail: Object.freeze(tailOf(check.output)),
-      sameShell: identity.content.shell === currentIdentity.content.shell,
-      ...(request.allowSameHostd === true ? { sameHostd } : {}),
     }
   } catch (error) {
     await removeLinkedTree(artifactDir)
@@ -507,6 +518,85 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { child.kill(sig)
       `cannot assemble world artifact from ${worktree}: ${error instanceof Error ? error.message : String(error)}`,
     )
   }
+}
+
+/**
+ * 在候选 worktree 里构建壳，返回 dist 目录与构建输出末尾。
+ *
+ * 依赖解析层先换成稳定的 live node_modules，候选里被改过的依赖不参与构建。
+ * @param request - worktree、稳定模块、构建命令与产物目录。
+ * @returns dist 目录与输出末尾。
+ */
+async function buildShellDist(request: {
+  readonly worktree: string
+  readonly stableModules: string
+  readonly command: readonly string[]
+  readonly output: string
+  readonly timeoutMs: number
+  readonly env?: NodeJS.ProcessEnv
+}): Promise<{ readonly dist: string; readonly log: string[] }> {
+  await ensureStableNodeModules(request.worktree, request.stableModules)
+  const build = await runChildProcess(
+    request.worktree,
+    request.command,
+    request.timeoutMs,
+    { ...process.env, ...request.env },
+  )
+  if (build.timedOut) {
+    throw new BuildError(
+      'build-timeout',
+      `build in ${request.worktree} did not finish within ${request.timeoutMs}ms; last output: ${tailOf(build.output, 8).join(' | ')}`,
+    )
+  }
+  if (build.code !== 0) {
+    throw new BuildError(
+      'build-failed',
+      `build in ${request.worktree} failed with exit ${String(build.code)}; last output: ${tailOf(build.output, 12).join(' | ')}`,
+    )
+  }
+  const dist = resolve(request.worktree, request.output)
+  const distIndex = await stat(join(dist, 'index.html')).catch(() => undefined)
+  if (distIndex === undefined || !distIndex.isFile()) {
+    throw new BuildError('artifact-missing', `build in ${request.worktree} produced no ${request.output}/index.html`)
+  }
+  return { dist, log: tailOf(build.output) }
+}
+
+/**
+ * 从同一个 worktree 构建一份 hostd 与壳同源的 artifact。
+ *
+ * 一次提交同时改了 packages/apps/hostd 与 apps/studio 时用它：先在 worktree 里
+ * 构建壳，再按 world 的方式组装 hostd。壳与 hostd 来自同一个提交，所以 keep 之后
+ * 运行的东西与源码是同一份，不需要分两次切换。
+ * @param request - 构建请求。
+ * @returns 构建结果。
+ */
+export async function buildFullArtifact(request: BuildFullRequest): Promise<BuildArtifactResult> {
+  if (request.nodeModulesSource === undefined) {
+    throw new BuildError('build-invalid-request', 'full build needs a stable node_modules source for the artifact dependency layer')
+  }
+  const worktree = resolve(request.worktree)
+  const built = await buildShellDist({
+    worktree,
+    stableModules: resolve(request.nodeModulesSource),
+    command: request.command ?? defaultBuildCommand(),
+    output: request.output ?? DEFAULT_BUILD_OUTPUT,
+    timeoutMs: request.timeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS,
+    ...(request.env === undefined ? {} : { env: request.env }),
+  })
+  return await buildWorldArtifact({
+    home: request.home,
+    worktree,
+    currentArtifact: request.currentArtifact,
+    shellDist: built.dist,
+    nodeModulesSource: request.nodeModulesSource,
+    ...(request.artifactRoot === undefined ? {} : { artifactRoot: request.artifactRoot }),
+    ...(request.worktreeRoot === undefined ? {} : { worktreeRoot: request.worktreeRoot }),
+    ...(request.checkCommand === undefined ? {} : { checkCommand: request.checkCommand }),
+    ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+    ...(request.env === undefined ? {} : { env: request.env }),
+    ...(request.now === undefined ? {} : { now: request.now }),
+  })
 }
 
 /**
@@ -548,28 +638,15 @@ export async function buildShellArtifact(request: BuildArtifactRequest): Promise
     throw new BuildError('build-invalid-request', 'shell build needs a stable node_modules source for the artifact dependency layer')
   }
   const stableModules = resolve(request.nodeModulesSource)
-  await ensureStableNodeModules(worktree, stableModules)
-  const output = request.output ?? DEFAULT_BUILD_OUTPUT
-  const timeoutMs = request.timeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS
-  const command = request.command ?? defaultBuildCommand()
-  const build = await runChildProcess(worktree, command, timeoutMs, { ...process.env, ...request.env })
-  if (build.timedOut) {
-    throw new BuildError(
-      'build-timeout',
-      `build in ${worktree} did not finish within ${timeoutMs}ms; last output: ${tailOf(build.output, 8).join(' | ')}`,
-    )
-  }
-  if (build.code !== 0) {
-    throw new BuildError(
-      'build-failed',
-      `build in ${worktree} failed with exit ${String(build.code)}; last output: ${tailOf(build.output, 12).join(' | ')}`,
-    )
-  }
-  const dist = resolve(worktree, output)
-  const distIndex = await stat(join(dist, 'index.html')).catch(() => undefined)
-  if (distIndex === undefined || !distIndex.isFile()) {
-    throw new BuildError('artifact-missing', `build in ${worktree} produced no ${output}/index.html`)
-  }
+  const built = await buildShellDist({
+    worktree,
+    stableModules,
+    command: request.command ?? defaultBuildCommand(),
+    output: request.output ?? DEFAULT_BUILD_OUTPUT,
+    timeoutMs: request.timeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS,
+    ...(request.env === undefined ? {} : { env: request.env }),
+  })
+  const dist = built.dist
 
   const id = randomUUID().slice(0, 8)
   const artifactsRoot = resolve(request.artifactRoot ?? join(home, 'artifacts'))
@@ -611,8 +688,7 @@ export async function buildShellArtifact(request: BuildArtifactRequest): Promise
       releaseId: identity.releaseId,
       manifest,
       durationMs: (request.now ?? Date.now)() - started,
-      logTail: Object.freeze(tailOf(build.output)),
-      sameShell: identity.content.shell === currentIdentity.content.shell,
+      logTail: Object.freeze(built.log),
     }
   } catch (error) {
     await removeLinkedTree(artifactDir)

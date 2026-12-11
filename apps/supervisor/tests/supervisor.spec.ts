@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { createServer } from 'node:net'
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { promisify } from 'node:util'
 import { ensureHomeIdentity, readHomeIdentity } from '@new-harness/home-paths'
 import {
   SupervisorError,
@@ -14,6 +16,8 @@ import {
   writeSupervisorState,
 } from '../src/supervisor.ts'
 import type { Supervisor } from '../src/supervisor.ts'
+import { KeepGateError } from '../src/gate.ts'
+import type { KeepGate } from '../src/gate.ts'
 
 /**
  * 取一个空闲本地端口。
@@ -26,6 +30,45 @@ async function freePort(): Promise<number> {
   const port = typeof address === 'object' && address !== null ? address.port : 0
   await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()))
   return port
+}
+
+const run = promisify(execFile)
+
+/**
+ * 跑一次 git。
+ * @param args - 参数。
+ * @param cwd - 仓库目录。
+ * @returns 标准输出。
+ */
+async function git(args: readonly string[], cwd: string): Promise<string> {
+  const { stdout } = await run('git', ['-C', cwd, ...args], { maxBuffer: 16 * 1024 * 1024, windowsHide: true })
+  return stdout
+}
+
+/**
+ * 造一个临时 git 仓库，带一条空提交。
+ * @returns 仓库目录。
+ */
+async function makeRepo(): Promise<string> {
+  const repo = await mkdtemp(join(tmpdir(), 'supervisor-repo-'))
+  await git(['init', '-q'], repo)
+  await git(['config', 'user.email', 'worker@example.com'], repo)
+  await git(['config', 'user.name', 'worker'], repo)
+  await git(['config', 'core.autocrlf', 'false'], repo)
+  await writeFile(join(repo, '.gitignore'), 'node_modules/\ndist/\n', 'utf8')
+  await git(['add', '-A'], repo)
+  await git(['commit', '-q', '-m', 'init'], repo)
+  return repo
+}
+
+/**
+ * 造一条空提交，作为候选 artifact 的源码来源。
+ * @param repo - 仓库目录。
+ * @returns 提交 sha。
+ */
+async function stageCommit(repo: string): Promise<string> {
+  await git(['commit', '-q', '--allow-empty', '-m', 'candidate artifact'], repo)
+  return (await git(['rev-parse', 'HEAD'], repo)).trim()
 }
 
 /** 一个 hostd 入口的行为。 */
@@ -72,6 +115,7 @@ setInterval(() => {}, 1000)
     send(200, { sessionId: 'fixture', home, accepting: true })
     return
   }
+  if (request.method === 'GET' && request.url === '/api/sessions') { send(200, { sessions: [] }); return }
   send(404, { error: 'not found' })
 })
 server.listen(port, '127.0.0.1', () => process.stdout.write('fixture hostd listening on ' + port + '\\n'))
@@ -178,7 +222,9 @@ async function launch(options: {
   home: string
   releaseRoot: string
   candidateRoot: string
+  repo: string
   bootTimeoutMs?: number
+  keepGate?: KeepGate
 }): Promise<{ supervisor: Supervisor; controlPort: number; hostdPort: number; candidatePort: number }> {
   const controlPort = await freePort()
   const hostdPort = await freePort()
@@ -188,6 +234,9 @@ async function launch(options: {
     home: options.home,
     releaseRoot: options.releaseRoot,
     candidateRoot: options.candidateRoot,
+    repo: options.repo,
+    // 这些用例验证指针与源码落回，不验证门槛内容；门槛由默认实现自己的用例覆盖。
+    keepGate: options.keepGate ?? (async () => []),
     controlPort,
     hostdPort,
     candidatePort,
@@ -222,13 +271,14 @@ test('bootstrap writes the home identity and refuses a second world pointer', as
 
 test('world candidate runs on an empty scratch home; keep switches the artifact only; rollback returns the previous release', async () => {
   const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-a')
+  const repo = await makeRepo()
   const worldA = await makeArtifact(releaseRoot, 'world-a', 'ok')
   const worldB = await makeArtifact(releaseRoot, 'world-b', 'ok')
   const releaseA = await describeRelease(worldA)
   const releaseB = await describeRelease(worldB)
   await seedHome(home)
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
-  const { supervisor, controlPort, hostdPort } = await launch({ home, releaseRoot, candidateRoot })
+  const { supervisor, controlPort, hostdPort } = await launch({ home, releaseRoot, candidateRoot, repo })
   try {
     const identity = await readHomeIdentity(home)
     const sessionsBefore = await readdir(join(home, 'sessions'))
@@ -238,7 +288,7 @@ test('world candidate runs on an empty scratch home; keep switches the artifact 
     assert.equal(before.body.supervisor.home, home)
     assert.equal(before.body.supervisor.homeId, identity?.homeId)
 
-    const created = await control(controlPort, '/candidate', 'POST', { from: worldB })
+    const created = await control(controlPort, '/candidate', 'POST', { from: worldB, commit: await stageCommit(repo) })
     assert.equal(created.status, 200, JSON.stringify(created.body))
     const candidate = created.body.candidate as { id: string; kind: string; release: { releaseId: string }; url: string }
     assert.equal(candidate.kind, 'world')
@@ -292,15 +342,16 @@ test('world candidate runs on an empty scratch home; keep switches the artifact 
 
 test('cancel stops the candidate and deletes its whole scratch directory; the live home stays untouched', async () => {
   const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-cancel')
+  const repo = await makeRepo()
   const worldA = await makeArtifact(releaseRoot, 'world-a', 'ok')
   const worldB = await makeArtifact(releaseRoot, 'world-b', 'ok')
   const releaseA = await describeRelease(worldA)
   await seedHome(home)
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
-  const { supervisor, controlPort, hostdPort } = await launch({ home, releaseRoot, candidateRoot })
+  const { supervisor, controlPort, hostdPort } = await launch({ home, releaseRoot, candidateRoot, repo })
   try {
     const sessionsBefore = await readdir(join(home, 'sessions'))
-    const created = await control(controlPort, '/candidate', 'POST', { from: worldB })
+    const created = await control(controlPort, '/candidate', 'POST', { from: worldB, commit: await stageCommit(repo) })
     assert.equal(created.status, 200)
     const candidateId = created.body.candidate.id as string
     assert.equal(await stat(join(candidateRoot, candidateId, 'home')).then((info) => info.isDirectory()), true)
@@ -324,22 +375,23 @@ test('cancel stops the candidate and deletes its whole scratch directory; the li
 
 test('candidate failures never switch: schema mismatch, boot failure and scratch-home failure', async () => {
   const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-a-fail')
+  const repo = await makeRepo()
   const worldA = await makeArtifact(releaseRoot, 'world-a', 'ok')
   const schemaB = await makeArtifact(releaseRoot, 'world-schema', 'ok', '{ "schemaVersion": "other" }\n')
   const worldBad = await makeArtifact(releaseRoot, 'world-bad', 'exit')
   const releaseA = await describeRelease(worldA)
   await seedHome(home)
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
-  const { supervisor, controlPort } = await launch({ home, releaseRoot, candidateRoot })
+  const { supervisor, controlPort } = await launch({ home, releaseRoot, candidateRoot, repo })
   try {
-    const mismatch = await control(controlPort, '/candidate', 'POST', { from: schemaB })
+    const mismatch = await control(controlPort, '/candidate', 'POST', { from: schemaB, commit: await stageCommit(repo) })
     assert.notEqual(mismatch.status, 200)
     assert.equal(mismatch.body.error.code, 'schema-mismatch')
     let status = await control(controlPort, '/status')
     assert.equal(status.body.state.candidate, undefined)
     assert.equal(status.body.state.current.releaseId, releaseA.releaseId)
 
-    const bootFail = await control(controlPort, '/candidate', 'POST', { from: worldBad })
+    const bootFail = await control(controlPort, '/candidate', 'POST', { from: worldBad, commit: await stageCommit(repo) })
     assert.notEqual(bootFail.status, 200)
     assert.equal(bootFail.body.error.code, 'boot-failed')
     status = await control(controlPort, '/status')
@@ -356,6 +408,7 @@ test('candidate failures never switch: schema mismatch, boot failure and scratch
 
 test('a scratch home that cannot be created fails the candidate explicitly and keeps the current world', async () => {
   const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-home-fail')
+  const repo = await makeRepo()
   const worldA = await makeArtifact(releaseRoot, 'world-a', 'ok')
   const releaseA = await describeRelease(worldA)
   await seedHome(home)
@@ -363,9 +416,9 @@ test('a scratch home that cannot be created fails the candidate explicitly and k
   // 候选根指向一个文件：scratch home 建不出来。
   const fileRoot = join(candidateRoot, 'not-a-dir')
   await writeFile(fileRoot, 'x', 'utf8')
-  const second = await launch({ home, releaseRoot, candidateRoot: fileRoot })
+  const second = await launch({ home, releaseRoot, candidateRoot: fileRoot, repo })
   try {
-    const failed = await control(second.controlPort, '/candidate', 'POST', { from: worldA })
+    const failed = await control(second.controlPort, '/candidate', 'POST', { from: worldA, commit: await stageCommit(repo) })
     assert.notEqual(failed.status, 200)
     assert.equal(failed.body.error.code, 'candidate-home-failed')
     const state = await control(second.controlPort, '/status')
@@ -382,15 +435,16 @@ test('a scratch home that cannot be created fails the candidate explicitly and k
 
 test('a failed keep restores the pointer and restarts the old release on the live home', async () => {
   const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-a-keepfail')
+  const repo = await makeRepo()
   const worldA = await makeArtifact(releaseRoot, 'world-a', 'ok')
   const worldB = await makeArtifact(releaseRoot, 'world-b', 'ok')
   const releaseA = await describeRelease(worldA)
   await seedHome(home)
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
-  const { supervisor, controlPort, hostdPort } = await launch({ home, releaseRoot, candidateRoot })
+  const { supervisor, controlPort, hostdPort } = await launch({ home, releaseRoot, candidateRoot, repo })
   try {
     const sessionsBefore = await readdir(join(home, 'sessions'))
-    const created = await control(controlPort, '/candidate', 'POST', { from: worldB })
+    const created = await control(controlPort, '/candidate', 'POST', { from: worldB, commit: await stageCommit(repo) })
     assert.equal(created.status, 200, JSON.stringify(created.body))
     const candidateId = created.body.candidate.id as string
     // 候选已经起来了；现在让它的 artifact 拒绝 boot，keep 必须回退指针。
@@ -416,15 +470,57 @@ test('a failed keep restores the pointer and restarts the old release on the liv
   }
 })
 
+test('a keep refused by the gate lands nothing: HEAD, pointer and candidate stay', async () => {
+  const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-a-gatefail')
+  const repo = await makeRepo()
+  const worldA = await makeArtifact(releaseRoot, 'world-a', 'ok')
+  const worldB = await makeArtifact(releaseRoot, 'world-b', 'ok')
+  const releaseA = await describeRelease(worldA)
+  await seedHome(home)
+  await bootstrapSupervisor({ home, from: worldA, releaseRoot })
+  const { supervisor, controlPort } = await launch({
+    home,
+    releaseRoot,
+    candidateRoot,
+    repo,
+    keepGate: async () => {
+      throw new KeepGateError('types', [{ name: 'types', ok: false, detail: 'tsc --noEmit failed on the artifact source' }])
+    },
+  })
+  try {
+    const created = await control(controlPort, '/candidate', 'POST', { from: worldB, commit: await stageCommit(repo) })
+    assert.equal(created.status, 200, JSON.stringify(created.body))
+    const candidateId = created.body.candidate.id as string
+    const headBefore = (await git(['rev-parse', 'HEAD'], repo)).trim()
+
+    const refused = await control(controlPort, '/candidate/keep', 'POST', {})
+    assert.notEqual(refused.status, 200)
+    assert.equal(refused.body.error.code, 'gate-failed')
+    // 门槛挡住的 keep 既不落回源码也不动指针：宁可候选留着，也不让源码与运行版本分叉。
+    assert.equal((await git(['rev-parse', 'HEAD'], repo)).trim(), headBefore)
+    assert.equal((await git(['status', '--porcelain'], repo)).trim(), '')
+    const status = await control(controlPort, '/status')
+    assert.equal(status.body.state.current.releaseId, releaseA.releaseId)
+    assert.equal(status.body.state.candidate?.id, candidateId, 'gate 拒绝时候选要留着，可以 cancel 或重试')
+    assert.equal(status.body.hostd.health, 'healthy')
+  } finally {
+    await supervisor.shutdown()
+    await rm(home, { recursive: true, force: true })
+    await rm(releaseRoot, { recursive: true, force: true })
+    await rm(candidateRoot, { recursive: true, force: true })
+  }
+})
+
 test('boot, fallback, single instance, v2 rejection and bad state still behave', async () => {
   const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-base')
+  const repo = await makeRepo()
   const worldA = await makeArtifact(releaseRoot, 'world-a', 'ok')
   const worldBad = await makeArtifact(releaseRoot, 'world-bad', 'exit')
   const releaseA = await describeRelease(worldA)
   const releaseBad = await describeRelease(worldBad)
   await seedHome(home)
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
-  const { supervisor, controlPort, hostdPort } = await launch({ home, releaseRoot, candidateRoot })
+  const { supervisor, controlPort, hostdPort } = await launch({ home, releaseRoot, candidateRoot, repo })
   try {
     const identity = await readHomeIdentity(home)
     const status = await control(controlPort, '/status')
@@ -454,7 +550,7 @@ test('boot, fallback, single instance, v2 rejection and bad state still behave',
   // fallback：current 是坏 artifact，previous 是好的；两个 world 共用 live home。
   const state = await readSupervisorState(home)
   await writeSupervisorState(home, { ...state!, current: releaseBad, previous: releaseA })
-  const fallback = await launch({ home, releaseRoot, candidateRoot, bootTimeoutMs: 2_000 })
+  const fallback = await launch({ home, releaseRoot, candidateRoot, repo, bootTimeoutMs: 2_000 })
   try {
     const status = await control(fallback.controlPort, '/status')
     assert.equal(status.body.state.current.releaseId, releaseA.releaseId)

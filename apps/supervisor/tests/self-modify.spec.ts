@@ -82,6 +82,7 @@ const home = args[args.indexOf('--home') + 1]
 const server = createServer((request, response) => {
   const send = (status: number, body: unknown) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
   if (request.method === 'GET' && request.url === '/api/status') { send(200, { sessionId: 'candidate-hostd', home, pkg: exampleMarker, accepting: true }); return }
+  if (request.method === 'GET' && request.url === '/api/sessions') { send(200, { sessions: [] }); return }
   send(404, { error: 'not found' })
 })
 server.listen(port, '127.0.0.1', () => process.stdout.write('fixture hostd listening\\n'))
@@ -95,6 +96,7 @@ server.listen(port, '127.0.0.1', () => process.stdout.write('fixture hostd liste
 async function makeRepo(): Promise<string> {
   const repo = await mkdtemp(join(tmpdir(), 'selfmod-model-repo-'))
   await git(['init', '-q'], repo)
+  await writeFile(join(repo, '.gitignore'), 'node_modules/\ndist/\n', 'utf8')
   await git(['config', 'user.email', 'worker@example.com'], repo)
   await git(['config', 'user.name', 'worker'], repo)
   await git(['config', 'core.autocrlf', 'false'], repo)
@@ -135,6 +137,7 @@ const home = args[args.indexOf('--home') + 1]
 const server = createServer((request, response) => {
   const send = (status, body) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
   if (request.method === 'GET' && request.url === '/api/status') { send(200, { sessionId: 'current-hostd', home, pkg: 'pkg-v1', accepting: true }); return }
+  if (request.method === 'GET' && request.url === '/api/sessions') { send(200, { sessions: [] }); return }
   send(404, { error: 'not found' })
 })
 server.listen(port, '127.0.0.1', () => process.stdout.write('current fixture hostd listening\\n'))
@@ -225,6 +228,8 @@ test('self_modify inherits parent provider/model; key stays in env only', async 
     releaseRoot: artifactRoot,
     candidateRoot,
     repo,
+    // 这些用例验证 provider/model 继承与候选生命周期；夹具仓库没有 tsconfig。
+    keepGate: async () => [],
     controlPort,
     hostdPort,
     candidatePort: await freePort(),

@@ -1,9 +1,13 @@
 /**
- * supervisor 的状态与错误词汇：world 指针（只有 artifact）、候选、journal。
+ * supervisor 的状态与错误词汇：world 指针（artifact + 来源提交）、候选、journal。
  *
  * `state.json` 是 supervisor 独占的：current/previous 各是一份 release artifact，
- * candidate 是正在准备的候选。home 只有一个（`<home>`），它的身份在
- * `<home>/home.json`，不在 world 指针里。hostd 与壳都不写这个文件。
+ * 加一个可缺省的 `sourceCommit`——这份 world 是从哪个源码提交构建的。candidate 是
+ * 正在准备的候选。home 只有一个（`<home>`），它的身份在 `<home>/home.json`，
+ * 不在 world 指针里。hostd 与壳都不写这个文件。
+ *
+ * `sourceCommit` 缺失表示来源未知：首个 world 由外部 artifact 装入，不是 supervisor
+ * 从源码构建的。缺失就省略，不编一个提交填进去；下一次从源码 keep 会把它建立起来。
  *
  * @module @new-harness/supervisor/state
  */
@@ -25,6 +29,7 @@ export type SupervisorErrorCode =
   | 'no-current'
   | 'no-previous'
   | 'no-candidate'
+  | 'no-source'
   | 'candidate-exists'
   | 'candidate-not-ready'
   | 'candidate-home-failed'
@@ -34,12 +39,10 @@ export type SupervisorErrorCode =
   | 'self-modify-failed'
   | 'self-modify-timeout'
   | 'self-modify-no-change'
-  | 'self-modify-mixed-change'
-  | 'self-modify-unsupported-change'
+  | 'gate-failed'
   | 'schema-mismatch'
   | 'boot-timeout'
   | 'boot-failed'
-  | 'keep-not-implemented'
   | 'shutting-down'
   | 'invalid-request'
 
@@ -60,10 +63,13 @@ export class SupervisorError extends Error {
 }
 
 /** 状态文件格式；旧格式直接报错，不迁移。 */
-export const SUPERVISOR_STATE_FORMAT = 'harness.supervisor/3'
+export const SUPERVISOR_STATE_FORMAT = 'harness.supervisor/4'
 
-/** 一个 world 就是一份 release artifact；home 不随 world 切换。 */
-export type WorldRef = ReleaseRef
+/** 一个 world 就是一份 release artifact 加上它的源码来源；home 不随 world 切换。 */
+export type WorldRef = ReleaseRef & {
+  /** 这份 world 构建自哪个提交；来源未知（外部装入）时省略。 */
+  readonly sourceCommit?: string
+}
 
 /** 一个候选：world（A，跑在独立的空 scratch home）或 shell（B，只换壳）。 */
 export interface CandidateRef {
@@ -73,6 +79,12 @@ export interface CandidateRef {
   readonly kind: 'world' | 'shell'
   /** 候选的 release artifact。 */
   readonly release: ReleaseRef
+  /**
+   * 候选源码对应的提交；从 artifact 直接装入的候选没有来源，省略。
+   *
+   * keep 靠它把源码落回 live 仓库；没有它就 keep 不了。
+   */
+  readonly commit?: string
   /** 候选 hostd 的健康检查地址。 */
   readonly url: string
   /** 候选 hostd 的端口。 */
@@ -90,15 +102,18 @@ export interface JournalEntry {
   /**
    * 动作。
    *
-   * `candidate-resume` / `candidate-recovery-failed` 记录重启时候选恢复的两种结局。
+   * `candidate-resume` / `candidate-recovery-failed` 记录重启时候选恢复的两种结局；
+   * `source` 记录源码落回与回退（`commit` 是被落回或回退的提交）。
    */
-  readonly action: 'bootstrap' | 'boot' | 'fallback' | 'rollback' | 'hostd-exit' | 'candidate' | 'cancel' | 'keep' | 'build' | 'self-modify' | 'candidate-resume' | 'candidate-recovery-failed'
+  readonly action: 'bootstrap' | 'boot' | 'fallback' | 'rollback' | 'hostd-exit' | 'candidate' | 'cancel' | 'keep' | 'build' | 'self-modify' | 'source' | 'candidate-resume' | 'candidate-recovery-failed'
   /** 结果。 */
   readonly outcome: 'switched' | 'failed'
   /** 换下的 release id；首启与无来源时省略。 */
   readonly from?: string
   /** 目标 release id。 */
   readonly to?: string
+  /** `source` 动作落回或回退的提交。 */
+  readonly commit?: string
   /** 失败说明；成功时省略。 */
   readonly error?: string
 }
@@ -169,12 +184,17 @@ function worldOf(value: unknown, where: string): WorldRef | null {
     throw new SupervisorError('state-invalid', `${where} must be an object or null`)
   }
   const world = value as Record<string, unknown>
+  const sourceCommit = world.sourceCommit
+  if (sourceCommit !== undefined && (typeof sourceCommit !== 'string' || sourceCommit.trim() === '')) {
+    throw new SupervisorError('state-invalid', `${where}.sourceCommit must be a non-empty string when present`)
+  }
   return Object.freeze({
     releaseId: textAt(world.releaseId, `${where}.releaseId`),
     name: textAt(world.name, `${where}.name`),
     directory: textAt(world.directory, `${where}.directory`),
     schema: textAt(world.schema, `${where}.schema`),
     hostdEntry: textAt(world.hostdEntry, `${where}.hostdEntry`),
+    ...(typeof sourceCommit === 'string' ? { sourceCommit } : {}),
   })
 }
 
@@ -203,6 +223,10 @@ function candidateOf(value: unknown): CandidateRef | undefined {
   if (candidate.kind !== 'world' && candidate.kind !== 'shell') {
     throw new SupervisorError('state-invalid', 'state.json.candidate.kind must be world or shell')
   }
+  const commit = candidate.commit
+  if (commit !== undefined && (typeof commit !== 'string' || commit.trim() === '')) {
+    throw new SupervisorError('state-invalid', 'state.json.candidate.commit must be a non-empty string when present')
+  }
   return Object.freeze({
     id: textAt(candidate.id, 'state.json.candidate.id'),
     kind: candidate.kind,
@@ -213,6 +237,7 @@ function candidateOf(value: unknown): CandidateRef | undefined {
       schema: textAt(release.schema, 'state.json.candidate.release.schema'),
       hostdEntry: textAt(release.hostdEntry, 'state.json.candidate.release.hostdEntry'),
     }),
+    ...(typeof commit === 'string' ? { commit } : {}),
     url: textAt(candidate.url, 'state.json.candidate.url'),
     previewUrl: textAt(candidate.previewUrl, 'state.json.candidate.previewUrl'),
     port: candidate.port,
@@ -252,6 +277,12 @@ export async function readSupervisorState(home: string): Promise<SupervisorState
       'state.json uses harness.supervisor/2, where each world carried its own home copy (home/homeId); that format is no longer readable. Delete the old state and bootstrap a fresh one against the single live home.',
     )
   }
+  if (record.format === 'harness.supervisor/3') {
+    throw new SupervisorError(
+      'state-invalid',
+      'state.json uses harness.supervisor/3, which has no sourceCommit on the world pointer, so the running world cannot be tied to a source commit. Bootstrap a fresh state against the single live home and an installed artifact.',
+    )
+  }
   if (record.format !== SUPERVISOR_STATE_FORMAT) {
     throw new SupervisorError('state-invalid', `state.json format must be ${SUPERVISOR_STATE_FORMAT}`)
   }
@@ -264,7 +295,8 @@ export async function readSupervisorState(home: string): Promise<SupervisorState
   }
   // 旧 journal 里的 `discard` 只存在于 harness.supervisor/2；那一版已在上面拒绝，
   // 所以当前格式的 action 集合里不再有它。
-  const actions = ['bootstrap', 'boot', 'fallback', 'rollback', 'hostd-exit', 'candidate', 'cancel', 'keep', 'build', 'self-modify', 'candidate-resume', 'candidate-recovery-failed']
+  const actions = ['bootstrap', 'boot', 'fallback', 'rollback', 'hostd-exit', 'candidate', 'cancel', 'keep', 'build', 'self-modify', 'source', 'candidate-resume', 'candidate-recovery-failed']
+
   const journal: JournalEntry[] = rawJournal.map((entry, index) => {
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
       throw new SupervisorError('state-invalid', `state.json.journal[${index}] must be an object`)
@@ -285,6 +317,7 @@ export async function readSupervisorState(home: string): Promise<SupervisorState
       outcome: item.outcome,
       ...(typeof item.from === 'string' ? { from: item.from } : {}),
       ...(typeof item.to === 'string' ? { to: item.to } : {}),
+      ...(typeof item.commit === 'string' ? { commit: item.commit } : {}),
       ...(typeof item.error === 'string' ? { error: item.error } : {}),
     }
   })

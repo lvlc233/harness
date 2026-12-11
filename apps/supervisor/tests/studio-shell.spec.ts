@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { createServer } from 'node:net'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { promisify } from 'node:util'
 import { ensureHomeIdentity } from '@new-harness/home-paths'
 import {
   bootstrapSupervisor,
@@ -24,6 +26,45 @@ async function freePort(): Promise<number> {
   const port = typeof address === 'object' && address !== null ? address.port : 0
   await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()))
   return port
+}
+
+const run = promisify(execFile)
+
+/**
+ * 跑一次 git。
+ * @param args - 参数。
+ * @param cwd - 仓库目录。
+ * @returns 标准输出。
+ */
+async function git(args: readonly string[], cwd: string): Promise<string> {
+  const { stdout } = await run('git', ['-C', cwd, ...args], { maxBuffer: 16 * 1024 * 1024, windowsHide: true })
+  return stdout
+}
+
+/**
+ * 造一个临时 git 仓库，带一条初始提交。
+ * @returns 仓库目录。
+ */
+async function makeRepo(): Promise<string> {
+  const repo = await mkdtemp(join(tmpdir(), 'studio-shell-repo-'))
+  await git(['init', '-q'], repo)
+  await git(['config', 'user.email', 'worker@example.com'], repo)
+  await git(['config', 'user.name', 'worker'], repo)
+  await git(['config', 'core.autocrlf', 'false'], repo)
+  await writeFile(join(repo, '.gitignore'), 'node_modules/\ndist/\n', 'utf8')
+  await git(['add', '-A'], repo)
+  await git(['commit', '-q', '-m', 'init'], repo)
+  return repo
+}
+
+/**
+ * 造一条空提交，作为候选 artifact 的源码来源。
+ * @param repo - 仓库目录。
+ * @returns 提交 sha。
+ */
+async function stageCommit(repo: string): Promise<string> {
+  await git(['commit', '-q', '--allow-empty', '-m', 'candidate artifact'], repo)
+  return (await git(['rev-parse', 'HEAD'], repo)).trim()
 }
 
 /**
@@ -81,6 +122,11 @@ const server = createServer((request, response) => {
     response.end(JSON.stringify({ attached: [] }))
     return
   }
+  if (request.method === 'GET' && request.url === '/api/sessions') {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ sessions: [] }))
+    return
+  }
   response.writeHead(404)
   response.end()
 })
@@ -128,7 +174,7 @@ async function control(port: number, path: string, method: 'GET' | 'POST' = 'GET
  * @param dirs - home/releaseRoot/candidateRoot。
  * @returns supervisor 与端口。
  */
-async function launch(dirs: { home: string; releaseRoot: string; candidateRoot: string }): Promise<{
+async function launch(dirs: { home: string; releaseRoot: string; candidateRoot: string; repo: string }): Promise<{
   supervisor: Supervisor
   controlPort: number
   hostdPort: number
@@ -141,6 +187,7 @@ async function launch(dirs: { home: string; releaseRoot: string; candidateRoot: 
     home: dirs.home,
     releaseRoot: dirs.releaseRoot,
     candidateRoot: dirs.candidateRoot,
+    repo: dirs.repo,
     controlPort,
     hostdPort,
     candidatePort,
@@ -151,14 +198,15 @@ async function launch(dirs: { home: string; releaseRoot: string; candidateRoot: 
 }
 
 test('preview-shell serves the candidate dist, proxies reads and refuses every write', async () => {
+  const repo = await makeRepo()
   const { home, releaseRoot, candidateRoot } = await makeDirs('studio-b')
   const worldA = await makeShellArtifact(releaseRoot, 'world-a', 'shell-a')
   const worldB = await makeShellArtifact(releaseRoot, 'world-b', 'shell-b')
   await mkdir(home, { recursive: true })
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
-  const { supervisor, controlPort } = await launch({ home, releaseRoot, candidateRoot })
+  const { supervisor, controlPort } = await launch({ home, releaseRoot, candidateRoot, repo })
   try {
-    const created = await control(controlPort, '/candidate-shell', 'POST', { from: worldB })
+    const created = await control(controlPort, '/candidate-shell', 'POST', { from: worldB, commit: await stageCommit(repo) })
     assert.equal(created.status, 200)
     const candidate = created.body.candidate as { kind: string; previewUrl: string; release: { releaseId: string } }
     assert.equal(candidate.kind, 'shell')
@@ -195,10 +243,12 @@ test('preview-shell serves the candidate dist, proxies reads and refuses every w
     await rm(home, { recursive: true, force: true })
     await rm(releaseRoot, { recursive: true, force: true })
     await rm(candidateRoot, { recursive: true, force: true })
+    await rm(repo, { recursive: true, force: true })
   }
 })
 
 test('a shell candidate may only change the shell; keep swaps the shell only and rollback returns it', async () => {
+  const repo = await makeRepo()
   const { home, releaseRoot, candidateRoot } = await makeDirs('studio-b-keep')
   const worldA = await makeShellArtifact(releaseRoot, 'world-a', 'shell-a')
   const worldB = await makeShellArtifact(releaseRoot, 'world-b', 'shell-b')
@@ -210,7 +260,7 @@ test('a shell candidate may only change the shell; keep swaps the shell only and
   await mkdir(join(home, 'sessions'), { recursive: true })
   await writeFile(join(home, 'sessions', 's1.jsonl'), '{"session":"s1"}\n', 'utf8')
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
-  const { supervisor, controlPort } = await launch({ home, releaseRoot, candidateRoot })
+  const { supervisor, controlPort } = await launch({ home, releaseRoot, candidateRoot, repo })
   try {
     const before = await control(controlPort, '/status')
     const hostdPid = before.body.hostd.pid as number
@@ -218,15 +268,15 @@ test('a shell candidate may only change the shell; keep swaps the shell only and
     const releaseA = (await describeRelease(worldA)).releaseId
     const releaseB = (await describeRelease(worldB)).releaseId
 
-    const refusedHostd = await control(controlPort, '/candidate-shell', 'POST', { from: outside })
+    const refusedHostd = await control(controlPort, '/candidate-shell', 'POST', { from: outside, commit: await stageCommit(repo) })
     assert.notEqual(refusedHostd.status, 200)
     assert.equal(refusedHostd.body.error.code, 'shell-candidate-invalid')
 
-    const refusedBroken = await control(controlPort, '/candidate-shell', 'POST', { from: brokenShell })
+    const refusedBroken = await control(controlPort, '/candidate-shell', 'POST', { from: brokenShell, commit: await stageCommit(repo) })
     assert.notEqual(refusedBroken.status, 200)
     assert.equal(refusedBroken.body.error.code, 'shell-candidate-invalid')
 
-    const created = await control(controlPort, '/candidate-shell', 'POST', { from: worldB })
+    const created = await control(controlPort, '/candidate-shell', 'POST', { from: worldB, commit: await stageCommit(repo) })
     assert.equal(created.status, 200)
     const previewUrl = created.body.candidate.previewUrl as string
     const previewPidBeforeKeep = supervisor.hostd()?.pid
@@ -259,16 +309,18 @@ test('a shell candidate may only change the shell; keep swaps the shell only and
     await rm(home, { recursive: true, force: true })
     await rm(releaseRoot, { recursive: true, force: true })
     await rm(candidateRoot, { recursive: true, force: true })
+    await rm(repo, { recursive: true, force: true })
   }
 })
 
 test('apps/web serves the supervisor current shell and follows shell keep without restarting', async () => {
+  const repo = await makeRepo()
   const { home, releaseRoot, candidateRoot } = await makeDirs('studio-web')
   const worldA = await makeShellArtifact(releaseRoot, 'world-a', 'shell-a')
   const worldB = await makeShellArtifact(releaseRoot, 'world-b', 'shell-b')
   await mkdir(home, { recursive: true })
   await bootstrapSupervisor({ home, from: worldA, releaseRoot })
-  const { supervisor, controlPort } = await launch({ home, releaseRoot, candidateRoot })
+  const { supervisor, controlPort } = await launch({ home, releaseRoot, candidateRoot, repo })
   const previousDist = process.env.HARNESS_DIST
   delete process.env.HARNESS_DIST
   let web: Awaited<ReturnType<typeof startWebHost>> | undefined
@@ -282,7 +334,7 @@ test('apps/web serves the supervisor current shell and follows shell keep withou
     assert.match(await assetA.text(), /shell-a/)
 
     // B：候选壳 keep 后，同一个 web 刷新就是新 Studio；home 不变。
-    const created = await control(controlPort, '/candidate-shell', 'POST', { from: worldB })
+    const created = await control(controlPort, '/candidate-shell', 'POST', { from: worldB, commit: await stageCommit(repo) })
     assert.equal(created.status, 200)
     const kept = await control(controlPort, '/candidate/keep', 'POST', {})
     assert.equal(kept.status, 200)
@@ -315,6 +367,7 @@ test('apps/web serves the supervisor current shell and follows shell keep withou
     await rm(home, { recursive: true, force: true })
     await rm(releaseRoot, { recursive: true, force: true })
     await rm(candidateRoot, { recursive: true, force: true })
+    await rm(repo, { recursive: true, force: true })
   }
 })
 

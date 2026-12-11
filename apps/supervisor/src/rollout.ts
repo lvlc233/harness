@@ -1,10 +1,10 @@
 /**
  * rollout：把 supervisor 的 live repo 当前工作区发布成 current release。
  *
- * rollout 只做“源码就位”：从 repo HEAD 建候选 worktree，再把 repo 里未提交的
- * 工作区改动（已跟踪文件的修改/删除/重命名与未跟踪的新文件）同步进去，让随后的
- * build 看到的就是 repo 现在的文件。变更分类、构建与取舍由 supervisor 复用现有
- * build/identity 判据完成；这里不另造哈希，也不碰 repo、指针或 artifact。
+ * rollout 只做“源码就位”：从 repo HEAD 建候选 worktree，把 repo 里未提交的工作区
+ * 改动（已跟踪文件的修改/删除/重命名与未跟踪的新文件）同步进去，提交成一个提交；
+ * 之后按这个提交改到的路径构建、候选、keep。分类、构建与取舍由 supervisor 复用
+ * 现有 build/identity 判据完成；这里不另造哈希，也不碰指针或 artifact。
  *
  * @module @new-harness/supervisor/rollout
  */
@@ -13,6 +13,7 @@ import { execFile } from 'node:child_process'
 import { cp, mkdir, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
+import type { GateCheck } from './gate.ts'
 import type { WorldRef } from './state.ts'
 
 const run = promisify(execFile)
@@ -21,17 +22,16 @@ const run = promisify(execFile)
 export type RolloutStep =
   | 'worktree'
   | 'sync'
-  | 'world-build'
-  | 'world-candidate'
-  | 'world-keep'
-  | 'shell-build'
-  | 'shell-candidate'
-  | 'shell-keep'
+  | 'commit'
+  | 'build'
+  | 'candidate'
+  | 'keep'
+  | 'source-land'
 
 /** rollout 发布的一份 release。 */
 export interface RolloutRelease {
-  /** 发布种类：world（hostd/packages）或 shell。 */
-  readonly kind: 'world' | 'shell'
+  /** 发布种类：world（hostd/packages）、full（hostd 与壳同源）或 shell。 */
+  readonly kind: 'world' | 'full' | 'shell'
   /** 产物内容 id。 */
   readonly releaseId: string
   /** artifact 目录绝对路径。 */
@@ -40,15 +40,17 @@ export interface RolloutRelease {
 
 /** rollout 的结果；CLI 原样打成一行 JSON。 */
 export interface RolloutResult {
-  /** 本次是否发布了新壳。 */
-  readonly shellChanged: boolean
-  /** 本次是否发布了新 world。 */
-  readonly worldChanged: boolean
-  /** 本次发布的 release，按发布顺序（world 在前）。 */
+  /** 本次变异了什么；source 表示只有 docs/tests/scripts 等源码改动。 */
+  readonly kind: 'world' | 'full' | 'shell' | 'source'
+  /** 本次发布用的提交；就是 live repo 现在前进到的提交。 */
+  readonly commit: string
+  /** 发布时门槛跑过的检查；只改源码时为 undefined。 */
+  readonly checks?: readonly GateCheck[]
+  /** 本次发布的 release；source 时为空。 */
   readonly releases: readonly RolloutRelease[]
   /** rollout 结束时的 current。 */
   readonly current: WorldRef
-  /** 本次发布用的候选 worktree；源码留在那里供事后核对或删除。 */
+  /** 本次发布用的候选 worktree。 */
   readonly worktree: {
     /** worktree id（`worktree remove --id` 用它）。 */
     readonly id: string
