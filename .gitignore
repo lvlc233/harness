@@ -15,6 +15,7 @@ dist/
 
 # Local tools and temporary output
 /.codex/
+/.workbuddy/
 .playwright-cli/
 .oil-ui/
 /output/
