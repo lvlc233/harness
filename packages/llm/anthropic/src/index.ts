@@ -682,17 +682,20 @@ export function createAnthropicProvider(options: AnthropicOptions = {}): LlmProv
  */
 export function createAnthropicProviderFromConfig(
   input: LlmProviderCreateInput,
-  options: { apiKey?: string; fetch?: typeof fetch } = {},
+  options: { apiKey?: string; fetch?: typeof fetch; descriptor?: LlmProviderDescriptor } = {},
 ): LlmProvider {
+  // 与 OpenAI 侧同一条规则：默认 baseURL 与密钥环境变量名来自传进来的描述符，
+  // 端点实例因此不会退回 api.anthropic.com。
+  const descriptor = options.descriptor ?? anthropicDescriptor
   const apiKeyEnv = input.config.apiKeyEnv
-    ?? anthropicDescriptor.apiKeyEnv?.[0]
+    ?? descriptor.apiKeyEnv?.[0]
     ?? 'ANTHROPIC_API_KEY'
   const apiKey = options.apiKey ?? input.config.apiKey ?? firstEnv([apiKeyEnv])
   return createAnthropicProvider({
     apiKeyEnv,
     baseUrl: input.config.baseURL
-      ?? firstEnv(anthropicDescriptor.baseURLEnv)
-      ?? anthropicDescriptor.defaultBaseURL
+      ?? firstEnv(descriptor.baseURLEnv)
+      ?? descriptor.defaultBaseURL
       ?? 'https://api.anthropic.com',
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(input.config.headers === undefined ? {} : { headers: input.config.headers }),

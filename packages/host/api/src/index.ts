@@ -338,6 +338,10 @@ export interface ModelsProviderModel {
   readonly inputModalities?: readonly ('text' | 'image')[]
   /** 追加系统提示词的位置策略。 */
   readonly systemPromptUpdate?: 'in-history' | 'leading'
+  /** 端点声明的输入价格（每百万 token）；0 表示端点声明这项免费。 */
+  readonly priceIn?: number
+  /** 端点声明的输出价格（每百万 token）。 */
+  readonly priceOut?: number
 }
 
 /**

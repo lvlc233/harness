@@ -17,6 +17,7 @@ import { modeDisplayName } from './mode-name'
 import { Icon } from '../ui/icons'
 import { ImageThumb } from './AttachmentView'
 import { ClearConfirmRow } from './ClearConfirmRow'
+import { ModelPicker } from './ModelPicker'
 import { ServiceNotice } from './ServiceNotice'
 import { useQueue } from './useQueue'
 
@@ -730,18 +731,21 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         </div>
 
         <div className="composer-bar">
-          {docked && attachmentsShown ? (
+          {docked ? (
             <div className="composer-tools">
-              <button
-                type="button"
-                className="icon-button quiet"
-                aria-label="添加附件"
-                title={canAttach ? '添加图片或文件（也可以粘贴、拖入）' : '运行中只能发送文本'}
-                disabled={!canAttach}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Icon name="paperclip" size={16} />
-              </button>
+              <ModelPicker variant="composer" />
+              {attachmentsShown ? (
+                <button
+                  type="button"
+                  className="icon-button quiet"
+                  aria-label="添加附件"
+                  title={canAttach ? '添加图片或文件（也可以粘贴、拖入）' : '运行中只能发送文本'}
+                  disabled={!canAttach}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Icon name="paperclip" size={16} />
+                </button>
+              ) : null}
             </div>
           ) : (
             <span className="composer-bar-spacer" aria-hidden="true" />

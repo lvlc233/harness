@@ -289,6 +289,10 @@ export type ModelProviderModel = {
   reasoningEfforts?: { id: string; label?: string }[]
   inputModalities?: ('text' | 'image')[]
   systemPromptUpdate?: 'in-history' | 'leading'
+  /** 端点声明的输入价格（每百万 token）；0 表示端点声明这项免费。 */
+  priceIn?: number
+  /** 端点声明的输出价格（每百万 token）。 */
+  priceOut?: number
 }
 
 /** `GET /api/models` 里的一个 provider 及其模型目录；与 host-api 的 `ModelsProviderInfo` 对齐。 */
@@ -297,6 +301,8 @@ export type ModelProvider = {
   label?: string
   configured: boolean
   error?: string
+  /** 最近一次目录发现失败的原因；成功过或没发现过时省略。 */
+  catalogError?: string
   models: ModelProviderModel[]
 }
 
@@ -1048,7 +1054,7 @@ export async function downloadAttachmentFile(ref: FileAttachmentRef): Promise<vo
 
 export type RunOptions = {
   approvalPolicy?: 'ask' | 'workspace' | 'full'
-  reasoningEffort?: 'low' | 'medium' | 'high'
+  reasoningEffort?: string
   sessionId?: string
   /** 仅记入本地运行记录；当前后端按会话选择模型。 */
   model?: string
@@ -2129,7 +2135,7 @@ export async function startRun(
     ...(attachments.length === 0 ? {} : { attachments }),
   })
   reducer.run.approvalPolicy = approvalPolicyOf(settings.approvalPolicy)
-  reducer.run.effort = settings.reasoningEffort ?? 'high'
+  reducer.run.effort = settings.reasoningEffort
   const record: RunRecord = {
     view: reducer.run,
     reducer,

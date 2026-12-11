@@ -23,6 +23,7 @@ import type {
   ServiceState,
 } from './types'
 import { downloadText, uid } from './format'
+import { draftSelectionOf, modelEndpointsOf, pickerModelOf } from './model-picker'
 import {
   bindHarnessWorkspace,
   cancelRun,
@@ -102,6 +103,13 @@ interface UIState {
   modelsLoaded: boolean
   /** 最近一次模型目录读取失败的原因；成功后清空。 */
   modelsError?: string
+  /**
+   * 最近一次 `/api/models` 载荷，模型选择器按端点分组时用它。
+   *
+   * 它和 `models` 是同一次拉取的两个投影：`models` 是旧的扁平列表，选择器需要
+   * 端点状态与模型能力。两者都只活在内存里，没有第二份持久化的事实。
+   */
+  modelCatalog?: ModelCatalog
   /** 模式列表（`GET /api/modes`）；新建会话与聊天页的模式选择器用它。 */
   modes: ModeSummary[]
   /** 至少完成过一次模式列表拉取（成功或失败）；失败原因看 `modesError`。 */
@@ -143,7 +151,10 @@ interface UIState {
   composerMentions: Mention[]
   /** Hero composer settings; a real session owns its own model/effort/approval policy. */
   draftModel: string
-  draftEffort: Effort
+  /** 草稿选择的端点；模型名相同但端点不同的两个目标不能混。 */
+  draftProvider: string
+  /** 草稿的推理档位；没选过时省略（不拿某一档冒充选择）。 */
+  draftEffort?: Effort
   draftApprovalPolicy: ApprovalPolicy
   /** 首条消息建会话时用的模式 id；空串表示服务端默认。 */
   draftMode: string
@@ -203,8 +214,22 @@ interface UIState {
   killJob: (id: string) => Promise<void>
   /** 读一个任务的保留输出（绝对偏移，不消耗模型游标）。 */
   readJobOutput: (id: string, offset?: number) => Promise<JobOutput>
-  setModel: (modelId: string) => void
-  setEffort: (effort: Effort) => void
+  /**
+   * 切换这一轮用的模型。
+   *
+   * 草稿态只记下选择，返回即完成；会话态要等宿主接受（`POST /api/session/model`），
+   * 失败时回滚本地显示、报出原因并抛错——调用方据此决定要不要说"已切换"。
+   */
+  setModel: (provider: string, model: string) => Promise<void>
+  /** 选推理档位；传 undefined 表示清除，回到端点默认。 */
+  setEffort: (effort: Effort | undefined) => void
+  /**
+   * 重新读取模型目录（`GET /api/models`）。
+   *
+   * 目录是宿主侧的事实：刚存完端点、或端点自己恢复了，界面上的旧目录就是错的。
+   * 失败时保留现有目录并把原因写进 `modelsError`，由界面显示与重试。
+   */
+  refreshModels: () => Promise<void>
   /** 选首条消息建会话时用的模式；空串表示服务端默认。 */
   setDraftMode: (mode: string) => void
   /**
@@ -479,12 +504,15 @@ export function modelsFromCatalog(
 }
 
 /**
- * 把会话头里记录的推理力度收窄成 UI 的三档。
+ * 把会话头里记录的推理档位原样带回界面。
+ *
+ * 不认识的 id 也照样保留：档位是端点声明的，客户端没有资格把 `max` 判成
+ * “不认识所以丢掉”。空串才当没选。
  * @param value - 会话头里的 `reasoningEffort`。
- * @returns 认识的档位；不认识时 undefined（交给调用方回落）。
+ * @returns 档位 id；没有记录时 undefined。
  */
 function effortOf(value: string | undefined): Effort | undefined {
-  return value === 'low' || value === 'medium' || value === 'high' ? value : undefined
+  return value === undefined || value.trim() === '' ? undefined : value
 }
 
 /**
@@ -924,11 +952,11 @@ export const useUIStore = create<UIState>()((set, get) => {
   // The hero page has no session to own model/effort/approval policy, so those
   // choices live here until the first message creates one.
   const resetDraftSettings = () => {
-    const models = get().models
-    const fallbackModel = models.find((entry) => entry.isDefault) ?? models[0]
+    const draft = draftSelectionOf(get().modelCatalog)
     set({
-      draftModel: fallbackModel?.id ?? '',
-      draftEffort: 'high',
+      draftModel: draft.model,
+      draftProvider: draft.provider,
+      draftEffort: undefined,
       draftApprovalPolicy: 'ask',
       draftMode: '',
       draftPlan: false,
@@ -947,7 +975,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       baseTokens: Session['tokens']
       baseContextUsed: number
       approvalPolicy: 'ask' | 'workspace' | 'full'
-      effort: Effort
+      effort?: Effort
       model?: string
       /** 随消息发送的附件；图片引用会组装成 chat blocks。 */
       attachments?: readonly Attachment[]
@@ -1065,7 +1093,8 @@ export const useUIStore = create<UIState>()((set, get) => {
     composerAttachments: [],
     composerMentions: [],
     draftModel: '',
-    draftEffort: 'high',
+    draftProvider: '',
+    draftEffort: undefined,
     draftApprovalPolicy: 'ask',
     draftMode: '',
     draftPlan: false,
@@ -1093,7 +1122,12 @@ export const useUIStore = create<UIState>()((set, get) => {
 
       try {
         const catalog = await listHarnessModels()
-        set({ models: modelsFromCatalog(catalog), modelsLoaded: true, modelsError: undefined })
+        set({
+          models: modelsFromCatalog(catalog),
+          modelCatalog: catalog,
+          modelsLoaded: true,
+          modelsError: undefined,
+        })
       } catch (error) {
         // 模型目录读不到时保留空列表并记录原因；后续可重试，不用空目录冒充“没有模型”。
         set({
@@ -1168,7 +1202,8 @@ export const useUIStore = create<UIState>()((set, get) => {
             messages: [],
             changes: [],
             model: summary.selection?.model ?? fallbackModel?.id ?? '',
-            effort: effortOf(summary.selection?.reasoningEffort) ?? 'high',
+            ...(summary.selection?.provider === undefined ? {} : { provider: summary.selection.provider }),
+            effort: effortOf(summary.selection?.reasoningEffort),
             approvalPolicy: 'ask',
             planning: summary.plan === true,
             ...(summary.mode === undefined ? {} : { mode: summary.mode }),
@@ -1579,6 +1614,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         creatingSession = true
         const defaultModel = state.models.find((entry) => entry.isDefault) ?? state.models[0]
         const draftModel = state.draftModel || defaultModel?.id || ''
+        const draftProvider = state.draftProvider || defaultModel?.provider || ''
         const draftEffort = state.draftEffort
         const draftApprovalPolicy = state.draftApprovalPolicy
         const draftMode = state.draftMode
@@ -1604,14 +1640,13 @@ export const useUIStore = create<UIState>()((set, get) => {
               }
             }
             // Hero 首条消息：服务端刚建的会话用的是配置面默认模型，草稿里的
-            // 模型/强度在这里写成会话选择，再从这一轮起生效。
-            const draftEntry = state.models.find((entry) => entry.id === draftModel)
-            if (draftEntry !== undefined && draftEntry.provider !== '') {
+            // 端点/模型/档位在这里写成会话选择，再从这一轮起生效。
+            if (draftProvider !== '' && draftModel !== '') {
               try {
                 await selectHarnessModel(detail.id, {
-                  provider: draftEntry.provider,
+                  provider: draftProvider,
                   model: draftModel,
-                  reasoningEffort: draftEffort,
+                  ...(draftEffort === undefined ? {} : { reasoningEffort: draftEffort }),
                 })
               } catch (error) {
                 notify(
@@ -1643,6 +1678,7 @@ export const useUIStore = create<UIState>()((set, get) => {
               messages: [userItem],
               changes: [],
               model: draftModel,
+              ...(draftProvider === '' ? {} : { provider: draftProvider }),
               effort: draftEffort,
               approvalPolicy: draftApprovalPolicy,
               planning: state.draftPlan,
@@ -1975,33 +2011,73 @@ export const useUIStore = create<UIState>()((set, get) => {
       const sessionId = get().activeSessionId
       return await readHarnessJobOutput(sessionId === '' ? undefined : sessionId, id, offset)
     },
-    setModel: (modelId) => {
+    refreshModels: async () => {
+      try {
+        const catalog = await listHarnessModels()
+        set({
+          models: modelsFromCatalog(catalog),
+          modelCatalog: catalog,
+          modelsLoaded: true,
+          modelsError: undefined,
+        })
+      } catch (error) {
+        set({ modelsLoaded: true, modelsError: error instanceof Error ? error.message : String(error) })
+      }
+      // 草稿必须指向目录里点得到的模型：目录还没到就重置过一次时它可能是空的，
+      // 目录换了之后旧选择也可能已经下线。两种情况都按新目录重定；用户自己选过的
+      // 那个只要还在目录里就一个字都不动。
+      const state = get()
+      const endpoints = modelEndpointsOf(state.modelCatalog ?? { providers: [] })
+      const usable = state.draftModel !== '' && state.draftProvider !== ''
+        && pickerModelOf(endpoints, state.draftProvider, state.draftModel) !== undefined
+      if (!usable) {
+        const draft = draftSelectionOf(state.modelCatalog)
+        set({ draftProvider: draft.provider, draftModel: draft.model, draftEffort: undefined })
+      }
+    },
+    setModel: async (provider, model) => {
       const activeSessionId = get().activeSessionId
       const session = get().sessions.find((entry) => entry.id === activeSessionId)
+      const endpoints = modelEndpointsOf(get().modelCatalog ?? { providers: [] })
+      const target = pickerModelOf(endpoints, provider, model)
       if (!session) {
         // Hero draft: remember the choice for the session the first message creates.
-        set({ draftModel: modelId })
+        // 换了模型就清掉草稿档位：新模型声明了哪些档位还不知道，不能沿用一个旧选择。
+        set({ draftProvider: provider, draftModel: model, draftEffort: undefined })
         return
       }
-      const model = get().models.find((entry) => entry.id === modelId)
-      if (model === undefined || model.provider === '') {
-        notify(`模型目录里没有 ${modelId} 的 provider，没有切换。`, 'warning')
+      if (target === undefined) {
+        notify(`端点 ${provider} 没有报告模型 ${model}，没有切换。`, 'warning')
         return
       }
-      const previous = { model: session.model, contextWindow: session.contextWindow }
+      // 新模型没声明推理档位时，旧档位就失效了：切过去还带着它，等于替模型选了一个
+      // 它没说支持的档位。
+      const keepsEffort = session.effort !== undefined
+        && target.reasoningEfforts.some((effort) => effort.id === session.effort)
+      const previous = {
+        provider: session.provider,
+        model: session.model,
+        contextWindow: session.contextWindow,
+        effort: session.effort,
+      }
       patchSession(activeSessionId, {
-        model: modelId,
-        ...(model.context === undefined ? {} : { contextWindow: model.context }),
+        provider,
+        model,
+        contextWindow: target.contextWindow,
+        ...(keepsEffort ? {} : { effort: undefined }),
       })
-      // 后端从下一次模型请求生效；失败时回滚本地显示并报出真实原因。
-      void selectHarnessModel(session.id, {
-        provider: model.provider,
-        model: modelId,
-        reasoningEffort: session.effort,
-      }).catch((error: unknown) => {
+      // 后端从下一次模型请求生效；失败时回滚本地显示、报出真实原因，再让调用方知道。
+      try {
+        await selectHarnessModel(session.id, {
+          provider,
+          model,
+          ...(keepsEffort ? { reasoningEffort: session.effort } : {}),
+        })
+      } catch (error) {
         patchSession(activeSessionId, previous)
         notify(`切换模型失败：${error instanceof Error ? error.message : String(error)}`, 'error')
-      })
+        throw error
+      }
     },
     setEffort: (effort) => {
       const session = get().sessions.find((entry) => entry.id === get().activeSessionId)
@@ -2009,20 +2085,20 @@ export const useUIStore = create<UIState>()((set, get) => {
         set({ draftEffort: effort })
         return
       }
-      const model = get().models.find((entry) => entry.id === session.model)
-      if (model === undefined || model.provider === '') {
-        notify('当前模型不在目录里，推理强度没有切换。', 'warning')
+      if (session.provider === undefined) {
+        notify('宿主没有报告这个会话的端点，推理档位没有切换。', 'warning')
         return
       }
+      const provider = session.provider
       const previous = session.effort
       patchSession(session.id, { effort })
       void selectHarnessModel(session.id, {
-        provider: model.provider,
+        provider,
         model: session.model,
-        reasoningEffort: effort,
+        ...(effort === undefined ? {} : { reasoningEffort: effort }),
       }).catch((error: unknown) => {
         patchSession(session.id, { effort: previous })
-        notify(`切换推理强度失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+        notify(`切换推理档位失败：${error instanceof Error ? error.message : String(error)}`, 'error')
       })
     },
     setDraftMode: (mode) => set({ draftMode: mode }),

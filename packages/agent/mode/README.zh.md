@@ -128,7 +128,7 @@ Plan before executing. The first phase is a single reasoning step without tools.
 - [`@new-harness/loop`](../loop/README.md) —— 执行 `single` / `tool-loop` / `sequence`，能力缺失时失败关闭。
 - [`@new-harness/base`](../../bundle/base/README.md) —— 按 home 解析模式、写进会话头，并把 `mode.prompt` 追加进系统提示词。
 - [`@new-harness/bundle-core`](../../bundle/core/README.md) —— `session` 行解析模式 id 并在 resume 时恢复。
-- [docs/Philosophy.md](../../../docs/Philosophy.md#agent-模式) —— 本包实现的定义。
+- [项目概念](../../../docs/项目概念.md#agent-模式) —— 本包实现的定义。
 
 ## 模型体验
 

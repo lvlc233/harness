@@ -44,6 +44,8 @@ export function normalizeModel(model: LlmModelInfo): LlmModelInfo {
     ...(model.inputModalities === undefined
       ? {}
       : { inputModalities: Object.freeze([...model.inputModalities]) }),
+    ...(model.priceIn === undefined ? {} : { priceIn: model.priceIn }),
+    ...(model.priceOut === undefined ? {} : { priceOut: model.priceOut }),
     ...(model.systemPromptUpdate === undefined
       ? {}
       : { systemPromptUpdate: model.systemPromptUpdate }),
@@ -80,6 +82,12 @@ export function modelCatalogError(models: unknown, field: string): string | unde
       && (!Number.isInteger(candidate.maxOutputTokens) || candidate.maxOutputTokens <= 0)
     ) {
       return `${at}.maxOutputTokens must be a positive integer`
+    }
+    for (const field of ['priceIn', 'priceOut'] as const) {
+      const price = candidate[field]
+      if (price !== undefined && (typeof price !== 'number' || !Number.isFinite(price) || price < 0)) {
+        return `${at}.${field} must be a non-negative finite number`
+      }
     }
     if (candidate.reasoningEfforts !== undefined) {
       if (!Array.isArray(candidate.reasoningEfforts)) return `${at}.reasoningEfforts must be an array`

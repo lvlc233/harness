@@ -20,7 +20,14 @@ export type SettingsTab =
   | 'shortcuts'
   | 'data'
 export type ApprovalPolicy = 'ask' | 'auto' | 'full'
-export type Effort = 'low' | 'medium' | 'high'
+/**
+ * 会话级推理档位。
+ *
+ * 值是端点声明的档位 id（`low` / `medium` / `high` / `max`，或端点自定义的），
+ * 不是一个写死的枚举：Anthropic 会声明四档，网关也可能只声明一档。客户端不猜
+ * 哪些值是合法的，只负责把用户选的那一档原样带回去。
+ */
+export type Effort = string
 export type SessionStatus = 'idle' | 'running' | 'waiting' | 'error'
 export type ToolKind =
   | 'read'
@@ -345,7 +352,10 @@ export interface Session {
   plan?: Plan
   changes: FileChange[]
   model: string
-  effort: Effort
+  /** 会话在用的端点；宿主没报告时省略（模型名相同也不能跨端点混用）。 */
+  provider?: string
+  /** 会话显式选择的推理档位；没选过时省略，不拿某一档冒充选择。 */
+  effort?: Effort
   approvalPolicy: ApprovalPolicy
   /**
    * 会话是否处于计划状态。

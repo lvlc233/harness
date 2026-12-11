@@ -730,6 +730,14 @@
   font-weight: 600;
 }
 
+/* 端点标题后的槽位 id：挂在名字后面，提醒它是宿主写死的 provider id。 */
+.sf-id {
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+  font-weight: 400;
+}
+
 /* ---- 表单 ---- */
 
 .sf-form {

@@ -1,5 +1,11 @@
 /**
- * provider 装配：按内置描述符挂载三个 provider，应用 `<home>/llm.json` 配置。
+ * provider 装配：挂载内置预设与 `llm.json` 声明的端点实例，再应用配置。
+ *
+ * 两种挂载共用一套协议实现。`llm.json` 的 `providers.<id>` 声明了 `protocol`
+ * 时，它就是一个端点实例：条目名是端点身份，`label` 是展示名，`baseURL` 是它唯一
+ * 的地址来源，内置预设的默认域名与密钥环境变量名都不会被继承。没有声明
+ * `protocol` 的条目按内置预设理解——条目名必须是 deepseek、anthropic、openai
+ * 之一，否则记 `unknown provider`。
  *
  * 顺序固定为「读取配置 → 挂载描述符 → 逐 provider configure」：挂载只建立
  * provider 身份与发现/能力钩子，配置里的 baseURL、密钥环境变量名、额外请求头、
@@ -31,6 +37,7 @@ import { anthropicDescriptor, createAnthropicProviderFromConfig } from '@new-har
 import { deepseekDescriptor, createDeepSeekProviderFromConfig } from '@new-harness/llm-deepseek'
 import { openAIDescriptor, createOpenAIProviderFromConfig } from '@new-harness/llm-openai'
 import { loadProviderConfig } from './llm-config.ts'
+import type { LlmEndpointDeclaration } from './llm-config.ts'
 
 /** 注册 provider 需要的选项。 */
 export interface ProviderOptions {
@@ -59,10 +66,11 @@ export interface ProviderMountResult {
 }
 
 /**
- * 内置 provider id，按挂载顺序。
+ * 内置预设 id，按挂载顺序。
  *
  * `llm.json` 的 `default.provider` 用“当前部署挂载了哪些 provider”判断是否已知；
- * 内置装配固定挂这三个，入口注入 `llmFactory` 时只挂注入的那一个。
+ * 声明了 `protocol` 的条目自己算已知，这份列表只覆盖没有声明的那些。入口注入
+ * `llmFactory` 时只挂注入的那一个。
  */
 export const BUILTIN_PROVIDER_IDS: readonly string[] = Object.freeze(
   builtinProviders({}).map((provider) => provider.descriptor.id),
@@ -104,6 +112,48 @@ function builtinProviders(options: ProviderOptions): readonly BuiltinProvider[] 
       }),
     },
   ]
+}
+
+/**
+ * 给一个端点实例造描述符。
+ *
+ * 端点只由配置定义：身份取条目名，展示名取 `label`，默认 baseURL 取 `baseURL`。
+ * 内置预设的 `defaultBaseURL`、`baseURLEnv`、`apiKeyEnv` 一律不继承——否则一个
+ * 没写密钥的端点会悄悄用上 OpenAI 的 key 与域名，失败变成「能用但答的是别人」。
+ * 协议能力（发现与模型解析）来自该协议的适配器。
+ * @param id - 端点身份，即 `llm.json` 里的条目名。
+ * @param declaration - 条目声明的协议与展示名。
+ * @param baseURL - 条目声明的 baseURL。
+ * @returns 可直接挂载的描述符。
+ */
+function endpointDescriptor(
+  id: string,
+  declaration: LlmEndpointDeclaration,
+  baseURL: string,
+): LlmProviderDescriptor {
+  const protocol = declaration.protocol === 'anthropic' ? anthropicDescriptor : openAIDescriptor
+  return Object.freeze({
+    id,
+    label: declaration.label,
+    defaultBaseURL: baseURL,
+    ...(protocol.probeModels === undefined ? {} : { probeModels: protocol.probeModels }),
+    ...(protocol.resolveModel === undefined ? {} : { resolveModel: protocol.resolveModel }),
+  })
+}
+
+/**
+ * 端点实例的构建器：按声明的协议取适配器，并把端点描述符交给它。
+ * @param descriptor - 已造好的端点描述符。
+ * @param declaration - 条目声明。
+ * @returns 供 `mountProvider()` 使用的构建器。
+ */
+function endpointBuilder(
+  descriptor: LlmProviderDescriptor,
+  declaration: LlmEndpointDeclaration,
+): LlmProviderBuilder {
+  return (input) => (declaration.protocol === 'anthropic'
+    ? createAnthropicProviderFromConfig(input, { descriptor })
+    : createOpenAIProviderFromConfig(input, { descriptor }))
 }
 
 /**
@@ -226,12 +276,13 @@ export function applyProviderConfigs(
 }
 
 /**
- * 用描述符与配置器挂载内置 provider，并应用 `llm.json`。
+ * 用描述符与配置器挂载 provider，并应用 `llm.json`。
  *
- * 内置路径挂载 deepseek、anthropic、openai 三个 provider；注入 `llmFactory`
- * 时只注册注入的工厂（旧语义），配置与策略照样 apply，fallback 目标因其它
- * provider 没有挂载而全部记 warning 忽略。顶层 `default` 的 provider 同样按
- * 本次装配的 provider 集合校验，未知时丢弃并留 warning。
+ * 装配顺序是「端点实例 → 内置预设 → 应用配置」：端点实例的 id 与内置预设重名时
+ * 预设让位，同一个 id 只挂一次。注入 `llmFactory` 时只注册注入的工厂，配置与
+ * 策略照样 apply，fallback 目标因其它 provider 没有挂载而全部记 warning 忽略。
+ * 顶层 `default` 的 provider 同样按本次装配的 provider 集合校验，未知时丢弃并留
+ * warning。
  * @param ctx - harness context，需已 `use(LlmRegistry)`。
  * @param route - 当前 route；注入工厂时用它作为注册的 provider id。
  * @param options - 注入工厂、密钥与 home。
@@ -260,7 +311,25 @@ export async function registerProviders(
   if (options.openaiBaseUrl !== undefined) {
     configs.openai = { ...configs.openai, baseURL: options.openaiBaseUrl }
   }
-  for (const builtin of builtins) ctx.llm.mountProvider(builtin.descriptor, builtin.builder)
+  // 端点实例先挂：它的 baseURL 只来自配置，没有可用 baseURL 就不挂，让配置面的
+  // 错误留在配置面，不带一个指向别人域名的 provider 进注册表。
+  for (const [id, declaration] of Object.entries(loaded.endpoints)) {
+    const baseURL = loaded.providers[id]?.baseURL
+    if (baseURL === undefined) {
+      warnings.push(
+        `llm.json: providers.${id} declares protocol "${declaration.protocol}"`
+        + ' without baseURL and was not mounted',
+      )
+      continue
+    }
+    const descriptor = endpointDescriptor(id, declaration, baseURL)
+    ctx.llm.mountProvider(descriptor, endpointBuilder(descriptor, declaration))
+  }
+  for (const builtin of builtins) {
+    // 声明了 protocol 的内置 id 已经是端点实例，预设不再挂同一个 id。
+    if (loaded.endpoints[builtin.descriptor.id] !== undefined) continue
+    ctx.llm.mountProvider(builtin.descriptor, builtin.builder)
+  }
   warnings.push(...applyProviderConfigs(ctx, configs))
   return Object.freeze({ warnings: Object.freeze(warnings) })
 }

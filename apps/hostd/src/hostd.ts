@@ -44,6 +44,7 @@ import { measureContext } from '@new-harness/llm-token-meter'
 import { configError, systemMessage, userMessage } from '@new-harness/llm'
 import type { LlmModelInfo, LlmProviderConfig } from '@new-harness/llm'
 import { BUILTIN_PROVIDER_IDS, loadProviderConfig } from '@new-harness/bundle-core'
+import type { LlmProviderProtocol } from '@new-harness/bundle-core'
 import type { LlmDeploymentDefault } from '@new-harness/bundle-core'
 import { writeFileAtomic } from '@new-harness/atomic-write'
 import type { RecordEvent } from '@new-harness/record'
@@ -1064,10 +1065,34 @@ type LlmService = Harness['ctx']['llm']
 interface LlmConfigDocument {
   /** 格式版本；写回时固定为当前版本。 */
   readonly schemaVersion: 1
-  /** 按 provider id 索引的配置。 */
-  readonly providers: Record<string, LlmProviderConfig>
+  /** 按 provider id 索引的记录。 */
+  readonly providers: Record<string, LlmProviderRecord>
   /** 部署默认模型；文件里没写或写坏时不出现。 */
   readonly default?: LlmDeploymentDefault
+}
+
+/**
+ * `llm.json` 里的一条 provider 记录。
+ *
+ * `protocol` 与 `label` 属于文件层：它们决定这个 id 用哪套协议挂载、叫什么名字，
+ * 不交给 `configure()`。保存链路必须原样带回——否则改一次 baseURL 就把端点实例
+ * 写回成一个当前部署不认识的预设 id。
+ */
+type LlmProviderRecord = LlmProviderConfig & {
+  /** 声明这条记录是端点实例时才有。 */
+  readonly protocol?: LlmProviderProtocol
+  /** 端点展示名；`protocol` 存在时才有意义。 */
+  readonly label?: string
+}
+
+/**
+ * 从一条记录里取 `configure()` 认的那部分。
+ * @param record - 文件里的记录。
+ * @returns 只有配置字段的对象。
+ */
+function configOf(record: LlmProviderRecord): LlmProviderConfig {
+  const { protocol, label, ...config } = record
+  return config
 }
 
 /** 读一个 provider 当前生效的端点；只用于配置页展示，不参与调用。 */
@@ -1124,6 +1149,8 @@ function providerModelsOf(models: readonly LlmModelInfo[]): ModelsProviderModel[
     ...(model.reasoningEfforts === undefined ? {} : { reasoningEfforts: model.reasoningEfforts }),
     ...(model.inputModalities === undefined ? {} : { inputModalities: model.inputModalities }),
     ...(model.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: model.systemPromptUpdate }),
+    ...(model.priceIn === undefined ? {} : { priceIn: model.priceIn }),
+    ...(model.priceOut === undefined ? {} : { priceOut: model.priceOut }),
   }))
 }
 
@@ -1226,7 +1253,12 @@ async function readLlmConfigDocument(home: string): Promise<LlmConfigDocument> {
   return {
     schemaVersion: 1,
     providers: Object.fromEntries(
-      Object.entries(loaded.providers).map(([id, config]) => [id, { ...config }]),
+      Object.entries(loaded.providers).map(([id, config]) => {
+        const declaration = loaded.endpoints[id]
+        return [id, declaration === undefined
+          ? { ...config }
+          : { ...config, protocol: declaration.protocol, label: declaration.label }]
+      }),
     ),
     ...(loaded.default === undefined ? {} : { default: loaded.default }),
   }
@@ -1272,14 +1304,14 @@ async function saveLlmConfig(input: {
   readonly update: LlmConfigUpdate
 }): Promise<LlmConfigPayload> {
   const document = await readLlmConfigDocument(input.home)
-  const providers: Record<string, LlmProviderConfig> = { ...document.providers }
+  const providers: Record<string, LlmProviderRecord> = { ...document.providers }
   if (input.update.provider !== undefined) {
     const provider = input.llm.listProviders().find((entry) => entry.id === input.update.provider)
     if (provider === undefined) {
       throw new LlmConfigError(400, `unknown llm provider "${input.update.provider}"`)
     }
     const current = providers[provider.id] ?? {}
-    const next: { -readonly [K in keyof LlmProviderConfig]: LlmProviderConfig[K] } = { ...current }
+    const next: { -readonly [K in keyof LlmProviderRecord]: LlmProviderRecord[K] } = { ...current }
     if (input.update.baseURL !== undefined) {
       if (input.update.baseURL === null) delete next.baseURL
       else next.baseURL = input.update.baseURL
@@ -1325,7 +1357,10 @@ async function saveLlmConfig(input: {
     ...(nextDefault === undefined ? {} : { default: nextDefault }),
   })
   if (input.update.provider !== undefined) {
-    const applied = input.llm.configure(input.update.provider, providers[input.update.provider] ?? {})
+    const applied = input.llm.configure(
+      input.update.provider,
+      configOf(providers[input.update.provider] ?? {}),
+    )
     if (!applied.configured) {
       // 校验已经通过，走到这里说明注册表与本地校验规则不一致：这是真错误，报出去。
       throw new LlmConfigError(500, applied.error ?? `provider "${input.update.provider}" refused the saved config`)
@@ -1391,13 +1426,25 @@ async function routeModeIntent(
     ? `新消息：${message}`
     : `最近对话：\n${context}\n\n新消息：${message}`
   const selection = harness.modelSelection
+  const route = { provider: selection.provider, model: selection.model }
+  // 路由是一次分类，不是一次深思：模型声明了推理档位时按端点声明的顺序取最浅
+  // 的一档，预算只留「一行 JSON 加少量推理」。不压深度时，推理模型会把整份预算
+  // 花在推理上，正文为空、结束原因 length——那不是模型没能力，是请求问错了深度。
+  const lowest = harness.ctx.llm.resolveModel(route)?.reasoningEfforts?.[0]
   const reply = await harness.ctx.llm.call({
-    route: { provider: selection.provider, model: selection.model },
+    route,
     messages: [systemMessage(system), userMessage(content)],
-    maxTokens: 200,
+    maxTokens: 512,
     temperature: 0,
+    ...(lowest === undefined ? {} : { reasoningEffort: lowest.id }),
   })
   const text = reply.text.trim()
+  if (text === '') {
+    const spent = reply.usage === undefined ? '' : `，输出 ${reply.usage.outputTokens} tokens`
+    throw new Error(
+      `模式路由没有拿到正文：${selection.model} 结束原因为 ${reply.finishReason}${spent}；换一个能给出内容的模型再发这条消息`,
+    )
+  }
   const ids = modes.map((mode) => mode.id)
   const json = text.match(/\{[\s\S]*\}/)
   if (json === null) throw new Error(`模式路由没有返回 JSON（模型回复：${text.slice(0, 120)}）`)

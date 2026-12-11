@@ -36,8 +36,19 @@ const CONFIG_FILE = 'llm.json'
 /** 当前支持的配置形状版本。 */
 const SCHEMA_VERSION = 1
 
+/**
+ * 端点实例可选的协议实现。
+ *
+ * 一条 provider 记录声明了 `protocol`，它就是一个**端点实例**：条目名是端点身份，
+ * 用该协议的适配器挂载，默认 baseURL 与密钥环境变量名都不再从内置预设继承。
+ * 没有声明时，条目名必须是内置预设 id。
+ */
+const PROTOCOLS = new Set(['openai', 'anthropic'])
+
 /** provider 配置里认识的字段。 */
 const PROVIDER_KEYS = new Set([
+  'protocol',
+  'label',
   'baseURL',
   'apiKey',
   'apiKeyEnv',
@@ -60,6 +71,21 @@ const FALLBACK_KEYS = new Set(['provider', 'model'])
 /** 一条限流策略里认识的字段。 */
 const LIMIT_KEYS = new Set(['concurrency', 'requestsPerMinute'])
 
+/** 一个端点实例用哪种协议实现。 */
+export type LlmProviderProtocol = 'openai' | 'anthropic'
+
+/**
+ * 一条 provider 记录对「自己是端点实例」的声明。
+ *
+ * 只有声明了 `protocol` 的条目才有它；`label` 是给用户看的端点名，省略时用条目名。
+ */
+export interface LlmEndpointDeclaration {
+  /** 用哪套协议实现挂载。 */
+  readonly protocol: LlmProviderProtocol
+  /** 展示名。 */
+  readonly label: string
+}
+
 /** 部署默认模型：`llm.json` 顶层 `default` 的已校验值。 */
 export interface LlmDeploymentDefault {
   /** provider id；必须是调用方给出的已知 provider。 */
@@ -72,6 +98,8 @@ export interface LlmDeploymentDefault {
 export interface LoadedProviderConfig {
   /** 按 provider id 索引的配置；文件里没出现的 provider 不在这里。 */
   readonly providers: Readonly<Record<string, LlmProviderConfig>>
+  /** 声明了 `protocol` 的端点实例；装配阶段据此挂载。没有这类条目时为空对象。 */
+  readonly endpoints: Readonly<Record<string, LlmEndpointDeclaration>>
   /** 顶层 `default`：入口没有显式 route 时的部署默认模型；没写或写坏时不出现。 */
   readonly default?: LlmDeploymentDefault
   /** 解析过程中的诊断；每条都带文件名与字段路径。 */
@@ -199,6 +227,14 @@ function parseHeaders(
   return Object.keys(headers).length === 0 ? undefined : Object.freeze(headers)
 }
 
+/** 一条 provider 记录的解析结果：配置面，外加「它是端点实例」时的声明。 */
+interface ParsedProviderEntry {
+  /** 要交给 `configure()` 的那部分。 */
+  readonly config: LlmProviderConfig
+  /** 声明了 `protocol` 且协议可用时才有。 */
+  readonly endpoint?: LlmEndpointDeclaration
+}
+
 /**
  * 校验一个 provider 的配置对象。
  *
@@ -211,10 +247,25 @@ function parseHeaders(
  * @param state - warning 收集器。
  * @returns 通过校验的 provider 配置；空对象表示没有可应用的覆盖。
  */
-function parseProvider(id: string, raw: Record<string, unknown>, state: ParseState): LlmProviderConfig {
+function parseProvider(id: string, raw: Record<string, unknown>, state: ParseState): ParsedProviderEntry {
   const path = `providers.${id}`
   for (const key of Object.keys(raw)) {
     if (!PROVIDER_KEYS.has(key)) warnAt(state, `${path}.${key}`, 'is an unknown field and was ignored')
+  }
+  // 协议写坏时这条记录不成为端点：没有协议就没有适配器可挂，留下来只会让
+  // 装配阶段报一个更远的「unknown provider」。
+  let protocol: LlmProviderProtocol | undefined
+  if (raw.protocol !== undefined) {
+    if (typeof raw.protocol === 'string' && PROTOCOLS.has(raw.protocol)) {
+      protocol = raw.protocol as LlmProviderProtocol
+    } else {
+      warnAt(state, `${path}.protocol`, 'must be "openai" or "anthropic"')
+    }
+  }
+  let label: string | undefined
+  if (raw.label !== undefined) {
+    if (isNonEmptyString(raw.label)) label = raw.label
+    else warnAt(state, `${path}.label`, 'must be a non-empty string')
   }
   let baseURL: string | undefined
   if (raw.baseURL !== undefined) {
@@ -240,7 +291,7 @@ function parseProvider(id: string, raw: Record<string, unknown>, state: ParseSta
   // 配置作废（不留半个），让写错的人从 warning 里看到，而不是挑一个悄悄用。
   if (apiKey !== undefined && apiKeyEnv !== undefined) {
     warnAt(state, path, 'must not set both apiKey and apiKeyEnv; the whole provider entry was ignored')
-    return Object.freeze({})
+    return Object.freeze({ config: Object.freeze({}) })
   }
   const headers = raw.headers === undefined
     ? undefined
@@ -273,14 +324,17 @@ function parseProvider(id: string, raw: Record<string, unknown>, state: ParseSta
   }
   const policy = raw.policy === undefined ? undefined : parsePolicy(raw.policy, `${path}.policy`, state)
   return Object.freeze({
-    ...(baseURL === undefined ? {} : { baseURL }),
-    ...(apiKey === undefined ? {} : { apiKey }),
-    ...(apiKeyEnv === undefined ? {} : { apiKeyEnv }),
-    ...(headers === undefined ? {} : { headers }),
-    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-    ...(maxTokens === undefined ? {} : { maxTokens }),
-    ...(temperature === undefined ? {} : { temperature }),
-    ...(policy === undefined ? {} : { policy }),
+    config: Object.freeze({
+      ...(baseURL === undefined ? {} : { baseURL }),
+      ...(apiKey === undefined ? {} : { apiKey }),
+      ...(apiKeyEnv === undefined ? {} : { apiKeyEnv }),
+      ...(headers === undefined ? {} : { headers }),
+      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+      ...(maxTokens === undefined ? {} : { maxTokens }),
+      ...(temperature === undefined ? {} : { temperature }),
+      ...(policy === undefined ? {} : { policy }),
+    }),
+    ...(protocol === undefined ? {} : { endpoint: Object.freeze({ protocol, label: label ?? id }) }),
   })
 }
 
@@ -505,11 +559,13 @@ function parseDefault(
  */
 function result(
   providers: Record<string, LlmProviderConfig>,
+  endpoints: Record<string, LlmEndpointDeclaration>,
   warnings: readonly string[],
   dflt?: LlmDeploymentDefault,
 ): LoadedProviderConfig {
   return Object.freeze({
     providers: Object.freeze({ ...providers }),
+    endpoints: Object.freeze({ ...endpoints }),
     ...(dflt === undefined ? {} : { default: dflt }),
     warnings: Object.freeze([...warnings]),
   })
@@ -536,8 +592,8 @@ export async function loadProviderConfig(
   try {
     text = await readFile(file, 'utf8')
   } catch (error) {
-    if (isNotFound(error)) return result({}, [])
-    return result({}, [
+    if (isNotFound(error)) return result({}, {}, [])
+    return result({}, {}, [
       `${CONFIG_FILE}: cannot read ${file}: ${describeError(error)}`,
     ])
   }
@@ -546,12 +602,12 @@ export async function loadProviderConfig(
     // Windows 编辑器可能写入 BOM；JSON.parse 不接受它，先剥掉。
     parsed = JSON.parse(text.replace(/^\uFEFF/, ''))
   } catch (error) {
-    return result({}, [
+    return result({}, {}, [
       `${CONFIG_FILE}: invalid JSON: ${describeError(error)}`,
     ])
   }
   if (!isRecord(parsed)) {
-    return result({}, [
+    return result({}, {}, [
       `${CONFIG_FILE}: top-level value must be an object`,
     ])
   }
@@ -567,6 +623,7 @@ export async function loadProviderConfig(
     }
   }
   const providers: Record<string, LlmProviderConfig> = {}
+  const endpoints: Record<string, LlmEndpointDeclaration> = {}
   if (parsed.providers !== undefined) {
     if (!isRecord(parsed.providers)) {
       warnAt(state, 'providers', 'must be an object')
@@ -580,10 +637,17 @@ export async function loadProviderConfig(
           warnAt(state, `providers.${id}`, 'must be an object')
           continue
         }
-        providers[id] = parseProvider(id, raw, state)
+        const entry = parseProvider(id, raw, state)
+        providers[id] = entry.config
+        if (entry.endpoint !== undefined) endpoints[id] = entry.endpoint
       }
     }
   }
-  const dflt = parsed.default === undefined ? undefined : parseDefault(parsed.default, state, known)
-  return result(providers, state.warnings, dflt)
+  // 声明了 protocol 的条目自己就是端点，装配阶段会挂上它：`default.provider` 指向
+  // 这类条目时不必等调用方先把 id 报进来。
+  const reachable = known === undefined
+    ? undefined
+    : new Set([...known, ...Object.keys(endpoints)])
+  const dflt = parsed.default === undefined ? undefined : parseDefault(parsed.default, state, reachable)
+  return result(providers, endpoints, state.warnings, dflt)
 }

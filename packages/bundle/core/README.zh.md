@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/bundle-core` 导出 `rows`：一串有序的 `RowMount<BaseComposeInput>`，装的是所有其它能力都依赖的服务——`RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`AgentRelationRegistry`、`AgentRegistry`、`AgentLoop`、`SessionPersistence` 与 `LocalAttachmentService`（`ctx.attachments`）；随后解析会话 id 与模型路由，装审批与工具策略，再按描述符挂载 DeepSeek、Anthropic 与 OpenAI 兼容三个 provider，并在其上应用 `<home>/llm.json`（含每个 provider 的 `policy`——重试、fallback 与限流，由注册表的策略引擎执行）。`DEFAULT_ROUTE`、`registerProviders`、`loadProviderConfig`、`applyProviderConfigs` 也在这里。`profileBundle`（`{ id: "@new-harness/bundle-core", rows }`）是同一串行给 `loadBundles()` 用的包装，profile 可以在 `bundles` 里点这个包。它不挂工具、不注册 system prompt section——那些是 `@new-harness/bundle-tools` 与 `@new-harness/bundle-host` 的事。
+`@new-harness/bundle-core` 导出 `rows`：一串有序的 `RowMount<BaseComposeInput>`，装的是所有其它能力都依赖的服务——`RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`AgentRelationRegistry`、`AgentRegistry`、`AgentLoop`、`SessionPersistence` 与 `LocalAttachmentService`（`ctx.attachments`）；随后解析会话 id 与模型路由，装审批与工具策略，再按描述符挂载内置的 DeepSeek、Anthropic 与 OpenAI 兼容预设，加上 `<home>/llm.json` 声明的端点实例，并应用该文件（含每个 provider 的 `policy`——重试、fallback 与限流，由注册表的策略引擎执行）。`DEFAULT_ROUTE`、`registerProviders`、`loadProviderConfig`、`applyProviderConfigs` 也在这里。`profileBundle`（`{ id: "@new-harness/bundle-core", rows }`）是同一串行给 `loadBundles()` 用的包装，profile 可以在 `bundles` 里点这个包。它不挂工具、不注册 system prompt section——那些是 `@new-harness/bundle-tools` 与 `@new-harness/bundle-host` 的事。
 
 ## Table of Contents
 
@@ -54,7 +54,7 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 | `agent` | `AgentRegistry`（`ctx.agents`） |
 | `agent-loop` | `AgentLoop` |
 | `planning` | `PlanningService`（`ctx.planning`）：清除/注册计划策略段、声明 `exit_plan`；会话打开后由 `createHarness()` 接上 |
-| `llm-providers` | 三个描述符与 `<home>/llm.json`；每个 provider 的 `policy` 经 `configure()` 生效，诊断落到 `state.llmWarnings` |
+| `llm-providers` | 内置描述符、`<home>/llm.json` 声明的端点实例，以及该文件里的逐 provider 配置；每个 `policy` 经 `configure()` 生效，诊断落到 `state.llmWarnings` |
 
 ## Understand the implementation
 
@@ -82,7 +82,7 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 
 会话头的 `plan` 做形状校验：恢复时不是布尔值直接报错（不按 false 猜，避免计划静默丢失），`attach()` 与 `set()` 也做运行时布尔校验。
 
-provider 辅助函数从 `@new-harness/base` 拆到这里。`llm.json` 每次组装只读一次，从不阻断启动，所有问题都是 warning：缺文件时没有 provider 也没有 warning，语法错误一条 warning，结构合法但字段写错时保留能用的部分并逐字段 warning。provider 条目不带模型目录——目录的唯一来源是 `ctx.llm.refreshModels()` 向端点发现后写入的缓存——可以带生成参数默认值（`reasoningEffort`、`maxTokens`、`temperature`）；写坏一个值只丢该字段并留 warning，`prepareCall()` 会把这些默认值垫在显式调用参数下面。provider 条目也可以带凭据来源，只能有一个：`apiKeyEnv`（环境变量名）或 `apiKey`（密钥本身，给把 key 存进 `llm.json` 的宿主用）；两个都写是自相矛盾的，整条 provider 条目作废并留 warning，警告文本里不会出现密钥本身。它还可以带 `policy`（`retry`、`fallback`、`limits`）：这个对象作为 provider 配置的一部分交给 `ctx.llm.configure()`，由注册表的策略引擎按每次 attempt 执行。provider 配置被拒只记 warning，该 provider 保持 `configured: false`，其余照常工作。
+provider 辅助函数从 `@new-harness/base` 拆到这里。`llm.json` 每次组装只读一次，从不阻断启动，所有问题都是 warning：缺文件时没有 provider 也没有 warning，语法错误一条 warning，结构合法但字段写错时保留能用的部分并逐字段 warning。provider 条目不带模型目录——目录的唯一来源是 `ctx.llm.refreshModels()` 向端点发现后写入的缓存——可以带生成参数默认值（`reasoningEffort`、`maxTokens`、`temperature`）；写坏一个值只丢该字段并留 warning，`prepareCall()` 会把这些默认值垫在显式调用参数下面。provider 条目也可以带凭据来源，只能有一个：`apiKeyEnv`（环境变量名）或 `apiKey`（密钥本身，给把 key 存进 `llm.json` 的宿主用）；两个都写是自相矛盾的，整条 provider 条目作废并留 warning，警告文本里不会出现密钥本身。它还可以带 `policy`（`retry`、`fallback`、`limits`）：这个对象作为 provider 配置的一部分交给 `ctx.llm.configure()`，由注册表的策略引擎按每次 attempt 执行。provider 配置被拒只记 warning，该 provider 保持 `configured: false`，其余照常工作。 provider 条目声明了 `protocol`（`"openai"` 或 `"anthropic"`）时，它是**端点实例**而不是内置预设：条目名就是 provider id，`label` 是给用户看的名字，`baseURL` 是它唯一的地址来源——预设的默认域名、`baseURLEnv` 与 `apiKeyEnv` 都不继承，因此忘了写密钥的端点会直接失败，而不是悄悄去请求别人的域名。端点实例没写 `baseURL` 时不挂载，并留一条自己的 warning。多端点部署因此是配置，不是代码。
 
 `HarnessOptions.generation` 装入口解析出的显式生成参数（CLI flag 覆盖 profile route 行）；`@new-harness/base` 把它作为 `controls` 放进 loop 绑定，loop 每步把它与这里的 provider 默认值合并。
 
@@ -119,7 +119,8 @@ provider 的失败策略写在 `providers.<id>.policy` 下：`retry`（`{ attemp
 - **预算是会话头状态，不是一行。** 它靠会话头在 resume/fork 后保留，但没有服务拥有它：`createHarness()` 按 record 重建已用量；profile 也不能换一个预算实现。
 - **`session` 行是解析不是打开。** 它做成行，是为了让路由决策留在已经拥有持久化的 bundle 里，但它不挂任何东西；打开发生在 `@new-harness/base`。
 - **一个状态袋。** 行通过写 `ComposeState` 共享结果；在写它的行之前读，只会得到 `undefined` 而不是编译错误。
-- **内置 provider 集合固定。** DeepSeek、Anthropic 与一个 OpenAI 兼容 provider；换厂商要 `llmFactory` 或新适配器，`llm.json` 只能配置已挂载的 id。
+- **线协议仍是代码。** `llm.json` 可以定义任意多个端点，但只能用本包挂载的两套协议（`openai`、`anthropic`）；第三套线协议要新适配器包或注入 `llmFactory`。
+- **图片 token 估算看 provider id，不看协议。** `@new-harness/agent-loop` 的 `estimateImageTokensFor()` 按 `openai` / `deepseek` / `anthropic` 这几个 id 分派，其它 id 的端点实例即使说 OpenAI 线格式，也落回通用估算。
 - **目录不是白名单。** 发现缓存里没有的模型 id 仍会原样发给 provider。
 - **fallback 只有一层。** 目标按声明顺序尝试，不会使用目标自己的 fallback 链。
 - **fallback 目标用目标 provider 的当前配置。** 目标只是 provider/model 路由；注册表在调用时用该 provider 当前的配置构建它。

@@ -136,7 +136,83 @@ async function errorDetail(response: Response): Promise<string> {
 }
 
 /**
- * 解析 `/models` 响应，只保留带非空 `id` 的条目。
+ * 读一个非负数字；不是有限数或为负时按未声明处理。
+ * @param value - 载荷里的原值。
+ * @returns 该值，或 undefined。
+ */
+function nonNegative(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+/**
+ * 读一个正整数；别的形状按未声明处理。
+ * @param value - 载荷里的原值。
+ * @returns 该值，或 undefined。
+ */
+function positiveInt(value: unknown): number | undefined {
+  return Number.isInteger(value) && (value as number) > 0 ? (value as number) : undefined
+}
+
+/**
+ * 读一层对象的属性；不是对象时返回 undefined。
+ * @param value - 载荷里的原值。
+ * @param key - 属性名。
+ * @returns 该属性，或 undefined。
+ */
+function field(value: unknown, key: string): unknown {
+  if (value === null || typeof value !== 'object') return undefined
+  return (value as Record<string, unknown>)[key]
+}
+
+/**
+ * 解析 `/models` 响应里的一个条目。
+ *
+ * 只读 OpenAI 兼容端点上真有的事实：`id` 必有，其余按端点声明取——`name` 作展示名，
+ * `limit.context` / `limit.output` 作上下文与输出上限，`cost.text.*.price` 作价格，
+ * `capabilities.reasoning.effort` 作推理档位，`modalities.input` 里有 `image/*`
+ * 才声明可看图。端点是能直接跑的 chat 端点，`type` 声明为 embedding 的模型
+ * （向量模型）不是对话目标，直接丢掉，不进目录。
+ * @param entry - `data[]` 里的一项。
+ * @returns 模型元数据；缺 id 或是向量模型时为 undefined。
+ */
+function parseModelEntry(entry: unknown): LlmModelInfo | undefined {
+  const id = field(entry, 'id')
+  if (typeof id !== 'string' || id.trim() === '') return undefined
+  if (field(entry, 'type') === 'embedding') return undefined
+  const name = field(entry, 'name')
+  const limit = field(entry, 'limit')
+  const cost = field(field(entry, 'cost'), 'text')
+  const effort = field(field(field(entry, 'capabilities'), 'reasoning'), 'effort')
+  const modalities = field(field(entry, 'modalities'), 'input')
+  const efforts = Array.isArray(effort)
+    ? effort
+      .filter((value): value is string => typeof value === 'string' && value.trim() !== '')
+      .map((value) => Object.freeze({ id: value }))
+    : []
+  const seesImage = Array.isArray(modalities)
+    && modalities.some((value) => typeof value === 'string' && value.startsWith('image/'))
+  return Object.freeze({
+    id,
+    ...(typeof name === 'string' && name.trim() !== '' ? { label: name } : {}),
+    ...(positiveInt(field(limit, 'context')) === undefined
+      ? {}
+      : { contextWindow: positiveInt(field(limit, 'context')) }),
+    ...(positiveInt(field(limit, 'output')) === undefined
+      ? {}
+      : { maxOutputTokens: positiveInt(field(limit, 'output')) }),
+    ...(efforts.length === 0 ? {} : { reasoningEfforts: Object.freeze(efforts) }),
+    ...(seesImage ? { inputModalities: Object.freeze(['text', 'image'] as const) } : {}),
+    ...(nonNegative(field(field(cost, 'input'), 'price')) === undefined
+      ? {}
+      : { priceIn: nonNegative(field(field(cost, 'input'), 'price')) }),
+    ...(nonNegative(field(field(cost, 'output'), 'price')) === undefined
+      ? {}
+      : { priceOut: nonNegative(field(field(cost, 'output'), 'price')) }),
+  })
+}
+
+/**
+ * 解析 `/models` 响应，保留可以对话的模型。
  * @param payload - 解析后的 JSON。
  * @param name - 错误消息里的 provider 名。
  * @returns 冻结的模型元数据列表。
@@ -148,8 +224,8 @@ function parseModelList(payload: unknown, name: string): readonly LlmModelInfo[]
   }
   const models: LlmModelInfo[] = []
   for (const entry of data) {
-    const id = (entry as { id?: unknown } | null)?.id
-    if (typeof id === 'string' && id.trim() !== '') models.push(Object.freeze({ id }))
+    const model = parseModelEntry(entry)
+    if (model !== undefined) models.push(model)
   }
   return Object.freeze(models)
 }
@@ -600,20 +676,23 @@ export function createOpenAICompatibleProvider(options: OpenAICompatibleOptions)
  */
 export function createOpenAIProviderFromConfig(
   input: LlmProviderCreateInput,
-  options: { apiKey?: string; fetch?: typeof fetch } = {},
+  options: { apiKey?: string; fetch?: typeof fetch; descriptor?: LlmProviderDescriptor } = {},
 ): LlmProvider {
-  const apiKeyEnv = input.config.apiKeyEnv ?? openAIDescriptor.apiKeyEnv?.[0] ?? 'OPENAI_API_KEY'
+  // 预设与端点实例共用一个实现：默认 baseURL、密钥环境变量名与错误信息里的名字
+  // 都从传进来的描述符取，端点因此不会悄悄继承 api.openai.com 或 OPENAI_API_KEY。
+  const descriptor = options.descriptor ?? openAIDescriptor
+  const apiKeyEnv = input.config.apiKeyEnv ?? descriptor.apiKeyEnv?.[0] ?? 'OPENAI_API_KEY'
   const apiKey = options.apiKey ?? input.config.apiKey ?? firstEnv([apiKeyEnv])
   return createOpenAICompatibleProvider({
     apiKeyEnv,
     baseUrl: input.config.baseURL
-      ?? firstEnv(openAIDescriptor.baseURLEnv)
-      ?? openAIDescriptor.defaultBaseURL
+      ?? firstEnv(descriptor.baseURLEnv)
+      ?? descriptor.defaultBaseURL
       ?? 'https://api.openai.com/v1',
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(input.config.headers === undefined ? {} : { headers: input.config.headers }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-    name: 'openai',
+    name: descriptor.id,
   })
 }
 

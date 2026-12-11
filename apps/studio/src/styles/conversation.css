@@ -1861,3 +1861,322 @@ button.att-thumb:active {
     padding: 16px;
   }
 }
+
+/* ---- 模型选择器 ---- */
+
+.hero-entry-dot[data-tone='warning'] {
+  background: var(--warning);
+}
+
+.model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 200px;
+  height: 28px;
+  padding: 0 8px 0 9px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: var(--t-caption);
+  white-space: nowrap;
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.model-chip:hover {
+  background: color-mix(in srgb, var(--text) 4.5%, transparent);
+  color: var(--text);
+}
+
+.model-chip[data-state='warning'] {
+  color: var(--warning);
+}
+
+.model-chip[data-state='error'] {
+  color: var(--danger);
+}
+
+.model-chip-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.model-chip-dot[data-state='warning'] {
+  background: var(--warning);
+}
+
+.model-chip-dot[data-state='error'] {
+  background: var(--danger);
+}
+
+.model-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-picker {
+  position: fixed;
+  z-index: var(--z-command);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--veil-strong);
+  box-shadow: var(--shadow-panel);
+  backdrop-filter: blur(22px) saturate(1.5);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  animation: model-picker-in var(--dur-2) var(--ease-out);
+}
+
+@keyframes model-picker-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.99); }
+  to { opacity: 1; transform: none; }
+}
+
+.model-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-3);
+}
+
+.model-picker-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: var(--t-sub);
+  outline: none;
+}
+
+.model-picker-search input::placeholder {
+  color: var(--text-4);
+}
+
+.model-picker-list {
+  flex: 1 1 auto;
+  /* 面板高度是算出来的上限：不给 0 的最小高度，列表会撑住不缩，footer 压到行上。 */
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 0 6px;
+  /* 滚到一半的行用渐隐收边，看起来是“还有更多”，不是被切掉。 */
+  mask-image: linear-gradient(to bottom, transparent 0, #000 7px, #000 calc(100% - 9px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 7px, #000 calc(100% - 9px), transparent 100%);
+}
+
+.model-picker-group + .model-picker-group {
+  margin-top: 6px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+
+.model-picker-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px 4px;
+}
+
+.model-picker-group-name {
+  color: var(--text-3);
+  font-size: var(--t-micro);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.model-picker-group-meta {
+  color: var(--text-3);
+  font-size: var(--t-micro);
+}
+
+.model-picker-group-meta[data-state='failed'] {
+  color: var(--danger);
+}
+
+.model-picker-group-meta[data-state='empty'] {
+  color: var(--warning);
+}
+
+.model-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 12px;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+  transition: background var(--dur-1) var(--ease-out);
+}
+
+.model-picker-row[data-cursor='true'] {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.model-picker-row[data-selected='true'] {
+  color: var(--accent);
+}
+
+.model-picker-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.model-picker-row-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--t-sub);
+  font-weight: 500;
+}
+
+.model-picker-row-meta {
+  display: flex;
+  gap: 8px;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: var(--t-micro);
+  white-space: nowrap;
+}
+
+.model-picker-free {
+  flex: none;
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--success) 16%, transparent);
+  color: var(--success);
+  font-size: var(--t-micro);
+  line-height: 15px;
+}
+
+.model-picker-row-meta .mono {
+  /* id 是可以缩的那一段：让它先让步，别把后面的上下文与例外标记挤掉。 */
+  flex: 0 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  color: var(--text-4);
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.model-picker-row-meta > span:not(.mono):not(.model-picker-free) {
+  flex: none;
+}
+
+.model-picker-note,
+.model-picker-error {
+  display: flex;
+  gap: 6px;
+  padding: 6px 12px;
+  color: var(--text-3);
+  font-size: var(--t-micro);
+  line-height: 1.5;
+}
+
+.model-picker-error {
+  color: var(--danger);
+}
+
+.model-picker-note[data-tone='warning'] {
+  align-items: flex-start;
+  color: var(--warning);
+}
+
+.model-picker-note[data-tone='warning'] svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.model-picker-effort {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.model-picker-effort-label {
+  color: var(--text-3);
+  font-size: var(--t-micro);
+}
+
+.model-picker-effort-options {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.model-picker-effort-option {
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: var(--t-micro);
+}
+
+.model-picker-effort-option[data-active='true'] {
+  background: var(--surface-solid);
+  color: var(--text);
+  box-shadow: var(--shadow-control);
+}
+
+.model-picker-list {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text) 18%, transparent) transparent;
+}
+
+.model-picker-list::-webkit-scrollbar {
+  width: 10px;
+}
+
+.model-picker-list::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--text) 20%, transparent);
+  background-clip: content-box;
+}
+
+.model-picker-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.model-picker-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.model-picker-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px 8px;
+  border-top: 1px solid var(--line);
+}
+
+.model-picker-foot .menu-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--t-micro);
+}
+
+.model-picker-hint {
+  color: var(--text-4);
+  font-size: var(--t-micro);
+}

@@ -390,6 +390,13 @@ export interface LlmModelInfo {
   readonly reasoningEfforts?: readonly LlmReasoningEffort[]
   /** 接受的输入模态；只允许 `'text'` 与 `'image'`。 */
   readonly inputModalities?: readonly LlmInputModality[]
+  /**
+   * 端点声明的输入价格，单位是「每百万 token」；币种与计价口径由端点自己说了算，
+   * 注册表只搬运数字。0 表示端点声明这项免费。
+   */
+  readonly priceIn?: number
+  /** 端点声明的输出价格，口径同 {@link LlmModelInfo.priceIn}。 */
+  readonly priceOut?: number
   /** 追加系统提示词的位置策略。 */
   readonly systemPromptUpdate?: LlmSystemPromptUpdate
 }

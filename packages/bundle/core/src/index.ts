@@ -43,7 +43,13 @@ export type { PlanningOptions } from './planning.ts'
 export { applyProviderConfigs, BUILTIN_PROVIDER_IDS, registerProviders } from './providers.ts'
 export type { ProviderMountOptions, ProviderMountResult, ProviderOptions } from './providers.ts'
 export { loadProviderConfig } from './llm-config.ts'
-export type { LoadedProviderConfig, LlmDeploymentDefault, LoadProviderConfigOptions } from './llm-config.ts'
+export type {
+  LoadedProviderConfig,
+  LlmDeploymentDefault,
+  LlmEndpointDeclaration,
+  LlmProviderProtocol,
+  LoadProviderConfigOptions,
+} from './llm-config.ts'
 
 /** 默认模型路由。 */
 export const DEFAULT_ROUTE: ModelRoute = Object.freeze({

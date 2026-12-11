@@ -625,7 +625,8 @@ export type ChainSession = {
   updatedAt: number
   lastEvent: string
   approvalPolicy: ApprovalPolicy
-  effort: Effort
+  /** 该轮显式选择的推理档位；没有选择时省略。 */
+  effort?: Effort
   /** 不经工具卡片的模型活动（Inspector 轨迹用）。 */
   activities: ActivityEvent[]
 }
@@ -681,7 +682,7 @@ export function sessionFromChain(chain: RunView[]): ChainSession | null {
     updatedAt: latest.updatedAt,
     lastEvent: statusLabel(latest.status),
     approvalPolicy: latest.approvalPolicy ?? 'ask',
-    effort: latest.effort ?? 'high',
+    effort: latest.effort,
     activities,
   }
 }

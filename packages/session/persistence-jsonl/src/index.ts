@@ -532,10 +532,14 @@ export class SessionPersistence extends SessionPersistenceService {
     const file = sessionFile(this.home, sessionId)
     const previous = this.chains.get(file) ?? Promise.resolve()
     // 合并发生在 writeSessionMeta 的跨进程锁内，这里不再预读，避免陈旧快照覆盖。
-    const next = previous.then(async () => {
+    // 前一次写入失败不该拦住这一次：排队只保证先后，不承担失败传播；每次写入的
+    // 成败都由各自的调用方从 `await next` 上看到。
+    const next = previous.catch(() => {}).then(async () => {
       await writeSessionMeta(this.home, sessionId, patch)
     })
-    this.chains.set(file, next)
+    // 链上留的这份只用于排下一次写入：它不是任何调用方的结果，所以它自己的拒绝
+    // 必须先被消化，否则一次锁超时就会变成无人处理的拒绝，把整个宿主带走。
+    this.chains.set(file, next.catch(() => {}))
     await next
   }
 

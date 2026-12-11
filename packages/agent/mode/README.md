@@ -128,7 +128,7 @@ Rules enforced by `parseMode()` / `normalizeMode()`:
 - [`@new-harness/loop`](../loop/README.md) — executes `single` / `tool-loop` / `sequence` and fails closed on missing capabilities.
 - [`@new-harness/base`](../../bundle/base/README.md) — resolves the mode per home, persists it in the session header and appends `mode.prompt` to the system prompt.
 - [`@new-harness/bundle-core`](../../bundle/core/README.md) — the `session` row resolves the mode id and restores it on resume.
-- [docs/Philosophy.md](../../../docs/Philosophy.md#agent-模式) — the definition this package implements.
+- [Project Concepts](../../../docs/项目概念.md#agent-模式) — the definition this package implements.
 
 ## Model Experience
 
