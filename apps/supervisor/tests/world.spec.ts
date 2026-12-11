@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
-import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -291,6 +291,86 @@ test('worktree package → candidate → keep the artifact → rollback; live ho
     const statusAfterBroken = await (await fetch(`http://127.0.0.1:${hostdPort}/api/status`)).json() as { pkg: string }
     assert.equal(statusAfterBroken.pkg, 'pkg-v1')
     assert.deepEqual(await readdir(join(home, 'sessions')), sessionsBefore)
+  } finally {
+    await supervisor.shutdown()
+    await rm(home, { recursive: true, force: true })
+    await rm(repo, { recursive: true, force: true })
+    await rm(artifactRoot, { recursive: true, force: true })
+    await rm(candidateRoot, { recursive: true, force: true })
+  }
+})
+
+test('two self-modification rounds stack: the next worktree starts at the kept commit', async () => {
+  const repo = await makeHostdRepo('hostd-v1', 'pkg-v1')
+  const home = await mkdtemp(join(tmpdir(), 'stack-home-'))
+  const artifactRoot = await mkdtemp(join(tmpdir(), 'stack-current-'))
+  const candidateRoot = await mkdtemp(join(tmpdir(), 'stack-candidates-'))
+  const current = await makeCurrent(artifactRoot)
+  await ensureHomeIdentity(home)
+  await symlink(resolve('node_modules'), join(repo, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir').catch(() => undefined)
+  await bootstrapSupervisor({ home, from: current, releaseRoot: artifactRoot })
+  const controlPort = await freePort()
+  const hostdPort = await freePort()
+  const supervisor: Supervisor = await startSupervisor({
+    home,
+    releaseRoot: artifactRoot,
+    candidateRoot,
+    repo,
+    // 这里验证连续两轮的基点与叠加；夹具仓库没有 tsconfig，类型检查由门槛自己的用例覆盖。
+    keepGate: async () => [],
+    controlPort,
+    hostdPort,
+    candidatePort: await freePort(),
+    previewPort: await freePort(),
+    bootTimeoutMs: 30_000,
+    buildTimeoutMs: 90_000,
+  })
+  try {
+    const pkgRelative = join('packages', 'example', 'example-lib', 'src', 'index.ts')
+    const hostdRelative = join('apps', 'hostd', 'src', 'bin.ts')
+
+    // 第一轮：只改候选包，keep 把提交落回 live repo。
+    const first = await control(controlPort, '/worktree', 'POST', { id: 'stack-1' })
+    assert.equal(first.status, 200, JSON.stringify(first.body))
+    await writeFile(join(first.body.worktree.path as string, pkgRelative), packageSource('pkg-a'), 'utf8')
+    const candidateOne = await control(controlPort, '/candidate', 'POST', { fromWorktree: 'stack-1' })
+    assert.equal(candidateOne.status, 200, JSON.stringify(candidateOne.body))
+    const keptOne = await control(controlPort, '/candidate/keep', 'POST', {})
+    assert.equal(keptOne.status, 200, JSON.stringify(keptOne.body))
+    const headOne = (await git(['rev-parse', 'HEAD'], repo)).trim()
+    assert.equal(keptOne.body.current.sourceCommit, headOne)
+    assert.equal(await git(['status', '--porcelain'], repo), '')
+
+    // 第二轮：新 worktree 的基点就是第一轮 keep 的提交，第一轮改动已在里面。
+    const second = await control(controlPort, '/worktree', 'POST', { id: 'stack-2' })
+    assert.equal(second.status, 200, JSON.stringify(second.body))
+    assert.equal(second.body.worktree.commit, headOne)
+    assert.match(await readFile(join(second.body.worktree.path as string, pkgRelative), 'utf8'), /pkg-a/)
+    await writeFile(join(second.body.worktree.path as string, hostdRelative), hostdSource('hostd-b'), 'utf8')
+    const candidateTwo = await control(controlPort, '/candidate', 'POST', { fromWorktree: 'stack-2' })
+    assert.equal(candidateTwo.status, 200, JSON.stringify(candidateTwo.body))
+    const keptTwo = await control(controlPort, '/candidate/keep', 'POST', {})
+    assert.equal(keptTwo.status, 200, JSON.stringify(keptTwo.body))
+    const headTwo = (await git(['rev-parse', 'HEAD'], repo)).trim()
+    assert.equal(keptTwo.body.current.sourceCommit, headTwo)
+    assert.equal(await git(['status', '--porcelain'], repo), '')
+
+    // 两轮的改动都在最终源码与最终 artifact 里。
+    assert.match(await readFile(join(repo, pkgRelative), 'utf8'), /pkg-a/)
+    assert.match(await readFile(join(repo, hostdRelative), 'utf8'), /hostd-b/)
+    const live = await (await fetch(`http://127.0.0.1:${hostdPort}/api/status`)).json() as { pkg: string; marker: string }
+    assert.equal(live.pkg, 'pkg-a')
+    assert.equal(live.marker, 'hostd-b')
+
+    // 退回一轮：只有第二轮那条提交被 revert，第一轮改动仍在本分支上。
+    const rolled = await control(controlPort, '/rollback', 'POST', {})
+    assert.equal(rolled.status, 200, JSON.stringify(rolled.body))
+    assert.match(await git(['log', '--oneline', '-1'], repo), /Revert/)
+    assert.match(await readFile(join(repo, pkgRelative), 'utf8'), /pkg-a/)
+    assert.match(await readFile(join(repo, hostdRelative), 'utf8'), /hostd-v1/)
+    const afterRollback = await (await fetch(`http://127.0.0.1:${hostdPort}/api/status`)).json() as { pkg: string; marker: string }
+    assert.equal(afterRollback.pkg, 'pkg-a')
+    assert.equal(afterRollback.marker, 'hostd-v1')
   } finally {
     await supervisor.shutdown()
     await rm(home, { recursive: true, force: true })
