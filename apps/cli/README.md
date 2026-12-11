@@ -222,7 +222,7 @@ Configuration precedence, including the row-mount exception, is defined once in 
 - `git_status` / `git_diff` / `git_log` are read-only git tools.
 - The system prompt includes the current time, time zone, working directory, and platform each turn.
 - `ask_user` asks you a question in the terminal.
-- `todo_write` / `todo_read` keep an in-memory task list for the session.
+- `todo_write` / `todo_read` keep an in-memory list of developer work records for the session; items are records, not the user's current request, and the tools do not schedule or execute them.
 - `skill_list` / `skill_load` read skills from `<home>/skills/*/SKILL.md`.
 - MCP servers listed in `<home>/mcp.json` expose `<server>__<tool>` tools.
 - `profile install` / `profile sync` run npm only; installed bundles resolve from the profile directory because `createHarness` passes the profile's own directory as the bundle `baseDir`.

@@ -221,7 +221,7 @@ cost  4 USD
 - `git_status` / `git_diff` / `git_log` 是只读 git 工具。
 - system prompt 每轮包含当前时间、时区、工作目录与平台。
 - `ask_user` 会在终端向你提问。
-- `todo_write` / `todo_read` 维护会话内的内存待办清单。
+- `todo_write` / `todo_read` 维护开发者工作记录用的会话内清单；条目只作记录，不代表用户当前要求，也不会被工具调度或执行。
 - `skill_list` / `skill_load` 读取 `<home>/skills/*/SKILL.md`。
 - `<home>/mcp.json` 里的 MCP 服务器提供 `<server>__<tool>` 工具。
 - `profile install` / `profile sync` 只跑 npm；装上的 bundle 由 `createHarness` 把 profile 自己的目录当作 bundle `baseDir` 解析。

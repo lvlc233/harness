@@ -44,7 +44,7 @@ State is a `JsonStore` over `<home>/goal.json`, so writes are atomic. `goal_set`
 ## Further Exploration
 
 - [`@new-harness/storage`](../../storage/storage/README.md) — atomic JSON writes.
-- [`@new-harness/todo`](../../todo/tool-todo/README.md) — per-turn todo list, a lighter mechanism.
+- [`@new-harness/todo`](../../todo/tool-todo/README.md) — developer work records; it does not drive the agent through goal steps.
 
 ## Model Experience
 

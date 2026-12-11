@@ -1,5 +1,5 @@
 ---
-description: "Todo tools for the agent: todo_write replaces the list, todo_read returns it, with pending/in_progress/completed markers."
+description: "A list for developers to record current work items; it is not a user task instruction and does not execute items."
 kind: "package-reference"
 ---
 
@@ -73,4 +73,4 @@ None.
 
 ## Dev Note
 
-The tools are a closure over a list, not a service, because nothing else needs to read it yet. Persisting it would belong to session metadata, not to this package.
+The tools hold the list in a closure. Unmounting the tools drops the list; this package does not persist it in the session or elsewhere.

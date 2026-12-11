@@ -44,7 +44,7 @@ await loadGoal(home)
 ## Further Exploration
 
 - [`@new-harness/storage`](../../storage/storage/README.md)——原子 JSON 写入。
-- [`@new-harness/todo`](../../todo/tool-todo/README.md)——按轮的 todo 列表，更轻的机制。
+- [`@new-harness/todo`](../../todo/tool-todo/README.md)——开发者工作记录清单；它不驱动 Agent 执行目标步骤。
 
 ## Model Experience
 

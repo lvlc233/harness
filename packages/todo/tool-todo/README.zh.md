@@ -1,5 +1,5 @@
 ---
-description: "给 agent 的待办工具：todo_write 整体替换清单，todo_read 读回，状态用 pending/in_progress/completed 标记。"
+description: "供开发者记录当前工作事项的清单工具；清单只用于记录，不是用户任务指令，也不负责执行事项。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/tool-todo` 注册 `todo_write` 与 `todo_read`。清单只活在当前挂载的内存里：`todo_write` 整体替换，`todo_read` 返回同样的格式化文本。条目是 `{ content, status }`，状态为 `pending`、`in_progress`、`completed`；最多 50 条。
+`@new-harness/tool-todo` 注册 `todo_write` 与 `todo_read`，供开发者工作流记录当前事项。清单只活在当前挂载的内存里：`todo_write` 整体替换，`todo_read` 返回同样的格式化文本。条目是 `{ content, status }`，状态为 `pending`、`in_progress`、`completed`；最多 50 条。清单是开发记录，不代表用户当前要求 Agent 执行这些事项；工具不调度或执行条目。
 
 ## Table of Contents
 
@@ -73,4 +73,4 @@ mountTodoTools(ctx)
 
 ## Dev Note
 
-工具是闭包持有清单，而不是 service，因为暂时没有别的消费者。持久化应该属于会话元数据，而不是这个包。
+清单由工具闭包持有。卸载工具后清单随之消失；本包不把它写入会话或其它持久化存储。
