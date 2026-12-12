@@ -640,7 +640,8 @@ async function resolveAttachmentImages(
  * 把 user 消息里的文件块换成确定性文本占位。
  *
  * 文件字节不解析、不进请求，也不参与图片预算：一份文件在模型看来就是
- * `[file <name>]` 这一行文本。只处理 user 消息——tool 与 assistant 的文件块由
+ * `[file <name> at <path>]` 这一行文本，模型要读内容就按路径调文件工具。只处理
+ * user 消息——tool 与 assistant 的文件块由
  * 适配器映射成同一形状的占位；没有文件块的消息原样返回，不复制数组。
  * @param messages - 已组装、尚未发给适配器的消息。
  * @returns 文件块都已换成文本占位的消息数组。

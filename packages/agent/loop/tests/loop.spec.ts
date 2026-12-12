@@ -10,7 +10,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { brandString } from '@new-harness/brand'
-import { AttachmentService } from '@new-harness/attachment'
+import { AttachmentService, fileExtension } from '@new-harness/attachment'
 import type { FileAttachmentRef, ImageAttachmentRef, StoredImage } from '@new-harness/attachment'
 import { Context } from 'cordis'
 import type { Fiber } from 'cordis'
@@ -1172,6 +1172,18 @@ test('29) 图片引用在 buildRequest 里解析成内联字节；无附件服�
   assert.equal(JSON.stringify(built.snapshot).includes('AAAA'), false)
 })
 
+/** 桩 provider 报告的附件目录；与 `fileLocation()` 拼出的路径同源。 */
+const STUB_FILE_DIRECTORY = '/home/attachments'
+
+/**
+ * 桩 provider 的文件位置：目录 + 摘要 + 由 mediaType 推出的扩展名。
+ * @param ref - 除 `path` 之外的文件身份。
+ * @returns 绝对路径。
+ */
+function stubFileLocation(ref: Omit<FileAttachmentRef, 'path'>): string {
+  return `${STUB_FILE_DIRECTORY}/${ref.sha256}${fileExtension(ref.mediaType)}`
+}
+
 /** 只返回固定字节的内存附件 provider，供请求解析测试使用。 */
 class StubAttachments extends AttachmentService {
   /**
@@ -1179,6 +1191,17 @@ class StubAttachments extends AttachmentService {
    */
   constructor(ctx: Context) {
     super(ctx)
+  }
+
+  /** 桩不落盘；目录只用来让引用里的路径有来源。 */
+  readonly fileDirectory = STUB_FILE_DIRECTORY
+
+  /**
+   * @param ref - 除 `path` 之外的文件身份。
+   * @returns 与 `storeFile()` 同源的绝对路径。
+   */
+  fileLocation(ref: Omit<FileAttachmentRef, 'path'>): string {
+    return stubFileLocation(ref)
   }
 
   /**
@@ -1251,6 +1274,17 @@ class CountingAttachments extends AttachmentService {
    */
   constructor(ctx: Context) {
     super(ctx)
+  }
+
+  /** 桩不落盘；目录只用来让引用里的路径有来源。 */
+  readonly fileDirectory = STUB_FILE_DIRECTORY
+
+  /**
+   * @param ref - 除 `path` 之外的文件身份。
+   * @returns 与 `storeFile()` 同源的绝对路径。
+   */
+  fileLocation(ref: Omit<FileAttachmentRef, 'path'>): string {
+    return stubFileLocation(ref)
   }
 
   /**
@@ -1633,7 +1667,7 @@ test('36) 工具返回图片：tool/result 写回 blocks，下一步请求里是
   await handle.dispose()
 })
 
-test('37) user 文件块不读字节、不占图片预算，组请求时变成 [file <name>] 文本占位', async () => {
+test('37) user 文件块不读字节、不占图片预算，组请求时变成 [file <name> at <path>] 文本占位', async () => {
   const app = await boot()
   const record = app.ctx.records.get(app.recordId)
   assert.ok(record)
@@ -1644,6 +1678,7 @@ test('37) user 文件块不读字节、不占图片预算，组请求时变成 [
     size: 5,
     sha256: 'f'.repeat(64),
     name: 'notes.txt',
+    path: `/home/attachments/${'f'.repeat(64)}.txt`,
   }
   const image = imageRef(4, 'shot.png', { width: 512, height: 512 })
   record.append('user/message', {
@@ -1668,7 +1703,7 @@ test('37) user 文件块不读字节、不占图片预算，组请求时变成 [
     role: 'user',
     content: [
       { type: 'text', text: '看文件' },
-      { type: 'text', text: '[file notes.txt]' },
+      { type: 'text', text: `[file notes.txt at /home/attachments/${'f'.repeat(64)}.txt]` },
       { type: 'image', mediaType: 'image/png', data: Buffer.alloc(4, 0x41).toString('base64') },
     ],
   }])
@@ -1810,6 +1845,7 @@ test('40) 图片/文件请求可从 record 深等重建：预算与保留张数�
     size: 5,
     sha256: 'f'.repeat(64),
     name: 'notes.txt',
+    path: `/home/attachments/${'f'.repeat(64)}.txt`,
   }
   record.append('user/message', {
     content: '看图与文件',

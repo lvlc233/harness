@@ -66,6 +66,8 @@ export interface InboxFileRef {
   readonly sha256: string
   /** 展示名。 */
   readonly name: string
+  /** 字节的绝对位置；模型按它调文件工具读取内容。 */
+  readonly path: string
 }
 
 /**

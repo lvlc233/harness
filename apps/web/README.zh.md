@@ -24,7 +24,7 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --profile coder
 
 默认部署是**loopback + 无 token**，它的安全性依赖两道检查。服务只绑 `127.0.0.1`，并且只接受 `Host` 为 `127.0.0.1`、`localhost`、`[::1]` 的请求（忽略端口），其余一律 `403 host not allowed`。这道 allowlist 挡的是 DNS rebinding：`evil.com` 上的页面把域名指到 `127.0.0.1` 后，浏览器发 `Host: evil.com` 配 `Origin: http://evil.com`——单靠 `Origin`/`Host` 等值比对拦不住这对「同源」。跨站写请求另外由 `Origin`/`Sec-Fetch-Site` 检查拒绝。
 
-绑定非 loopback 地址（`WebHostOptions.host`）会关掉 allowlist，因此必须显式配 token：没有 `--token`/`HARNESS_WEB_TOKEN` 时服务拒绝启动（`refusing to bind <host> without a token`），而不是暴露一个无鉴权的 API。这里没有 TLS：非 loopback 绑定时 Bearer token 会明文过网，需要在前置一层做 TLS 终止。
+绑定非 loopback 地址（`WebHostOptions.host`）会关掉 allowlist，因此必须显式配 token：没有 `--token`/`HARNESS_WEB_TOKEN` 时服务拒绝启动（`refusing to bind <host> without a token`），而不是暴露一个无鉴权的 API。这里没有 TLS：非 loopback 绑定时 Bearer token 会明文过网，需要在前置一层做 TLS 终止。带 `/?token=<secret>` 打开一次就把该 token 记进 `HttpOnly` + `SameSite=Strict` 的 cookie（`harness_token`），因为页面自己的脚本与样式请求带不上查询参数，也带不上 Bearer 头；其它客户端仍用 `Authorization: Bearer`。
 
 `--home` 是 *base* home（`profiles/` 的容器）。`default` 直接用它；带 `--profile <name>` 时服务端把数据根解析成 `<home>/profiles/<name>`，会话、`settings.json`、插件数据与 `ui-plugins/` 都和该 profile 的 `profile.json` 放在一起。`WebHostOptions.home` 保持 base home 语义；服务端用 `profileDataHome()` 做映射。
 
@@ -48,16 +48,15 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --profile coder
   - `approval { id, command, cwd }`——一条 shell 命令等待决定，用 `POST /api/approval { id, allow }` 回答；
   - `error { message }`——本轮失败；
   - `done { sessionId }`；
-- `GET /api/session`、`POST /api/session`——当前会话、它的模型选择（`selection`）、计划（`plan`）与 Agent 模式 id（`mode`），以及新建或切换。`POST` 接受 `{ sessionId?, mode?, budget? }`；`mode` 只在**创建**会话时生效（已打开的会话换模式返回 `400`，因为核心没有运行时的 `setMode`）；
-- `GET /api/modes`、`GET /api/modes/<id>`、`POST /api/modes`、`DELETE /api/modes/<id>`、`POST /api/modes/validate`——内置模式与 `<home>/modes/*.md`，接到 `@new-harness/mode`：列表行是 `{ id, description?, builtin }`，详情是 `{ mode, builtin, content }`（模式本体只带 id/描述/prompt/能力/组织/策略，不带模型、工具名或拓扑），校验与创建收 `{ id, content }`，删除只删文件（没有文件的内置模式回 `deleted: false`，覆盖内置的文件删掉后回落到内置）；
+- `GET /api/session`、`POST /api/session`——当前会话、它的模型选择（`selection`）与 Agent 模式 id（`mode`），以及新建或切换。`POST` 接受 `{ sessionId?, mode?, budget? }`；`mode` 只在**创建**会话时生效（已打开的会话换模式返回 `400`，因为核心没有运行时的 `setMode`）；
+- `GET /api/modes`、`GET /api/modes/<id>`、`POST /api/modes`、`DELETE /api/modes/<id>`、`POST /api/modes/validate`——内置模式与 `<home>/modes/*.md`，接到 `@new-harness/mode`：列表行是 `{ id, description?, builtin }`，详情是 `{ mode, builtin, content }`（模式本体只带 id/描述/prompt/能力/组织，不带模型、工具名或拓扑），校验与创建收 `{ id, content }`，删除只删文件（没有文件的内置模式回 `deleted: false`，覆盖内置的文件删掉后回落到内置）；
 - `POST /api/session/model`，body `{ provider, model, reasoningEffort? }`——切换当前（或 `x-session-id` 指定的）会话的模型选择，写进会话头并从下一次模型请求生效；运行中允许切换，正在流式执行的请求保持原样；
-- `POST /api/session/plan`，body `{ active: boolean }`——切换会话的计划，返回 `{ sessionId, plan }`。激活时下一次请求的系统提示词多一段计划策略（工具目录不变），`exit_plan` 提交计划后经审批弹层评审：批准退出计划，拒绝保持并返回反馈。计划评审复用 `approval` SSE 事件与 `POST /api/approval { id, allow }`（`allow: true` 表示批准）；
 - `GET /api/profile`——profile 快照 `{ name, dir, bundles, rows, sessionRows, warnings }`：`bundles` 保持声明顺序，`rows`/`sessionRows` 是打过 bundle `compose`、按挂载顺序排列的行 id，`warnings` 合并 profile 解析与 compose 警告，也包含热重载失败记录。与 `/api/*` 同样需要鉴权；非 GET 返回 `405`；
 - `GET /api/sessions`（行内可带 `mode`）、`GET /api/sessions/search?q=&limit=`、`GET /api/trace?sessionId=`、`GET /api/turns`——已保存会话、跨会话全文搜索（标题与 user/assistant/tool 文本，结果有界并携带 `skippedLines`/`error` 诊断）、执行轨迹（turn→step→model/tool，未知会话 404）与某个会话的轮次摘要；
 - `GET /api/jobs`、`GET /api/jobs/<id>/output?offset=`、`POST /api/jobs/<id>/kill`——当前会话可见的后台任务列表（实时 + 记录折叠出的历史）、按偏移读保留输出（不消耗模型游标）、代用户停止。owner 校验由任务注册表按 `x-session-id` 执行；历史任务没有输出环，输出接口返回 `unavailable`。任务页轮询 `/api/jobs`（2 秒）观察状态，因为宿主没有会话级推送通道；
 - `GET /api/subagents`、`POST /api/subagents/stop`——活跃子 agent、停止；
 - `GET /api/plugins`、`POST /api/plugins/reload|disable|enable|install|remove`——插件列表（含版本/状态/kind/依赖/描述）与生命周期；`install` body `{ path }` 从本地目录安装插件包，`remove` body `{ name }` 删除；页面保留列表与启停/重载，安装/删除目前走 API；
-- `GET /api/status`、`GET /api/history`——宿主状态与投影后的轮次；`status.model`/`status.provider` 报告当前会话的模型选择（切换过之后不再是配置面默认值），`status.plan` 报告计划，`status.context` 在会话有估算时给出最近一步的上下文压力（`estimatedInputTokens`、`contextWindow?`、`ratio?`、`partial`）；
+- `GET /api/status`、`GET /api/history`——宿主状态与投影后的轮次；`status.model`/`status.provider` 报告当前会话的模型选择（切换过之后不再是配置面默认值），`status.context` 在会话有估算时给出最近一步的上下文压力（`estimatedInputTokens`、`contextWindow?`、`ratio?`、`partial`）；
 - `GET /api/models`——`{ schemaVersion, default, primaryRoutes, selection, providers, llmWarnings }`。`selection` 是 active 会话当前的模型选择；每次请求都会向每个已挂载 provider 的端点刷新目录，`providers` 由刷新后的 `ctx.llm.listProviders()` 投影：`[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }], catalogError? }]`。`models` 是最近一次成功发现的目录（刷新成功前为空数组）；某个 provider 刷新失败只记成它的 `catalogError`，不影响其它 provider。`llmWarnings` 是 active 会话的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时为空数组），客户端据此列出已挂载 provider、配置状态与模型元数据；`default`/`primaryRoutes` 仍是宿主路由；
 - `GET /api/usage`——active 会话的用量：总量与按模型（token + `<home>/pricing.json` 成本）；没有价格的模型计进 `unknownCalls`，不猜金额；会话有估算时 `context` 重复 `/api/status` 的上下文压力。用量只按模型汇总——按构成节点的行已随 preset 设计一起删除；
 - `POST /api/session/queue`、`GET /api/session/queue`、`DELETE /api/session/queue/<id>`——运行中排队：入队、列出未执行消息、删除尚未执行的消息；当前轮结束后按序自动执行。队列只在宿主进程内，刷新页面后从 `/api/session/queue` 重新读，宿主重启即消失；
@@ -72,13 +71,13 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --profile coder
 
 工作台「任务」页是真实数据：列出当前会话可见的后台任务（状态、输出字节数、启动与耗时），运行中的任务可打开输出弹窗（读 `/api/jobs/<id>/output`，不消耗模型游标）并停止；历史任务只显示生命周期事实，输出一栏明确说不可用。空态、加载失败与历史缺结算（`unknown`）都是真实状态，不再有种子任务或演示自动化。
 
-工作台输入框识别 `/plan` 前缀：`/plan`、`/plan off` 只切换计划、不发给模型；`/plan <message>` 先切到计划再把剩余正文当普通消息发送（`/plan` 与 `/plan off` 不随附件发送，附件留在输入框）。计划激活时输入框上方显示提示条；`exit_plan` 的计划评审以计划卡出现在对话里，点「批准并执行」才退出计划。
 
 ## Options
 
 | 选项 | 含义 |
 |---|---|
 | `--port <n>` | 监听端口，默认 4173，0 表示随机 |
+| `--host <addr>` | 监听地址，默认 `127.0.0.1`；换成其它地址必须配 token |
 | `--home <dir>` | base harness home，默认 `.harness`；非默认 profile 的数据放在 `<home>/profiles/<name>` |
 | `--cwd <dir>` | 工具工作目录 |
 | `--model <name>` | 本进程内嵌 hostd 时启动会话用的模型，默认 `deepseek-chat`；监督模式代理的 hostd 忽略它，route 取 `llm.json` 的 `default` |
@@ -93,7 +92,6 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --profile coder
 
 - 单用户、一个 active 会话；已打开的会话留在 `SessionHost` 里，切换不重建 harness。profile 变化只重建 active 会话（session id 不变），其余缓存 harness 一起释放。loopback 绑定下 Bearer token 可选，其它绑定必须配 token；没有账号体系，也不做 TLS。
 - 模型切换是会话级的：`POST /api/session/model` 写会话头并在下一次请求生效，客户端刷新后用 `/api/sessions` 里的 `provider`/`model`/`reasoningEffort` 显示；provider 未配置、模型不在目录里时切换仍会成功，错误在调用时由 `ctx.llm` 报出。存在入口 route（包括 `llm.json` 的 `default`）时，重建或恢复的 harness 取那条 route，而不是会话头里存的选择。
-- 计划也是会话级的：`POST /api/session/plan` 写会话头，刷新后 `/api/sessions` 的 `plan` 可恢复；评审只走本页的审批弹层，没有浏览器连接时挂起直到超时并按拒绝处理（计划保持）。`/plan <message>` 与 `/plan` 命令都不进模型历史。
 - 任务只在宿主进程里：`/api/jobs` 能列历史，但重启后输出环消失，`/output` 对历史任务返回 `unavailable`；任务页用轮询而不是推送。
 - shell 审批是页面里逐次 Allow/Deny；`--yes` 自动放行。`ask_user` 没有对话框，因为宿主没有传 `ask`。
 - 搜索：启动时 `TAVILY_API_KEY` 或 `SEARXNG_URL` 取第一个命中的提供 `web_search`；都没有就不注册该工具。

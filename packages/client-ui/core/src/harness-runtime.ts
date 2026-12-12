@@ -444,29 +444,6 @@ export async function selectHarnessModel(
 }
 
 /**
- * 切换会话的计划：`POST /api/session/plan { active }`。
- *
- * 后端先写会话头再改内存状态，成功返回表示切换已生效；从下一次模型请求开始
- * 使用新的系统提示词（计划只加提示词段，不改工具目录）。会话还没打开时
- * 先用 `/api/session` 打开它。
- * @param sessionId - 目标会话 id。
- * @param active - 是否激活计划。
- * @returns 生效后的状态。
- */
-export async function setHarnessPlanning(sessionId: string, active: boolean): Promise<boolean> {
-  await ensureSession(sessionId)
-  const body = await request<{ plan?: boolean }>('/session/plan', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-session-id': sessionId },
-    body: JSON.stringify({ active }),
-  })
-  if (typeof body.plan !== 'boolean') {
-    throw new Error('本地 Harness 服务没有返回计划状态。')
-  }
-  return body.plan
-}
-
-/**
  * 把一个未知值读成普通对象。
  * @param value - 待读值。
  * @returns 普通对象；不是对象时为 undefined。
@@ -540,14 +517,12 @@ function modeContractOf(value: unknown): ModeContract {
   if (organization === undefined) {
     throw new Error(`模式 ${record.id} 的 organization 形状无法识别。`)
   }
-  const policies = recordOf(record.policies)
   return {
     id: record.id,
     ...(typeof record.description === 'string' ? { description: record.description } : {}),
     ...(typeof record.prompt === 'string' ? { prompt: record.prompt } : {}),
     capabilities: capabilitiesOf(record.capabilities),
     organization,
-    ...(typeof policies?.planning === 'boolean' ? { policies: { planning: policies.planning } } : {}),
   }
 }
 
@@ -1082,8 +1057,6 @@ export type SessionSummary = {
   selection?: SessionModelSelection
   /** 会话创建/恢复时选择的模式 id；`/api/sessions` 不报告时省略。 */
   mode?: string
-  /** 会话是否处于计划状态；`/api/sessions` 不报告时按 false 处理。 */
-  plan?: boolean
 }
 
 export type SessionDetail = SessionSummary & { runIds: string[] }
@@ -1096,7 +1069,6 @@ type RawSession = {
   provider?: unknown
   model?: unknown
   reasoningEffort?: unknown
-  plan?: unknown
   mode?: unknown
 }
 
@@ -1145,7 +1117,6 @@ export async function listHarnessSessions(
       pinned: false,
       ...selectionFieldsOf(session),
       ...(typeof session.mode === 'string' && session.mode !== '' ? { mode: session.mode } : {}),
-      plan: session.plan === true,
       // `/api/sessions` 不报告运行状态。这里的 active 不能拿“当前会话”顶替：
       // store 把它当作“正在运行”，标错会禁掉该会话的发送。
       active: false,
@@ -1166,7 +1137,7 @@ export async function listHarnessSessions(
  * 读当前打开会话的头：`GET /api/session`。
  *
  * 会话创建时如果没显式给 mode，服务端用的是自己的默认模式；客户端不猜这个
- * 默认值，建会话后用它把真实 mode / plan 补回本地会话。缺字段就是缺字段，
+ * 默认值，建会话后用它把真实 mode 补回本地会话。缺字段就是缺字段，
  * 调用方按需回落。
  * @returns 会话头里客户端关心的字段。
  */
@@ -1175,8 +1146,6 @@ export interface HarnessSessionHeader {
   readonly sessionId?: string
   /** 会话头里的模式 id。 */
   readonly mode?: string
-  /** 会话头里的计划状态。 */
-  readonly plan?: boolean
   /** 用户固定的方式；省略表示按策略路由。 */
   readonly pinnedMode?: string
 }
@@ -1188,19 +1157,17 @@ export interface HarnessSessionHeader {
  * 省略时读运行时当前会话。策略、固定方式与当前方式都只来自这里，客户端不维护
  * 第二份。
  * @param sessionId - 指定会话；省略时读运行时当前会话。
- * @returns 会话头里的 sessionId / mode / plan / 策略与固定方式；缺失的字段省略。
+ * @returns 会话头里的 sessionId / mode / 策略与固定方式；缺失的字段省略。
  */
 export async function readHarnessSessionHeader(sessionId?: string): Promise<HarnessSessionHeader> {
   const body = await request<{
     sessionId?: unknown
     mode?: unknown
-    plan?: unknown
     pinnedMode?: unknown
   }>('/session', sessionId === undefined ? {} : { headers: { 'x-session-id': sessionId } })
   return {
     ...(typeof body.sessionId === 'string' && body.sessionId !== '' ? { sessionId: body.sessionId } : {}),
     ...(typeof body.mode === 'string' && body.mode !== '' ? { mode: body.mode } : {}),
-    ...(typeof body.plan === 'boolean' ? { plan: body.plan } : {}),
     ...(typeof body.pinnedMode === 'string' && body.pinnedMode !== '' ? { pinnedMode: body.pinnedMode } : {}),
   }
 }
@@ -1980,14 +1947,10 @@ function pageEventOf(name: string, payload: Record<string, unknown>, state: Stre
     const id = typeof payload.id === 'string' && payload.id !== ''
       ? payload.id
       : `approval-${++state.approvals}`
-    // 计划评审走同一条 `approval` 事件：带 `kind: 'plan'` 与计划原文，回应仍是
-    // `POST /api/approval { id, allow }`（allow=true 表示批准计划）。
-    const plan = payload.kind === 'plan' && typeof payload.plan === 'string' ? payload.plan : undefined
     return {
       type: 'approval',
       id,
       command: typeof payload.command === 'string' ? payload.command : '',
-      ...(plan === undefined ? {} : { plan }),
     }
   }
   if (name === 'present') return presentEventOf(payload)

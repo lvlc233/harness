@@ -28,7 +28,7 @@ import type { ModeContract } from '@new-harness/client-ui-core/types'
 /** 一份顺序组织的服务端模式本体。 */
 const STAGED: ModeContract = {
   id: 'staged',
-  description: 'Sequence: one planning inference without tools, then a tool loop.',
+  description: 'Sequence: one inference without tools, then a tool loop.',
   prompt: 'Plan before executing. The first phase is a single reasoning step without tools.',
   capabilities: { model: { required: true }, tools: { required: false } },
   organization: {
@@ -38,7 +38,6 @@ const STAGED: ModeContract = {
       { id: 'execute', organization: { kind: 'tool-loop' } },
     ],
   },
-  policies: { planning: true },
 }
 
 test('1) 服务端模式本体 → 草稿 → 归一化文本：能力、阶段、策略、正文都保留，且没有旧拓扑字段', () => {
@@ -52,7 +51,6 @@ test('1) 服务端模式本体 → 草稿 → 归一化文本：能力、阶段�
     draft.organization.phases.map((phase) => `${phase.id}:${phase.organization}`),
     ['plan:single', 'execute:tool-loop'],
   )
-  assert.equal(draft.planning, true)
   assert.match(draft.prompt, /^Plan before executing\./)
 
   const text = serializeModeDraft(draft)
@@ -110,19 +108,17 @@ test('3) 阶段增删与组织方式切换', () => {
   assert.doesNotMatch(serializeModeDraft(single), /phases/)
 })
 
-test('4) draftFromContract 把 required/optional/absent 与 planning 映射回草稿', () => {
+test('4) draftFromContract 把 required/optional/absent 映射回草稿', () => {
   const draft = draftFromContract({
     id: 'chat',
     description: 'chat',
     prompt: 'answer directly',
     capabilities: { model: { required: true }, tools: { required: false } },
     organization: { kind: 'single' },
-    policies: { planning: false },
   })
   assert.equal(draft.capabilities.model, 'required')
   assert.equal(draft.capabilities.tools, 'optional')
   assert.equal(draft.capabilities.memory, 'absent')
-  assert.equal(draft.planning, false)
   const text = serializeModeDraft(draft)
   assert.match(text, /capabilities:\n {2}model:\n {4}required: true\n {2}tools:\n {4}required: false/)
   assert.doesNotMatch(text, /policies/)

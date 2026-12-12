@@ -16,7 +16,6 @@ import type {
   CapabilityRequirement,
   ModeCapabilities,
   ModeOrganization,
-  ModePolicies,
   SequencePhase,
   SimpleOrganizationKind,
 } from './types.ts'
@@ -179,27 +178,6 @@ function normalizeOrganization(value: unknown, ctx: Context): ModeOrganization {
 }
 
 /**
- * 校验默认策略。
- * @param value - front matter 里的 `policies`。
- * @param ctx - 校验上下文。
- * @returns 冻结的策略表；未给时为 undefined。
- */
-function normalizePolicies(value: unknown, ctx: Context): ModePolicies | undefined {
-  if (value === undefined) return undefined
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    fail(ctx, 'policies must be an object')
-  }
-  const record = value as Record<string, unknown>
-  assertKeys(record, ['planning'], ctx)
-  if (record.planning !== undefined && typeof record.planning !== 'boolean') {
-    fail(ctx, 'policies.planning must be a boolean')
-  }
-  return Object.freeze({
-    ...(record.planning === undefined ? {} : { planning: record.planning }),
-  })
-}
-
-/**
  * 校验并规范化一个模式对象（不做文件读写）。
  *
  * 来源（文件路径）只进错误消息；文件名的 id 一致性由 store 检查。
@@ -213,7 +191,7 @@ export function normalizeMode(value: unknown, options: NormalizeModeOptions = {}
     fail(ctx, 'mode must be an object')
   }
   const record = value as Record<string, unknown>
-  assertKeys(record, ['id', 'description', 'prompt', 'capabilities', 'organization', 'policies'], ctx)
+  assertKeys(record, ['id', 'description', 'prompt', 'capabilities', 'organization'], ctx)
   const id = readString(record.id, ctx, 'id')
   if (!MODE_ID_PATTERN.test(id)) {
     fail(ctx, `id "${id}" must be lower-case kebab-case (for example "react")`)
@@ -227,14 +205,12 @@ export function normalizeMode(value: unknown, options: NormalizeModeOptions = {}
   if (record.capabilities === undefined) fail(ctx, 'capabilities is required')
   const capabilities = normalizeCapabilities(record.capabilities, ctx)
   const organization = normalizeOrganization(record.organization, ctx)
-  const policies = normalizePolicies(record.policies, ctx)
   return Object.freeze({
     id,
     ...(record.description === undefined ? {} : { description: record.description as string }),
     ...(record.prompt === undefined ? {} : { prompt: record.prompt as string }),
     capabilities,
     organization,
-    ...(policies === undefined ? {} : { policies }),
   })
 }
 

@@ -89,6 +89,13 @@ export interface FileAttachmentRef {
   readonly sha256: string
   /** 展示名；只是名字，不是路径。 */
   readonly name: string
+  /**
+   * 字节的绝对位置。
+   *
+   * 文件不是图片：模型看不到内容，只能拿到这个地址再由工具去读。所以地址必须
+   * 跟着引用走——请求占位与历史重放都只凭引用就能得到同一个字符串。
+   */
+  readonly path: string
 }
 
 /** `put()` 的输入：一张待存储的图片。 */
@@ -367,12 +374,14 @@ export abstract class AttachmentService extends Service {
       )
     }
     const sha256 = createHash('sha256').update(bytes).digest('hex')
+    const path = this.fileLocation({ id: sha256, mediaType, size: bytes.byteLength, sha256, name: input.name })
     const ref: FileAttachmentRef = Object.freeze({
       id: sha256,
       mediaType,
       size: bytes.byteLength,
       sha256,
       name: input.name,
+      path,
     })
     await this.storeFile(ref, bytes)
     return ref
@@ -407,8 +416,25 @@ export abstract class AttachmentService extends Service {
   protected abstract store(ref: ImageAttachmentRef, bytes: Uint8Array): Promise<void>
 
   /**
+   * 文件字节所在目录的绝对路径。
+   *
+   * 文件工具要按引用里的地址读它，边界检查也需要知道这个目录；目录由 provider
+   * 决定，所以由 provider 回答，读方不自己拼。
+   */
+  abstract readonly fileDirectory: string
+
+  /**
+   * 由文件身份推出存储位置；与 {@link storeFile} 写的位置必须一致。
+   *
+   * 公开是因为读方也用它：下载路由只拿得到 sha 与 mediaType，不能自己拼路径。
+   * @param ref - 除 `path` 之外的文件身份。
+   * @returns 绝对路径。
+   */
+  abstract fileLocation(ref: Omit<FileAttachmentRef, 'path'>): string
+
+  /**
    * 把文件字节写进 provider 的存储；去重与原子性由 provider 负责。
-   * @param ref - 已校验的引用。
+   * @param ref - 已校验的引用（含位置）。
    * @param bytes - 解码后的字节。
    */
   protected abstract storeFile(ref: FileAttachmentRef, bytes: Uint8Array): Promise<void>

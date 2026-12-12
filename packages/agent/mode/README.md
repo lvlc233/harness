@@ -1,5 +1,5 @@
 ---
-description: "The Agent mode contract: capability types, organization (single / tool-loop / sequence) and default policies, parsed from <home>/modes/<id>.md and consumed by the loop and the base assembly — no presets, skeletons, providers, models or tool names."
+description: "The Agent mode contract: capability types and organization (single / tool-loop / sequence), parsed from <home>/modes/<id>.md and consumed by the loop and the base assembly — no presets, skeletons, providers, models or tool names."
 kind: "package-reference"
 ---
 
@@ -9,9 +9,9 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/mode` owns the definition of an Agent mode. A mode is the **capability organization contract** of the agent runtime: it answers exactly three questions — which capability *types* the run needs, how those capabilities are organized (`single`, `tool-loop`, `sequence`), and which default policies apply. Capability implementations (providers), the concrete model and tool selection for one run, topology projections and data are not part of a mode.
+`@new-harness/mode` owns the definition of an Agent mode. A mode is the **capability organization contract** of the agent runtime: it answers exactly two questions — which capability *types* the run needs, and how those capabilities are organized (`single`, `tool-loop`, `sequence`). Capability implementations (providers), the concrete model and tool selection for one run, topology projections and data are not part of a mode.
 
-The package ships built-in `chat` and `react` modes, parses and validates `<home>/modes/<id>.md`, lets a same-named file override a built-in mode, and fails closed on unknown fields — including the old `skeleton` / `nodes` / `model` / `tools` / `provider` shapes.
+The package ships built-in `chat`, `plan` and `react` modes, parses and validates `<home>/modes/<id>.md`, lets a same-named file override a built-in mode, and fails closed on unknown fields — including the old `skeleton` / `nodes` / `model` / `tools` / `provider` shapes.
 
 ## Table of Contents
 
@@ -75,7 +75,6 @@ Both the assembly layer and the loop call `assertOrganizationCapabilities()`: a 
 |---|---|---|
 | capability type (abstract contract) | yes | `model`, `tools`, `approval`, `sandbox`, `memory`, `skills`, `mcp`, `attachments` |
 | organization (semantics of progress) | yes | `single`, `tool-loop`, `sequence` |
-| default policies | yes | `planning: true` |
 | capability implementation (provider) | no | the mounted LLM provider, tool registry, sandbox provider |
 | binding (implementation + parameters for one run) | no | `LoopBinding.route`, `LoopBinding.selection`, `LoopBinding.budget` |
 | topology projection | no | an optional control-state graph derived from the organization |
@@ -109,20 +108,20 @@ Walk the phases in order. The `plan` phase is a single reasoning step without to
 Rules enforced by `parseMode()` / `normalizeMode()`:
 
 - the file must start with `---` and close the front matter with `---`;
-- front matter keys are exactly `id`, `description`, `capabilities`, `organization`, `policies`; the body is the `prompt` (a `prompt:` key in front matter is rejected);
+- front matter keys are exactly `id`, `description`, `capabilities`, `organization`; the body is the `prompt` (a `prompt:` key in front matter is rejected);
 - `id` is lower-case kebab-case and must match the file name;
 - capability keys are the eight types above; each value is `{ required: boolean }` — a concrete model or tool name is an unknown capability or unknown field and fails;
 - `organization` is a string (`single` / `tool-loop`) or `{ kind: 'sequence', phases: [...] }`; a sequence phase is `{ id, organization }`, where `organization` is limited to `single` / `tool-loop`;
-- `policies` currently accepts `planning: boolean` only; it is a session policy, not a built-in mode default, and the assembly layer rejects it on a mode with no `tool-loop` phase because `exit_plan` would be uncallable.
 
 ### Built-in modes
 
-| id | capabilities | organization | policies |
-|---|---|---|---|
-| `chat` | `model` required | `single` | — |
-| `react` (default) | `model` required, `tools` declared (optional) | `tool-loop` | — |
+| id | capabilities | organization |
+|---|---|---|
+| `chat` | `model` required | `single` |
+| `plan` | `model` required, `tools` declared (optional) | `tool-loop` |
+| `react` (default) | `model` required, `tools` declared (optional) | `tool-loop` |
 
-Planning is not a built-in mode: it is a session-level policy from the `planning` row in `@new-harness/bundle-core`, switched by a human, never picked by the judge.
+Planning is a mode, not a session switch. `plan` runs the tool loop so it can read the workspace — a plan written without reading anything is a guess — and its prompt is what keeps it from changing anything: it ends with a plan instead of the work. Executing is a different mode: the person switches to `react` and the plan is already in the conversation.
 
 ## Further Exploration
 
@@ -133,14 +132,13 @@ Planning is not a built-in mode: it is a session-level policy from the `planning
 
 ## Model Experience
 
-The model never sees the mode as a structure. It sees the mode's `prompt` appended to the system prompt, the tool surface the organization allows (`single` declares no tools at all; `tool-loop` and the execute phase of a sequence do), and — when the `planning` policy is active — the planning policy section. Nothing in the request names a provider or a mode id.
+The model never sees the mode as a structure. It sees the mode's `prompt` appended to the system prompt and the tool surface the organization allows (`single` declares no tools at all; `tool-loop` and the execute phase of a sequence do). Nothing in the request names a provider or a mode id.
 
 ## Known Limitations
 
 - **No topology and no graph execution.** `organization` is the semantics; the optional topology projection described in the philosophy is not built here, and no node/edge structure is stored.
 - **Capability availability is checked where a service exists.** The loop checks `model`, `tools`, `attachments`, `approval` and `sandbox` at runtime; `memory`, `skills` and `mcp` are declaration-only because there is no runtime service to query, and the assembly layer only checks the rows/options it can observe.
 - **Sequence phases are ordered but not transactional.** A failed phase fails the whole turn; there is no per-phase retry or rollback.
-- **Policies are a default, not an override.** `planning` seeds a new session; an explicit value already persisted in the session header wins.
 - **No live reload.** Mode files are read when a harness is assembled; changing one takes effect on the next `createHarness()`.
 
 ## Dev Note

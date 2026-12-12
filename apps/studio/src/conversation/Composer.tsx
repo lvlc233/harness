@@ -9,7 +9,6 @@ import {
 } from '@new-harness/client-ui-core/harness-runtime'
 import { modKey } from '@new-harness/client-ui-core/platform'
 import { useUIStore } from '@new-harness/client-ui-core/store'
-import { useStudioMode } from '../runtime/mode'
 import { Icon } from '../ui/icons'
 import { ImageThumb } from './AttachmentView'
 import { ClearConfirmRow } from './ClearConfirmRow'
@@ -82,48 +81,6 @@ function fileMediaTypeOf(file: File): string {
   const mediaType = file.type.trim().toLowerCase()
   if (/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(mediaType)) return mediaType
   return 'application/octet-stream'
-}
-
-/**
- * 计划开关：宿主挂了 `planning` 行就一直在这行工具里，与模型、附件同列。
- *
- * 当前方式没有工具循环阶段时按钮禁用并写明原因——计划要求模型能调 `exit_plan`
- * 等你批准，不调用工具的方式没有这一段。状态来自服务端回读；草稿态只记在
- * `draftPlan`，建会话时由 store 带上。
- * @returns 开关按钮；宿主没有挂计划能力时返回 null。
- */
-function PlanToggle() {
-  const { planMounted, plan } = useStudioMode()
-  const hasSession = useUIStore((state) => state.sessions.some((entry) => entry.id === state.activeSessionId))
-  const sessionPlanning = useUIStore(
-    (state) => state.sessions.find((entry) => entry.id === state.activeSessionId)?.planning,
-  )
-  const draftPlan = useUIStore((state) => state.draftPlan)
-  const setPlanning = useUIStore((state) => state.setPlanning)
-  const pushToast = useUIStore((state) => state.pushToast)
-
-  if (!planMounted) return null
-
-  const active = plan && (hasSession ? sessionPlanning === true : draftPlan)
-
-  return (
-    <button
-      type="button"
-      className="chip"
-      data-active={active ? 'true' : undefined}
-      aria-pressed={active}
-      disabled={!plan}
-      title={plan ? '计划：先给出计划，经你批准后再执行' : '这种方式不调用工具，没有可批准的执行阶段'}
-      onClick={() => {
-        void setPlanning(!active).catch((failure: unknown) => {
-          pushToast(`计划没有切换：${failure instanceof Error ? failure.message : String(failure)}`, 'error')
-        })
-      }}
-    >
-      <Icon name="plan" size={13} />
-      <span>计划</span>
-    </button>
-  )
 }
 
 /**
@@ -568,7 +525,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
           {docked ? (
             <div className="composer-tools">
               <ModelPicker variant="composer" />
-              <PlanToggle />
               <button
                 type="button"
                 className="icon-button quiet"

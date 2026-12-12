@@ -76,12 +76,6 @@ export type ModeOrganization = SingleOrganization | ToolLoopOrganization | Seque
 /** 组织方式判别值（非顺序形式）。 */
 export type SimpleOrganizationKind = 'single' | 'tool-loop'
 
-/** 模式的默认策略；策略不是组织方式，也不是模式本身。 */
-export interface ModePolicies {
-  /** 新会话默认是否进入计划；缺省表示不自动进入。 */
-  readonly planning?: boolean
-}
-
 /**
  * Agent 模式：能力组织契约的文件级形状。
  *
@@ -99,6 +93,4 @@ export interface AgentMode {
   readonly capabilities: ModeCapabilities
   /** 能力按什么方式组织。 */
   readonly organization: ModeOrganization
-  /** 默认策略。 */
-  readonly policies?: ModePolicies
 }

@@ -43,9 +43,8 @@ store 持有全部客户端状态，通过 `harness-runtime` / `harness-session`
 
 provider 配置也由同一层适配：`readLlmConfig()` 打 `GET /api/llm`，返回 `{ schemaVersion: 1, home, default, selection?, providers, warnings }`；`writeLlmConfig({ provider, baseURL?, apiKey?, apiKeyEnv? })` 把单 provider 的增量发到 `PUT /api/llm`，返回宿主保存后产生的快照。省略的字段保持不变，`null` 清除字段；空串、以及同一次同时给 `apiKey` 与 `apiKeyEnv` 会被宿主拒绝。`LlmProviderConfig.apiKeyMasked` 是浏览器能拿到的唯一 key 形状，wire 类型里没有明文字段。
 
-计划同样有客户端一侧的入口：`setHarnessPlanning(sessionId, active)` 走 `POST /api/session/plan`，`/api/sessions` 的 `plan` 被读成会话的 `planning`。store 的 `sendMessage()` 在把内容交给运行之前先识别 `/plan` 前缀（`planCommandOf()`）：`/plan` 与 `/plan off` 只切换状态、不产生消息，`/plan <message>` 先切状态再发剩余正文；hero 首屏只记 `draftPlan`，建会话时写进会话头。计划评审与命令审批共用同一个 SSE `approval` 事件，事件带 `plan` 时归约成计划卡（`toolKind === 'plan'`）。
 
-Agent 模式也走同一层运行时适配：`listModes()` 打 `GET /api/modes`（`{ modes: [{ id, description?, builtin }] }`；每行必须带 `builtin`，缺了直接报错，客户端不再按内置 id 猜），`readMode(id)` 打 `GET /api/modes/:id`（`{ mode, builtin, content }`，`content` 是文件原文；缺 `content` 或 `builtin` 都报错，不自造全文），`validateMode(id, content)` 向 `/api/modes/validate` 发 `{ id, content }`，`saveMode(id, content)` 向 `/api/modes` 发同一个 body，`deleteMode(id)` 打 `DELETE /api/modes/:id`。`ModeSummary` / `ModeDetail` / `ModeValidation` 照这份 wire 形状手写；会话的 `mode` id 从 `/api/sessions` 读回，`createHarnessSession(workspaceId, title, mode)` 用 `{ mode }` 建会话。`./mode-draft` 只把服务端返回的 `mode` 本体读成可编辑草稿（`draftFromContract`，八种能力需求、`single` / `tool-loop` / `sequence` 阶段、`planning`、prompt），再序列化回文件全文；它不解析文件协议，本地只做输入形状检查（id 必填/格式、说明非空白、sequence 至少有阶段、阶段 id 必填），能力与组织方式的跨字段语义由服务端校验裁决。store 保存模式列表供新建会话选择器用（`modes`/`refreshModes()`，并记录 `modesLoaded`/`modesError`），hero 首屏记 `draftMode`；这条契约里没有节点、边或拓扑图。
+Agent 模式也走同一层运行时适配：`listModes()` 打 `GET /api/modes`（`{ modes: [{ id, description?, builtin }] }`；每行必须带 `builtin`，缺了直接报错，客户端不再按内置 id 猜），`readMode(id)` 打 `GET /api/modes/:id`（`{ mode, builtin, content }`，`content` 是文件原文；缺 `content` 或 `builtin` 都报错，不自造全文），`validateMode(id, content)` 向 `/api/modes/validate` 发 `{ id, content }`，`saveMode(id, content)` 向 `/api/modes` 发同一个 body，`deleteMode(id)` 打 `DELETE /api/modes/:id`。`ModeSummary` / `ModeDetail` / `ModeValidation` 照这份 wire 形状手写；会话的 `mode` id 从 `/api/sessions` 读回，`createHarnessSession(workspaceId, title, mode)` 用 `{ mode }` 建会话。`./mode-draft` 只把服务端返回的 `mode` 本体读成可编辑草稿（`draftFromContract`，八种能力需求、`single` / `tool-loop` / `sequence` 阶段、prompt），再序列化回文件全文；它不解析文件协议，本地只做输入形状检查（id 必填/格式、说明非空白、sequence 至少有阶段、阶段 id 必填），能力与组织方式的跨字段语义由服务端校验裁决。store 保存模式列表供新建会话选择器用（`modes`/`refreshModes()`，并记录 `modesLoaded`/`modesError`），hero 首屏记 `draftMode`；这条契约里没有节点、边或拓扑图。
 
 插件与持久任务也在这里投影：`listPlugins()`（`GET /api/plugins`）返回 `PluginRow`，`permissions` 只在校验后端上报了 `tools` 数组时才出现（是声明，不是安全边界）；`installPlugin(path)` / `removePlugin(name)` / `reloadPlugin(name)` / `setPluginEnabled(name, enabled)` 打 `POST /api/plugins/<action>`，非 2xx 原样抛出服务端消息。持久任务走 `listTasks()`（`GET /api/tasks`，`{ schemaVersion, available, tasks }`；`available: false` 表示 harness 没挂任务库，是 UI 必须显示的事实）与 `startTask(id)` / `retryTask(id)` / `cancelTask(id)`（`POST /api/tasks/<id>/<action>`，404/409 原样抛）。列表载荷不是数组、行缺必填字段都抛错，不静默当空列表。
 
@@ -83,7 +82,6 @@ Agent 模式也走同一层运行时适配：`listModes()` 打 `GET /api/modes`�
 - 类型手写对齐线上协议，没有从服务端生成。
 - 只有浏览器侧偏好会持久化到 `localStorage`（`harness.workspace.v1`：theme、accent、density、motion、preferences、`activeSessionId`）。项目、会话列表、通知与文件树不持久化，加载时从宿主重新读取。
 - `ModelInfo` 只带展示用字段，没有模型的 `reasoningEfforts` 元数据；推理强度选项由 `Composer` 固定三档。
-- `/plan` 前缀识别是纯字符串匹配（小写、行首）；`/plan off` 之外的参数都当消息正文，不支持斜杠命令参数解析或补全。
 - 计划评审卡只支持批准/拒绝，没有「继续计划并附反馈」的输入框（v1）；拒绝即拒绝，反馈字段仅命令行入口提供。
 - 任务列表靠轮询 `/api/jobs`（任务页 2 秒一次），没有推送通道；只有成功拉取过才是 `jobsLoaded`，失败保留 `jobsError` 并显示在页面上。
 - 排队与 steering 只做 API 调用：运行中排队的一轮没有自己的 SSE 流，页面要等下一次刷新历史才看到它；队列存在宿主进程内，store 不缓存。

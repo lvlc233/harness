@@ -53,7 +53,6 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 | `tool-policy` | 工具注册表上的 `guard` |
 | `agent` | `AgentRegistry`（`ctx.agents`） |
 | `agent-loop` | `AgentLoop` |
-| `planning` | `PlanningService`（`ctx.planning`）：清除/注册计划策略段、声明 `exit_plan`；会话打开后由 `createHarness()` 接上 |
 | `llm-providers` | 内置描述符、`<home>/llm.json` 声明的端点实例，以及该文件里的逐 provider 配置；每个 `policy` 经 `configure()` 生效，诊断落到 `state.llmWarnings` |
 
 ## Understand the implementation
@@ -65,22 +64,6 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 `session` 不打开会话：它把会话 id 留在 `state.requestedSession`。打开、建 agent、挂“会话之后”的行都是入口（`@new-harness/base`）的事，这样 `composeHarness()` 不依赖 record，Web host 也能自己决定会话何时开始。
 
 `state.sessionModel` 是 `session` 行额外填的字段：恢复一个已有会话、且入口/配置面没有显式 `route` 时，会话头里的 provider/model/reasoningEffort 是比 profile 更具体的一层，`@new-harness/base` 用它建 loop 绑定的可变 `selection`（运行时切换的入口）。显式 `route` 在场时这里留空——本次运行的显式意图优先，旧选择不参与。
-
-### 计划（`planning` 行）
-
-计划是会话级状态，`PlanningService` 把它放在**会话头**（`SessionMeta.plan`）而不是新增 record 事件：
-
-- resume 与 fork 都靠 header 折叠出状态，不需要事件投影或回放逻辑；fork 复制 header 字段即可。
-- 每一步是否真的生效可以从 `request/snapshot.system` 看到（策略段在不在），所以「下一次请求生效」有日志证据，不必再造一种事件。
-- 切换先写会话头、写成功后再改内存状态；写失败时状态不变，调用方拿到错误意味着「没切换」。
-
-激活时服务用 `ctx.context.registerSection()` 注册 `plan-policy` 段（order 30，排在主 system、项目指令与 MCP 段之后），撤销时摘掉那段；`@new-harness/base` 在打开会话后调用 `attach(sessionId, 恢复出的状态)`。这层是**软约束**：它只改系统提示词，不改工具目录——`exit_plan` 在两种状态下都注册，执行时才检查状态。
-
-退出只能经人评审：`HarnessOptions.reviewPlan` 是唯一通道（CLI 用终端提问，Web 用审批弹层，测试注入替身）；没有通道时工具结果明确写 `this host has no plan review channel` 并失败关闭，通道抛错或用户拒绝时工具返回失败结果并保持计划——绝不默认批准。拒绝带反馈时反馈文本进入工具结果，所以模型下一步能看到它。计划本身不拦截任何工具，需要强制限制时用沙箱与审批策略。
-
-`reviewPlan` 刻意不扩在 approval seam 上：`ctx.approval.decide()` 是命令语义的布尔判定（能不能执行），而计划评审需要计划正文 + 「批准 / 带反馈拒绝」两种结果，且它是产品级交互（一个会话同一时刻只有一个计划评审），不是第二个通用审批服务。所以 harness 选项层给一条最小通道，传输仍复用各入口已有的交互（Web 的 approval broker、CLI 的终端），approval seam 不动。
-
-会话头的 `plan` 做形状校验：恢复时不是布尔值直接报错（不按 false 猜，避免计划静默丢失），`attach()` 与 `set()` 也做运行时布尔校验。
 
 provider 辅助函数从 `@new-harness/base` 拆到这里。`llm.json` 每次组装只读一次，从不阻断启动，所有问题都是 warning：缺文件时没有 provider 也没有 warning，语法错误一条 warning，结构合法但字段写错时保留能用的部分并逐字段 warning。provider 条目不带模型目录——目录的唯一来源是 `ctx.llm.refreshModels()` 向端点发现后写入的缓存——可以带生成参数默认值（`reasoningEffort`、`maxTokens`、`temperature`）；写坏一个值只丢该字段并留 warning，`prepareCall()` 会把这些默认值垫在显式调用参数下面。provider 条目也可以带凭据来源，只能有一个：`apiKeyEnv`（环境变量名）或 `apiKey`（密钥本身，给把 key 存进 `llm.json` 的宿主用）；两个都写是自相矛盾的，整条 provider 条目作废并留 warning，警告文本里不会出现密钥本身。它还可以带 `policy`（`retry`、`fallback`、`limits`）：这个对象作为 provider 配置的一部分交给 `ctx.llm.configure()`，由注册表的策略引擎按每次 attempt 执行。provider 配置被拒只记 warning，该 provider 保持 `configured: false`，其余照常工作。 provider 条目声明了 `protocol`（`"openai"` 或 `"anthropic"`）时，它是**端点实例**而不是内置预设：条目名就是 provider id，`label` 是给用户看的名字，`baseURL` 是它唯一的地址来源——预设的默认域名、`baseURLEnv` 与 `apiKeyEnv` 都不继承，因此忘了写密钥的端点会直接失败，而不是悄悄去请求别人的域名。端点实例没写 `baseURL` 时不挂载，并留一条自己的 warning。多端点部署因此是配置，不是代码。
 
@@ -126,9 +109,6 @@ provider 的失败策略写在 `providers.<id>.policy` 下：`retry`（`{ attemp
 - **fallback 目标用目标 provider 的当前配置。** 目标只是 provider/model 路由；注册表在调用时用该 provider 当前的配置构建它。
 - **对 `@new-harness/base` 有 type-only 依赖。** `BaseComposeInput` 复用 `HarnessOptions`；运行时 import 被擦除，没有运行时环，但两个包互相引用。
 - **计划只有一档、且是软约束。** 策略段文本固定在 `PLAN_POLICY_SECTION`（不可配置）；工具目录不变，模型仍可调用任意工具——需要硬限制时配 sandbox 与审批规则。
-- **切换立即生效，没有 pending 状态。** `set()` 写头后马上改内存状态与策略段；已经构造好的请求不受影响，下一次请求（包括同一轮的下一个 step）就按新状态组装。这里没有「待生效」状态，退出是立即的。
-- **评审通道由入口提供。** `reviewPlan` 缺失时 `exit_plan` 失败关闭；Web 没有浏览器连接时挂起到超时并按拒绝处理。
-- **计划行可被 profile 删除。** `compose` 删掉 `planning` 行后 harness 仍可用：`Harness.planning` 恒为 false，`setPlanning()` 明确报错，没有 `exit_plan`。
 
 ## Dev Note
 

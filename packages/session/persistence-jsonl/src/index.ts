@@ -261,7 +261,6 @@ export async function forkSession(
       ...(meta.model === undefined ? {} : { model: meta.model }),
       ...(meta.reasoningEffort === undefined ? {} : { reasoningEffort: meta.reasoningEffort }),
       ...(meta.mode === undefined ? {} : { mode: meta.mode }),
-      ...(meta.plan === undefined ? {} : { plan: meta.plan }),
       // 预算随会话状态一起继承：fork 的前缀用量也算进新会话的累计。
       ...(meta.budget === undefined ? {} : { budget: meta.budget }),
     },
@@ -362,11 +361,51 @@ export async function listSessions(home: string): Promise<readonly SessionSummar
       ...(meta?.model === undefined ? {} : { model: meta.model }),
       ...(meta?.reasoningEffort === undefined ? {} : { reasoningEffort: meta.reasoningEffort }),
       ...(meta?.parent === undefined ? {} : { parent: meta.parent }),
-      ...(error === undefined ? { plan: meta?.plan === true } : { error }),
+      ...(error === undefined ? {} : { error }),
       ...(preview === undefined ? {} : { preview }),
     })
   }
   return Object.freeze(summaries.sort((left, right) => right.updatedAt - left.updatedAt))
+}
+
+/** 一次没能落盘的追加。 */
+export interface SessionWriteFailure {
+  /** 事件属于哪个会话。 */
+  readonly sessionId: string
+  /** 被丢掉的事件的 seq；日志里因此会留下这个洞。 */
+  readonly seq: number
+  /** 失败原因。 */
+  readonly error: Error
+}
+
+/**
+ * `flush()` 报告的写入失败。
+ *
+ * 名字里带 `seq` 是刻意的：调用方需要知道**哪几条**事件没进文件，而不只是
+ * 「写失败了」；重放时那个洞就是这么定位的。
+ */
+export class SessionWriteError extends Error {
+  /** 本次报告涉及的追加，按发生顺序。 */
+  readonly failures: readonly SessionWriteFailure[]
+
+  /** 该实例累计没能落盘的追加数（含本次）。 */
+  readonly lostEvents: number
+
+  /**
+   * @param failures - 本次报告涉及的追加。
+   * @param lostEvents - 累计丢失条数。
+   */
+  constructor(failures: readonly SessionWriteFailure[], lostEvents: number) {
+    const seqs = failures.map((failure) => `${failure.sessionId}:${failure.seq}`).join(', ')
+    const first = failures[0]
+    super(
+      `session log append failed ${failures.length} time(s) since the last flush (${lostEvents} in total); not persisted: ${seqs}: ${first?.error.message ?? 'unknown error'}`,
+      first === undefined ? undefined : { cause: first.error },
+    )
+    this.name = 'SessionWriteError'
+    this.failures = Object.freeze([...failures])
+    this.lostEvents = lostEvents
+  }
 }
 
 /** 把一个 record 的日志持久化到 JSONL；实现 seam 的 `ctx.sessionPersistence`。 */
@@ -384,12 +423,15 @@ export class SessionPersistence extends SessionPersistenceService {
   private readonly chains = new Map<string, Promise<void>>()
 
   /**
-   * 第一次写入失败。
+   * 自上次 `flush()` 起没能落盘的追加。
    *
    * 事件已经交给 `record.append()`、调用方不可能收到同步错误，所以失败在这里
    * 留底，由下一个 `flush()`（loop 的检查点屏障）抛出；不静默吞掉、也不重试。
    */
-  private writeFailure: Error | undefined
+  private failures: SessionWriteFailure[] = []
+
+  /** 累计没有落盘的追加数；跨 `flush()` 不清零，作为已发生的事实留下。 */
+  private lostEvents = 0
 
   private disposed = false
 
@@ -405,7 +447,7 @@ export class SessionPersistence extends SessionPersistenceService {
     const ensureDir = async (): Promise<void> => {
       await mkdir(join(this.home, 'sessions'), { recursive: true })
     }
-    const writeLine = (file: string, line: string): Promise<void> => {
+    const writeLine = (sessionId: string, file: string, line: string, seq: number): Promise<void> => {
       const previous = chains.get(file) ?? Promise.resolve()
       const next = previous.then(async () => {
         await ensureDir()
@@ -419,7 +461,8 @@ export class SessionPersistence extends SessionPersistenceService {
       // 检查点屏障）统一暴露；否则一次失败会让该文件后续 append 永不执行，
       // 并在没人 flush 时变成未处理的 rejection。
       const settled = next.catch((error: unknown) => {
-        this.writeFailure ??= error instanceof Error ? error : new Error(String(error))
+        this.failures.push({ sessionId, seq, error: error instanceof Error ? error : new Error(String(error)) })
+        this.lostEvents += 1
       })
       chains.set(file, settled)
       return settled
@@ -428,7 +471,7 @@ export class SessionPersistence extends SessionPersistenceService {
       if (this.disposed) return
       const file = files.get(String(record.id))
       if (file === undefined) return
-      void writeLine(file, JSON.stringify(event))
+      void writeLine(String(record.id), file, JSON.stringify(event), event.seq)
     })
     ctx.effect(() => async () => {
       this.disposed = true
@@ -594,11 +637,18 @@ export class SessionPersistence extends SessionPersistenceService {
    *
    * 任何一次 append 失败都会在这里抛出（第一次失败的原因）；事件已经交给
    * `record.append()`，调用方只能通过这个检查点屏障得知写入没有成功。
+   *
+   * 报过就清空：再抛一次旧失败不会带来新信息，却会把一个只是瞬时写不动的会话
+   * 永久判死。失败清单随报随清，累计条数 `lostEvents` 保留，所以「丢过几次」
+   * 仍然查得到。
    * @returns 全部写入链完成时 resolve。
    */
   async flush(): Promise<void> {
     await Promise.all([...this.chains.values()])
-    if (this.writeFailure !== undefined) throw this.writeFailure
+    if (this.failures.length === 0) return
+    const failures = this.failures
+    this.failures = []
+    throw new SessionWriteError(failures, this.lostEvents)
   }
 }
 

@@ -216,7 +216,7 @@ test('GET /api/modes lists built-ins and GET /api/modes/:id exposes the mode con
     assert.ok(Array.isArray(list.body.modes))
     const rows = list.body.modes as any[]
     const byId = new Map(rows.map((row) => [row.id, row]))
-    for (const id of ['chat', 'react']) {
+    for (const id of ['chat', 'plan', 'react']) {
       const row = byId.get(id)
       assert.ok(row, `built-in ${id} must be listed`)
       assert.equal(row.builtin, true)
@@ -401,13 +401,14 @@ test('CLI modes list/show/validate and --mode work against a temp home', async (
     const list = await runCli(['modes', 'list', '--home', home])
     assert.equal(list.code, 0, list.combined)
     assert.match(list.stdout, /chat \(builtin\)\s+single/)
+    assert.match(list.stdout, /plan \(builtin\)\s+tool-loop/)
     assert.match(list.stdout, /react \(builtin\)\s+tool-loop/)
 
     const json = await runCli(['modes', 'list', '--json', '--home', home])
     assert.equal(json.code, 0, json.combined)
     const parsed = JSON.parse(json.stdout)
     const ids = (parsed.modes as any[]).map((mode) => mode.id)
-    assert.deepEqual([...ids].sort(), ['chat', 'react'])
+    assert.deepEqual([...ids].sort(), ['chat', 'plan', 'react'])
     assert.equal((parsed.modes as any[]).find((mode) => mode.id === 'chat').builtin, true)
 
     const show = await runCli(['modes', 'show', 'chat', '--home', home])

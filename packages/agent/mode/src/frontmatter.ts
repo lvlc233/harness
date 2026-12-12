@@ -1,8 +1,8 @@
 /**
  * 模式文件的文本协议：`<home>/modes/<name>.md` 的 front matter 与正文。
  *
- * front matter 只有五个字段：`id` / `description` / `capabilities` /
- * `organization` / `policies`；正文是 `prompt`。没有 front matter、出现未知字段
+ * front matter 只有四个字段：`id` / `description` / `capabilities` /
+ * `organization`；正文是 `prompt`。没有 front matter、出现未知字段
  * （含旧的 `skeleton`、`nodes`、`model`、`tools`）或 id 与文件名不一致都失败关闭。
  *
  * @module @new-harness/mode/frontmatter
@@ -43,7 +43,6 @@ export function formatMode(mode: AgentMode): string {
         })),
       }
       : mode.organization.kind,
-    ...(mode.policies === undefined ? {} : { policies: mode.policies }),
   }
   // yaml.stringify 以换行结尾；拼出来的文件在 front matter 与正文之间留一个空行。
   const header = stringifyYaml(front, { lineWidth: 0 }).trimEnd()

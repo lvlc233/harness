@@ -210,10 +210,11 @@ function normalizeFileRef(ref: FileAttachmentRef): FileAttachmentRef {
     || typeof ref.size !== 'number' || !Number.isInteger(ref.size) || ref.size < 0
     || typeof ref.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(ref.sha256)
     || typeof ref.name !== 'string' || ref.name === ''
+    || typeof ref.path !== 'string' || ref.path === ''
   ) {
     throw new Error(
       'user message file block needs a complete file attachment reference from ctx.attachments.putFile(); '
-        + 'the log only stores references with id, mediaType, size, sha256 and name',
+        + 'the log stores id, mediaType, size, sha256, name and the readable path',
     )
   }
   return Object.freeze({
@@ -222,6 +223,7 @@ function normalizeFileRef(ref: FileAttachmentRef): FileAttachmentRef {
     size: ref.size,
     sha256: ref.sha256,
     name: ref.name,
+    path: ref.path,
   })
 }
 

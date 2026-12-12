@@ -1,6 +1,6 @@
 /**
- * base 的模式契约测试：默认 react、chat 无工具面、模式文件覆盖、持久化恢复、
- * 计划开关的可用边界，以及能力缺失/坏文件的失败关闭。
+ * base 的模式契约测试：默认 react、chat 无工具面、plan 只出计划、模式文件覆盖、
+ * 持久化恢复，以及能力缺失/坏文件的失败关闭。
  */
 
 import { test } from 'node:test'
@@ -139,26 +139,16 @@ bad
   )
 })
 
-test('5) 计划是会话策略：react 上可开，single-only 模式不能开', async () => {
+test('5) plan 是一种模式：会话按它打开，工具面在里面，正文要求只出计划', async () => {
   const { cwd, home } = await dirs()
-  const react = await createHarness({ cwd, home, mode: 'react', llmFactory: capture().factory })
+  const harness = await createHarness({ cwd, home, mode: 'plan', llmFactory: capture().factory })
   try {
-    assert.equal(react.mode.id, 'react')
-    assert.equal(react.planning, false, '计划不默认开启，由人切换')
-    assert.equal(await react.setPlanning(true), true)
-    assert.equal(react.planning, true)
-    await react.setPlanning(false)
+    assert.equal(harness.mode.id, 'plan')
+    assert.deepEqual(harness.mode.organization, { kind: 'tool-loop' })
+    assert.equal(harness.mode.capabilities.model?.required, true)
+    assert.match(harness.mode.prompt ?? '', /Produce a plan, not the work/)
   } finally {
-    await react.dispose()
-  }
-  const chat = await createHarness({ cwd, home, mode: 'chat', llmFactory: capture().factory })
-  try {
-    await assert.rejects(
-      () => chat.setPlanning(true),
-      /planning requires a tool-loop phase/,
-    )
-  } finally {
-    await chat.dispose()
+    await harness.dispose()
   }
 })
 

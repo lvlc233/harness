@@ -57,8 +57,6 @@ export type { AgentMode } from '@new-harness/mode'
 // 预算与会话用量是入口/宿主共用的形状，同样从这里再导出。
 export type { SessionBudget } from '@new-harness/session-persistence'
 export { normalizeSessionBudget } from '@new-harness/session-persistence'
-// 计划评审通道的类型也由入口直接使用（CLI 终端提问、Web 审批弹层）。
-export type { PlanReviewDecision, PlanReviewRequest, PlanReviewer } from '@new-harness/bundle-core'
 
 export type { HarnessOptions }
 export { SessionInbox }
@@ -133,24 +131,6 @@ export interface Harness {
    * @returns 生效后的选择快照。
    */
   selectModel(selection: ModelSelection): Promise<ModelSelection>
-  /**
-   * 会话级计划是否激活。
-   *
-   * 它和模型选择一样是会话级状态：resume 与 fork 都保留；激活时下一次请求的
-   * 系统提示词多一段计划策略（工具目录不变）。
-   */
-  readonly planning: boolean
-  /**
-   * 切换本会话的计划。
-   *
-   * 先写会话头再改内存状态：写失败时状态保持原样并抛出。切换从**下一次模型
-   * 请求**生效；已经构造好、正在流式执行的请求不受影响。计划是软约束：
-   * 它只追加系统提示词段，不改变工具目录；退出只能经人评审（`exit_plan`）
-   * 或再次调用本方法。
-   * @param active - 是否激活。
-   * @returns 生效后的状态。
-   */
-  setPlanning(active: boolean): Promise<boolean>
   /**
    * 生效的会话 token 预算；没有设置时省略。
    *
@@ -372,20 +352,6 @@ export async function composeHarness(
 }
 
 /**
- * 模式是否有能调用工具的阶段。
- *
- * 计划策略要求模型能调 `exit_plan`，所以只有 `tool-loop` 组织、或至少一个
- * 阶段是 `tool-loop` 的 `sequence` 才能开计划；纯 `single` 组织没有工具面。
- * @param mode - 已解析的模式。
- * @returns 存在工具循环阶段时为 true。
- */
-function allowsToolLoop(mode: AgentMode): boolean {
-  if (mode.organization.kind === 'tool-loop') return true
-  if (mode.organization.kind === 'single') return false
-  return mode.organization.phases.some((phase) => phase.organization.kind === 'tool-loop')
-}
-
-/**
  * 校验一次模型选择，返回规范化副本。
  *
  * 校验放在组装层而不是 loop 里，是为了让 `selectModel()` 的调用方立刻拿到明确
@@ -489,21 +455,6 @@ export async function createHarness(options: CreateHarnessOptions = {}): Promise
     ...(budget === undefined ? {} : { limits: budget }),
     used: { inputTokens: recorded.inputTokens, outputTokens: recorded.outputTokens },
   }
-  // 计划服务由 core 的 planning 行提供；profile 用 compose 删掉那行时缺席，
-  // 此时 Harness 仍可使用，只是没有计划（getter false、setPlanning 报错）。
-  const planningService = ctx.get('planning')
-  // 计划是独立会话策略，不是模式：会话头明确写过 true/false 时以它为准（resume
-  // 保留用户选择）；从未写过时由模式的 policies.planning 决定初始值。策略要求
-  // 模型能调 exit_plan，所以没有任何 tool-loop 阶段的模式（chat 这种 single）
-  // 不能带 planning 启动。
-  const initialPlanning = composed.input.state.planning
-    ?? mode.policies?.planning === true
-  if (initialPlanning && !allowsToolLoop(mode)) {
-    throw new Error(
-      `planning is active but agent mode "${mode.id}" has no tool-loop phase; exit_plan cannot be called in a single-only organization`,
-    )
-  }
-  planningService?.attach(opened.sessionId, initialPlanning)
   // 会话级模型选择：恢复出来的选择优先带推理力度，但显式生成参数在场时以它为准。
   const persisted = composed.input.state.sessionModel
   const persistedEffort = persisted?.reasoningEffort
@@ -568,22 +519,6 @@ export async function createHarness(options: CreateHarnessOptions = {}): Promise
       if (normalized.reasoningEffort === undefined) delete selection.reasoningEffort
       else selection.reasoningEffort = normalized.reasoningEffort
       return snapshotSelection()
-    },
-    get planning(): boolean {
-      return planningService?.active === true
-    },
-    setPlanning: async (active: boolean): Promise<boolean> => {
-      if (planningService === undefined) {
-        throw new Error('planning is not available in this harness (the planning row is not mounted)')
-      }
-      // 计划策略要求模型能调 exit_plan；single-only 模式没有工具面，开了也执行
-      // 不了，直接拒绝而不是让下一次请求带着一条无法执行的策略。
-      if (active && !allowsToolLoop(mode)) {
-        throw new Error(
-          `planning requires a tool-loop phase; agent mode "${mode.id}" has none (exit_plan cannot be called)`,
-        )
-      }
-      return await planningService.set(active)
     },
     get budget(): SessionBudget | undefined {
       return budgetState.limits

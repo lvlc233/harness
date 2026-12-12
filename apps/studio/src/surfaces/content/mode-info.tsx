@@ -47,20 +47,6 @@ function toolsText(detail: ModeDetail): string {
 }
 
 /**
- * 把计划开关在这个方式上是否可用写成人话。
- *
- * 计划要模型调 `exit_plan` 等人批准，批准之后要有一段执行阶段接着干；没有工具
- * 循环的方式两样都没有，所以开关在那上面禁用。
- * @param detail - 模式契约。
- * @returns 计划那一条人话。
- */
-function planText(detail: ModeDetail): string {
-  return hasToolLoop(detail.organization)
-    ? '可以开启计划：先出计划，批准后再执行。'
-    : '不能开启计划：这种方式没有可批准的执行阶段。'
-}
-
-/**
  * 把组织方式写成人话；顺序组织没有单独的阶段列表。
  * @param detail - 模式契约。
  * @returns 一句说明。
@@ -211,7 +197,6 @@ export function ModeInfoSurface({ close }: SurfaceRenderProps) {
     ? []
     : [
         { label: '工具', value: toolsText(detail) },
-        { label: '计划', value: planText(detail) },
       ]
 
   const sourceRows: readonly KeyValueRow[] = [

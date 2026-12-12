@@ -1,11 +1,11 @@
 /**
- * 内置模式：chat / react。
+ * 内置模式：chat / plan / react。
  *
- * 内置模式只声明能力类型、组织方式与默认策略；不出现任何 provider、模型名或
- * 工具名。`<home>/modes/<id>.md` 与内置模式同名时覆盖内置版本。
+ * 内置模式只声明能力类型与组织方式；不出现任何 provider、模型名或工具名。
+ * `<home>/modes/<id>.md` 与内置模式同名时覆盖内置版本。
  *
- * 计划不在这里：它是会话级策略（core 的 `planning` 行），开关在人手上，不由
- * 判定选，也不该有第二个内置模式表达同一件事。
+ * 计划是一种模式，不是会话开关：它和 chat / react 一样从模式列表里选，
+ * 「先给计划、人看过再动手」由人选模式表达，没有第二个入口。
  *
  * @module @new-harness/mode/builtins
  */
@@ -27,6 +27,24 @@ export const CHAT_MODE: AgentMode = Object.freeze({
   organization: Object.freeze({ kind: 'single' }),
 })
 
+/**
+ * 计划模式：能翻工作区，但只产出计划。
+ *
+ * 组织方式是工具循环而不是单次推理，因为计划要落到真实文件上：读不到代码的
+ * 计划只能凭一句话编。打了工具就不能只靠组织方式禁止改动，所以「不修改」写在
+ * 提示词里——和 react 的区别是它交出的是一份计划，不是做完的活。
+ */
+export const PLAN_MODE: AgentMode = Object.freeze({
+  id: 'plan',
+  description: 'Work out what would have to be done before anything is done: inspect the workspace, then write the plan down without changing it. Choose it when the job is large or risky enough that the plan itself should be seen and agreed on first.',
+  prompt: 'Produce a plan, not the work. Read whatever you need to understand the workspace, then write the plan in markdown: what you found, the steps in order, the files each step touches, and the risks. Do not modify files, do not run commands that change state, and do not carry the plan out. End after the plan; the person decides when and how to execute it.',
+  capabilities: Object.freeze({
+    model: Object.freeze({ required: true }),
+    tools: Object.freeze({ required: false }),
+  }),
+  organization: Object.freeze({ kind: 'tool-loop' }),
+})
+
 /** 工具循环模式：模型能力必需，工具能力可选（槽位必须声明）。 */
 export const REACT_MODE: AgentMode = Object.freeze({
   id: 'react',
@@ -41,7 +59,7 @@ export const REACT_MODE: AgentMode = Object.freeze({
 
 /** 全部内置模式，按 id 排序。 */
 export const builtinModes: readonly AgentMode[] = Object.freeze(
-  [CHAT_MODE, REACT_MODE].sort((left, right) => left.id.localeCompare(right.id)),
+  [CHAT_MODE, PLAN_MODE, REACT_MODE].sort((left, right) => left.id.localeCompare(right.id)),
 )
 
 /**

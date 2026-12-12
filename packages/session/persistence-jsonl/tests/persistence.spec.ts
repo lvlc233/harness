@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { appendFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,7 +13,14 @@ import { Context } from 'cordis'
 import RecordStore from '@new-harness/record'
 import { brandString } from '@new-harness/brand'
 import type { RecordId } from '@new-harness/record'
-import SessionPersistence, { forkSession, listSessions, readSessionEvents, readSessionMeta, SESSION_FORMAT_VERSION } from '../src/index.ts'
+import SessionPersistence, {
+  forkSession,
+  listSessions,
+  readSessionEvents,
+  readSessionMeta,
+  SESSION_FORMAT_VERSION,
+  SessionWriteError,
+} from '../src/index.ts'
 
 /**
  * 建一个临时 home 与挂载了 records + persistence 的 context。
@@ -206,5 +213,36 @@ test('9) 两个真实子进程并发更新 header 的不同字段都保留（跨
   const meta = await readSessionMeta(home, sessionId)
   assert.equal(meta.provider, 'p-concurrent')
   assert.equal(meta.model, 'm-concurrent')
+  await ctx.fiber.dispose()
+})
+test('10) 一次 append 失败说得出丢了哪条 seq，且不把实例永久判死', async () => {
+  const { ctx, persistence, home } = await boot()
+  const opened = await persistence.open()
+  opened.record.append('user/message', { content: 'first' })
+  await persistence.flush()
+
+  const file = join(home, 'sessions', `${opened.sessionId}.jsonl`)
+  // 只读日志让追加失败：Windows 是 EPERM，POSIX（非 root）是 EACCES。
+  await chmod(file, 0o444)
+  const lost = opened.record.append('user/message', { content: 'lost' })
+  await assert.rejects(
+    () => persistence.flush(),
+    (error: unknown) => error instanceof SessionWriteError
+      && error.failures.length === 1
+      && error.failures[0]?.sessionId === opened.sessionId
+      && error.failures[0]?.seq === lost.seq
+      && error.lostEvents === 1
+      // 消息里点名会话与 seq：那个洞就是靠它定位的。
+      && error.message.includes(`${opened.sessionId}:${lost.seq}`),
+  )
+
+  // 恢复可写后实例继续可用：报过的失败不再重复抛，新事件照常落盘。
+  await chmod(file, 0o666)
+  opened.record.append('user/message', { content: 'after' })
+  await persistence.flush()
+  const text = await readFile(file, 'utf8')
+  assert.match(text, /"after"/)
+  // 丢掉的那条确实不在文件里：这是事实，不补写、不回头重放。
+  assert.equal(text.includes('"lost"'), false)
   await ctx.fiber.dispose()
 })

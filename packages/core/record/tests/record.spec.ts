@@ -6,7 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { brandString } from '@new-harness/brand'
-import { AttachmentService } from '@new-harness/attachment'
+import { AttachmentService, fileExtension } from '@new-harness/attachment'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@new-harness/attachment'
 import { Context } from 'cordis'
 import RecordStore, {
@@ -231,6 +231,7 @@ test('appendUserMessage 接受文件引用：归一成引用块，派生与回�
     size: 5,
     sha256: 'c'.repeat(64),
     name: 'notes.txt',
+    path: `/home/attachments/${'c'.repeat(64)}.txt`,
   }
 
   const event = await record.appendUserMessage({
@@ -288,6 +289,17 @@ class StubAttachments extends AttachmentService {
    */
   constructor(ctx: Context) {
     super(ctx)
+  }
+
+  /** 桩不落盘；目录只用来让引用里的路径有来源。 */
+  readonly fileDirectory = '/home/attachments'
+
+  /**
+   * @param ref - 除 `path` 之外的文件身份。
+   * @returns 与 `storeFile()` 同源的绝对路径。
+   */
+  fileLocation(ref: Omit<FileAttachmentRef, 'path'>): string {
+    return `${this.fileDirectory}/${ref.sha256}${fileExtension(ref.mediaType)}`
   }
 
   /**

@@ -42,6 +42,7 @@ async function main(): Promise<void> {
     process.stdout.write(`new-harness-web [options]
 
   --port <n>       listen port (default 4173, 0 = random)
+  --host <addr>    listen address (default 127.0.0.1; anything else needs --token)
   --home <dir>     base harness home (default .harness); a non-default profile keeps its sessions/settings/plugins in <home>/profiles/<name>
   --cwd <dir>      working directory for tools
   --model <name>   model (default deepseek-chat)
@@ -69,8 +70,10 @@ async function main(): Promise<void> {
     process.stdout.write(dumpProfile(profile) + '\n')
     return
   }
+  const bindHost = valueOf(args, '--host')
   const host = await startWebHost({
     ...(port === undefined ? {} : { port }),
+    ...(bindHost === undefined ? {} : { host: bindHost }),
     ...(valueOf(args, '--home') === undefined ? {} : { home: valueOf(args, '--home') }),
     ...(valueOf(args, '--cwd') === undefined ? {} : { cwd: valueOf(args, '--cwd') }),
     ...(valueOf(args, '--model') === undefined ? {} : { route: { provider: 'deepseek', model: valueOf(args, '--model')! } }),

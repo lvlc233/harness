@@ -67,7 +67,7 @@ export interface ResolvedImageBlock {
  * 一份非图片文件块：只带附件引用，字节留在 `ctx.attachments` 里。
  *
  * 请求组装层不解析文件字节，也不把它换成图片式的 data URL：`buildRequest()`
- * 与适配器都把它映射成确定性文本占位 `[file <name|id>]`。
+ * 与适配器都把它映射成确定性文本占位 `[file <name|id> at <path>]`。
  */
 export interface FileBlock {
   /** 块类型判别字段。 */

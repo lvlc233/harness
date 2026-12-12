@@ -6,7 +6,7 @@ This is the only web shell. In the supervised product `apps/web` serves the shel
 
 ## Layout
 
-- `src/conversation`: the persistent layer — bare empty state, timeline, markdown, tool activity, approvals, plan review, attachments, composer, run state.
+- `src/conversation`: the persistent layer — bare empty state, timeline, markdown, tool activity, approvals, attachments, composer, run state.
 - `src/surfaces`: summoned surfaces. `frame.tsx` is the shared panel/sheet/stage/command shell; `content/` holds the built-in surfaces; `content/index.ts` exports the registry entries.
 - `src/runtime`: surface stack (`surfaces.tsx`), present projection (`present.tsx`: the inline record line, the focused takeover, the ambient strip, and state-end observation), mode routing helpers (`router.ts`), mode projection (`mode.ts`), Studio appearance (`appearance.ts`), command center, and the UI-plugin bridge (`plugin-surfaces.ts`).
 - `src/ui`: icons, session bar, toasts, error boundary.
@@ -32,12 +32,12 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --port 4173
 
 `HARNESS_DIST` must point at a directory with `index.html`.
 
-## Composer: three fixed controls, one action
+## Composer: two fixed controls, one action
 
-The docked composer bar holds the same three controls in every mode: the model picker, the plan switch and the attachment button; the right end holds send (or stop). Nothing there appears or disappears because of the current mode.
+The docked composer bar holds the same two controls in every mode: the model picker and the attachment button; the right end holds send (or stop). Nothing there appears or disappears because of the current mode.
 
-- **Plan** is a session-level switch, not a mode. It is disabled — with the reason in its tooltip — when the current mode has no tool loop, because planning asks the model to call `exit_plan` and needs an execution phase to continue into. There is no second built-in mode that expresses "plan first".
-- **Attachments** are not gated by mode either: handing material to the agent is the person's side, reading it is the mode's side. Images reach the model inline in any mode; a file attachment reaches it as `[file <name>]` only — its bytes never enter the request, so no mode can read its contents.
+- **Attachments** are not gated by mode: handing material to the agent is the person's side, reading it is the mode's side. Images reach the model inline in any mode; a file attachment reaches it as a path under the attachment store, so a mode with tools can read it.
+- **Planning is a mode, not a switch.** Nothing sits in the composer: the mode picker lists `chat` / `plan` / `react`, and choosing `plan` gets a plan instead of the work. There is no second entry for the same thing.
 
 ## Judging: the host decides the mode once per idle message
 

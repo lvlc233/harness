@@ -61,8 +61,6 @@ export interface StatusPayload {
   readonly closing: boolean
   /** 会话存储是否健康；宿主没有独立探测时省略，不要用常量冒充。 */
   readonly storageHealthy?: boolean
-  /** 当前会话是否处于计划；宿主不报告时省略。 */
-  readonly plan?: boolean
   /** 当前会话的 token 预算；没有设置预算时省略。 */
   readonly budget?: SessionBudget
   /** 当前会话累计已用 token；没有设置预算时省略（避免给旧宿主加字段）。 */
@@ -662,12 +660,16 @@ function fileRefOf(value: unknown): FileAttachmentRef | undefined {
   if (typeof value.size !== 'number' || !Number.isFinite(value.size) || value.size < 0) return undefined
   if (typeof value.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(value.sha256)) return undefined
   if (typeof value.name !== 'string' || value.name === '') return undefined
+  // 地址由宿主上传时写进引用；工具只在这个地址位于只读根内时能读到，所以这里
+  // 只校验它是个非空字符串，不再拼路径。
+  if (typeof value.path !== 'string' || value.path === '') return undefined
   return Object.freeze({
     id: value.id,
     mediaType: value.mediaType,
     size: value.size,
     sha256: value.sha256,
     name: value.name,
+    path: value.path,
   })
 }
 
@@ -1016,7 +1018,6 @@ export interface ModeRouteResult {
     provider?: string
     model?: string
     reasoningEffort?: string
-    plan?: boolean
     /** 会话的 Agent 模式 id。 */
     mode?: string
     /** 用户显式固定的模式；省略表示跟随策略路由。 */
@@ -1488,14 +1489,6 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       }
     })
     if (offApproval !== undefined) disposers.push(offApproval)
-    // 计划评审与命令审批走同一条 SSE 通道；事件带 `kind: 'plan'` 与计划原文，
-    // 客户端用同一个 `POST /api/approval` 回应（allow=true 表示批准）。
-    const offPlanReview = options.approvalBroker?.onPlanPrompt((prompt) => {
-      if (!finished && (prompt.sessionId === undefined || prompt.sessionId === active.sessionId)) {
-        sse(response, 'approval', prompt)
-      }
-    })
-    if (offPlanReview !== undefined) disposers.push(offPlanReview)
     disposers.push(active.ctx.on('loop/delta', (_agent, text) => {
       if (!finished) sse(response, 'delta', { text })
     }))
@@ -1692,13 +1685,14 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     const requested = url.searchParams.get('mediaType')
     if (requested !== null && !isImageMediaType(requested)) {
       const name = url.searchParams.get('name')
-      const ref: FileAttachmentRef = {
+      const identity = {
         id,
         mediaType: requested,
         size: 0,
         sha256: id,
         name: name === null || name === '' ? id : name,
       }
+      const ref: FileAttachmentRef = { ...identity, path: service.fileLocation(identity) }
       try {
         const stored = await service.readFile(ref)
         const body = Buffer.from(stored.data, 'base64')
@@ -1767,39 +1761,11 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             sessionId: harness.sessionId,
             home: harness.home,
             selection: harness.modelSelection,
-            plan: harness.planning,
             // 会话的 Agent 模式 id：模式本身不是可变状态，客户端只拿 id 展示与选择。
             mode: harness.mode.id,
             ...(options.readSessionPin === undefined ? {} : await options.readSessionPin(harness.sessionId)),
             ...budgetFields(harness),
           })
-          return
-        }
-        if (request.method === 'POST' && url.pathname === '/api/session/plan') {
-          const harness = harnessForRequest(request, url)
-          if (harness === undefined) {
-            json(response, 404, { error: 'session not open' })
-            return
-          }
-          let active: boolean
-          try {
-            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { active?: unknown }
-            if (typeof parsed.active !== 'boolean') {
-              json(response, 400, { error: 'active must be a boolean' })
-              return
-            }
-            active = parsed.active
-          } catch (error) {
-            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
-            return
-          }
-          // 运行中允许切换：语义是下一次请求生效，正在执行的请求不受影响。
-          try {
-            const plan = await harness.setPlanning(active)
-            json(response, 200, { sessionId: harness.sessionId, plan })
-          } catch (error) {
-            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
-          }
           return
         }
         if (request.method === 'POST' && url.pathname === '/api/session/model') {

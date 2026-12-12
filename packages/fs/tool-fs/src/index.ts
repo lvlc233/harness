@@ -24,6 +24,13 @@ export interface FsToolOptions {
   readonly fs?: FsService
   /** 显式文件观察策略；缺省使用 `ctx.fsObservation`。 */
   readonly observation?: FsObservationPolicy
+  /**
+   * 工作区之外、仍然允许读的目录（绝对路径）。
+   *
+   * 附件就落在这里：文件不是图片，模型只能按引用给的路径去读。写仍然只在工作区
+   * 内，所以这些根只影响 read_file 与 stat，不影响 write_file / edit_file。
+   */
+  readonly readRoots?: readonly string[]
 }
 
 /** 1 MiB。 */
@@ -35,11 +42,15 @@ const DEFAULT_MAX_FILE_BYTES = 1024 * 1024
  * @param input - 模型给的路径。
  * @returns 绝对路径。
  */
-function inside(cwd: string, input: string): string {
+function inside(cwd: string, input: string, readRoots: readonly string[] = []): string {
   const root = resolve(cwd)
   const target = resolve(root, input)
   if (target !== root && !target.startsWith(root + sep)) {
-    throw new Error(`path "${input}" escapes the working directory`)
+    const readable = readRoots.some((path) => {
+      const readRoot = resolve(path)
+      return target === readRoot || target.startsWith(readRoot + sep)
+    })
+    if (!readable) throw new Error(`path "${input}" escapes the working directory`)
   }
   return target
 }
@@ -76,6 +87,7 @@ function requireString(input: unknown, key: string): string {
  */
 export function mountFsTools(ctx: Context, options: FsToolOptions): () => void {
   const cwd = resolve(options.cwd)
+  const readRoots = (options.readRoots ?? []).map((path) => resolve(path))
   const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES
   const provider = options.fs ?? ctx.fs
   if (provider === undefined) {
@@ -88,7 +100,7 @@ export function mountFsTools(ctx: Context, options: FsToolOptions): () => void {
 
   const readTool: ToolDefinition = {
     name: 'read_file',
-    description: 'Read a UTF-8 text file under the working directory.',
+    description: 'Read a UTF-8 text file. A relative path resolves under the working directory; a file handed to you by absolute path (an attachment) is read at that path.',
     parameters: {
       type: 'object',
       properties: { path: { type: 'string', description: 'File path relative to the working directory.' } },
@@ -96,7 +108,7 @@ export function mountFsTools(ctx: Context, options: FsToolOptions): () => void {
       additionalProperties: false,
     },
     execute: async (input): Promise<ToolResult> => {
-      const target = inside(cwd, requireString(input, 'path'))
+      const target = inside(cwd, requireString(input, 'path'), readRoots)
       const info = await provider.stat(target)
       if (!info.isFile) throw new Error(`"${display(cwd, target)}" is not a file`)
       const bytes = await provider.read(target, maxFileBytes)

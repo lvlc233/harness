@@ -1610,16 +1610,6 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
           cwd: request.cwd,
           ...(sessionId === undefined ? {} : { sessionId }),
         }))
-    // 计划评审复用同一条审批通道：SSE `approval` 事件 + `POST /api/approval`。
-    // 没有浏览器连接时挂起直到超时，超时按拒绝处理（计划保持激活）。
-    const reviewPlan = options.reviewPlan ?? (async (request: { plan: string }) => ({
-      approved: options.yes === true
-        ? true
-        : await approvalBroker.askPlan({
-          plan: request.plan,
-          ...(sessionId === undefined ? {} : { sessionId }),
-        }),
-    }))
     // 入口显式 route 缺席时把 llm.json 的部署默认模型折进显式层：它和 CLI 的
     // settings.json 默认同层。没有 default 时原样交给 profile 行与 createHarness 缺省。
     //
@@ -1641,7 +1631,6 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         .filter((part): part is string => typeof part === 'string' && part !== '')
         .join('\n\n'),
       approve,
-      reviewPlan,
       ...(target.deferModeMeta === true ? { deferModeMeta: true } : {}),
     })
     for (const warning of harness.composeWarnings) process.stderr.write(`profile: ${warning}\n`)
@@ -2001,7 +1990,6 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         // 存储健康没有独立探测，不在这里伪造。
         accepting: !closing,
         closing,
-        plan: sessionHost.active.planning,
         ...(context === undefined ? {} : { context }),
       }
     },

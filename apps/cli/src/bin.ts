@@ -50,7 +50,6 @@ import { foldJobHistory, liveJobsOf, renderJobHistory, renderLiveJobs } from './
 import { pluginHostOf, renderPlugins } from './plugins.ts'
 import type { PluginInfoLike } from './plugins.ts'
 import { reloadProfileHarness } from './profile-reload.ts'
-import { parsePlanCommand } from './plan.ts'
 import { entryArg, entryBaseHome, entryPositional, launchProfile } from './entry.ts'
 import type { EntryHosts } from './entry.ts'
 import { openCliWriterLease } from './lease.ts'
@@ -1046,8 +1045,8 @@ async function main(): Promise<void> {
    * 顺序读取 REPL 输入。
    *
    * `rl.question` 在管道输入下会丢掉「没有 pending question 时」到达的行：脚本
-   * 一次性写入 `/plan`、消息与 `y` 时会只剩第一行。这里自己排队 line 事件，
-   * 由 REPL 与审批/评审共用，脚本化输入因此按顺序全部被消费。
+   * 一次性写入命令与 `y` 时会只剩第一行。这里自己排队 line 事件，由 REPL 与
+   * 审批共用，脚本化输入因此按顺序全部被消费。
    */
   const queuedLines: string[] = []
   const lineWaiters: Array<(line: string | undefined) => void> = []
@@ -1098,18 +1097,6 @@ async function main(): Promise<void> {
         if (rl === undefined) return false
         const answer = await askLine(`\nrun command? ${request.command} [y/N] `)
         return /^y(es)?$/i.test((answer ?? '').trim())
-      },
-      // 计划评审走同一条终端交互：先打印计划原文，再问批准；拒绝时允许一行
-      // 反馈。输入结束（EOF）时抛错，`exit_plan` 失败关闭，计划保持激活。
-      reviewPlan: async (request) => {
-        stdout.write(`\n[plan review]\n${request.plan}\n`)
-        if (rl === undefined) throw new Error('no interactive input for plan review')
-        const answer = await askLine('approve plan? [y/N] ')
-        if (answer === undefined) throw new Error('no interactive input for plan review')
-        if (/^y(es)?$/i.test(answer.trim())) return { approved: true }
-        const feedback = (await askLine('feedback (Enter to skip): ')) ?? ''
-        const trimmed = feedback.trim()
-        return { approved: false, ...(trimmed === '' ? {} : { feedback: trimmed }) }
       },
     }), sessionId)
 
@@ -1233,7 +1220,6 @@ async function main(): Promise<void> {
   })
 
   stdout.write(`new-harness  session ${harness.sessionId}  ${harness.home}\n`)
-  if (harness.planning) stdout.write('[planning on]\n')
   stdout.write('Type a message, /exit to quit.\n')
 
   while (!closing) {
@@ -1314,7 +1300,6 @@ async function main(): Promise<void> {
         continue
       }
       const immediate = text === '/help' || text === '/session' || text === '/commands'
-        || text === '/plan' || text === '/plan off'
         || text === '/jobs' || text.startsWith('/job ')
       if (!immediate) {
         if (text.startsWith('/')) {
@@ -1331,7 +1316,7 @@ async function main(): Promise<void> {
       }
     }
     if (text === '/help') {
-      stdout.write('Commands: /exit, /help, /session, /queue [text], /steer <text>, /jobs, /job <id>, /job kill <id>, /commands, /plan [off|<message>]; custom commands from <home>/commands\n')
+      stdout.write('Commands: /exit, /help, /session, /queue [text], /steer <text>, /jobs, /job <id>, /job kill <id>, /commands; custom commands from <home>/commands\n')
       continue
     }
     if (text === '/commands') {
@@ -1418,30 +1403,7 @@ async function main(): Promise<void> {
       }
       continue
     }
-    // `/plan` 是内建命令：它切换会话级计划，命令本身绝不作为消息发给模型。
-    // `/plan <message>` 先切到计划再发一遍剩下的正文，那一轮按计划请求。
-    const planCommand = parsePlanCommand(text)
-    if (planCommand !== undefined) {
-      if (planCommand.kind === 'message') {
-        try {
-          await withWrite(async () => await harness.setPlanning(true), harness.sessionId)
-          stdout.write('[planning on]\n')
-        } catch (error) {
-          stdout.write(`[plan] ${describe(error)}\n`)
-          continue
-        }
-        text = planCommand.message
-      } else {
-        const active = planCommand.kind === 'on'
-        try {
-          const state = await withWrite(async () => await harness.setPlanning(active), harness.sessionId)
-          stdout.write(`[planning ${state ? 'on' : 'off'}]\n`)
-        } catch (error) {
-          stdout.write(`[plan] ${describe(error)}\n`)
-        }
-        continue
-      }
-    } else if (text.startsWith('/')) {
+    if (text.startsWith('/')) {
       const match = /^\/(\S+)\s*([\s\S]*)$/.exec(text)
       const command = match === null ? undefined : findCommand(commands, match[1]!)
       if (command === undefined) {

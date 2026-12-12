@@ -357,13 +357,6 @@ export interface Session {
   /** 会话显式选择的推理档位；没选过时省略，不拿某一档冒充选择。 */
   effort?: Effort
   approvalPolicy: ApprovalPolicy
-  /**
-   * 会话是否处于计划状态。
-   *
-   * 来自会话头（`/api/sessions` 的 `plan`）；切换经 `POST /api/session/plan`，
-   * 从下一次模型请求生效。草稿会话用 store 的 `draftPlan`。
-   */
-  planning?: boolean
   tokens: { input: number; output: number }
   contextUsed: number
   contextWindow?: number
@@ -432,12 +425,6 @@ export type ModeOrganization =
   | { kind: SimpleModeOrganizationKind }
   | { kind: 'sequence'; phases: readonly ModeSequencePhase[] }
 
-/** 模式默认策略；策略不是组织方式。 */
-export interface ModePolicies {
-  /** 新会话默认是否进入计划。 */
-  planning?: boolean
-}
-
 /** 模式文件的本体：能力组织契约，不含文件来源信息。 */
 export interface ModeContract {
   /** 模式 id，也是 `<home>/modes/<id>.md` 的文件名。 */
@@ -450,8 +437,6 @@ export interface ModeContract {
   capabilities: ModeCapabilities
   /** 能力按什么方式组织。 */
   organization: ModeOrganization
-  /** 默认策略。 */
-  policies?: ModePolicies
 }
 
 /** `GET /api/modes` 里的一条模式摘要；列表行带 id、说明、是否内置与能否路由。 */

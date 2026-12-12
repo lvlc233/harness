@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import type { ChatRequest, LlmContent, ProviderFactory } from '@new-harness/llm'
@@ -565,7 +565,6 @@ test('13) 状态、模型与历史端点', async () => {
       provider: 'deepseek',
       accepting: true,
       closing: false,
-      plan: false,
     })
 
     const models = await (await fetch(`${host.url}/api/models`)).json() as {
@@ -1254,12 +1253,15 @@ test('25c) 文件附件上传/下载与 chat file 块到模型占位', async () 
     })
     assert.equal(upload.status, 200)
     const { ref } = await upload.json() as {
-      ref: { id: string; mediaType: string; size: number; sha256: string; name?: string }
+      ref: { id: string; mediaType: string; size: number; sha256: string; name?: string; path: string }
     }
     assert.equal(ref.mediaType, 'text/plain')
     assert.equal(ref.size, bytes.byteLength)
     assert.equal(ref.name, 'notes.txt')
     assert.equal(ref.sha256, createHash('sha256').update(bytes).digest('hex'))
+    // 引用带绝对位置，字节就在那里：模型要读内容时按它读，不靠读方自己拼路径。
+    assert.equal(ref.path, join(home, 'attachments', `${ref.sha256}.txt`))
+    assert.deepEqual(await readFile(ref.path), bytes)
 
     // 按 ref.mediaType 读回文件字节。
     const download = await fetch(
@@ -1305,7 +1307,7 @@ test('25c) 文件附件上传/下载与 chat file 块到模型占位', async () 
     assert.ok(Array.isArray(userRequest.content))
     assert.deepEqual(userRequest.content, [
       { type: 'text', text: '看文件' },
-      { type: 'text', text: '[file notes.txt]' },
+      { type: 'text', text: `[file notes.txt at ${ref.path}]` },
     ])
 
     // 历史回放保留文件块引用，页面据此渲染可下载的文件 chip。

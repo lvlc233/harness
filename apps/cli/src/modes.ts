@@ -93,7 +93,6 @@ export function renderMode(mode: AgentMode, builtin: boolean): string {
   } else {
     lines.push(`  organization: ${mode.organization.kind}`)
   }
-  if (mode.policies?.planning !== undefined) lines.push(`  policies: planning=${mode.policies.planning}`)
   if (mode.prompt !== undefined) lines.push(`  prompt: ${mode.prompt}`)
   return lines.join('\n')
 }

@@ -113,67 +113,10 @@ export function useModeContract(modeId: string | undefined): ModeState {
   return state
 }
 
-/** 宿主 profile 的挂载行；用于判断计划能力是否真的挂载。 */
-interface HostRowsState {
-  readonly rows?: readonly string[]
-  readonly error?: string
-}
-
-let hostRows: readonly string[] | undefined
-let hostRowsPromise: Promise<string | undefined> | undefined
-
-/**
- * 读一次 `/api/profile` 的挂载行；成功才缓存，失败下次重试。
- * @returns 失败原因；成功时为 undefined。
- */
-function loadHostRows(): Promise<string | undefined> {
-  if (hostRows !== undefined) return Promise.resolve(undefined)
-  if (hostRowsPromise === undefined) {
-    hostRowsPromise = request<{ rows?: unknown }>('/profile').then((payload) => {
-      if (!Array.isArray(payload.rows)) throw new Error('/api/profile 没有返回 rows。')
-      hostRows = payload.rows.filter((row): row is string => typeof row === 'string')
-      return undefined
-    }).catch((error: unknown) => (
-      error instanceof Error ? error.message : String(error)
-    )).finally(() => {
-      hostRowsPromise = undefined
-    })
-  }
-  return hostRowsPromise
-}
-
-/** 读宿主是否挂了计划行；计划切换只在 planning 行存在且模式有工具循环时可用。 */
-export function useHostRows(): HostRowsState {
-  const [state, setState] = useState<HostRowsState>(() => ({
-    ...(hostRows === undefined ? {} : { rows: hostRows }),
-  }))
-
-  useEffect(() => {
-    if (hostRows !== undefined) return
-    let alive = true
-    void loadHostRows().then((error) => {
-      if (!alive) return
-      setState({
-        ...(hostRows === undefined ? {} : { rows: hostRows }),
-        ...(error === undefined ? {} : { error }),
-      })
-    })
-    return () => {
-      alive = false
-    }
-  }, [])
-
-  return state
-}
-
 /** 当前会话的模式投影：有效模式、契约、工具面与阶段。 */
 export interface StudioMode extends ModeState {
-  /** 是否有工具循环阶段（决定工具活动、审批、计划、任务入口是否可召唤）。 */
+  /** 是否有工具循环阶段（决定工具活动、审批、任务入口是否可召唤）。 */
   readonly tools: boolean
-  /** 宿主是否挂了 `planning` 行；挂了才有计划这个开关，与当前方式无关。 */
-  readonly planMounted: boolean
-  /** 计划切换此刻是否可用：宿主挂了 `planning` 行且当前方式有工具循环阶段。 */
-  readonly plan: boolean
   /** 顺序组织的阶段；非 sequence 为空。 */
   readonly phases: readonly { id: string; tools: boolean }[]
   /** 展示名。 */
@@ -197,16 +140,11 @@ export function useStudioMode(): StudioMode {
   const draft = session === undefined
   const modeId = draft ? (draftMode === '' ? DEFAULT_MODE_ID : draftMode) : session.mode
   const state = useModeContract(modeId)
-  const rows = useHostRows()
   const tools = state.contract !== undefined && hasToolLoop(state.contract.organization)
-  const planMounted = rows.rows?.includes('planning') ?? false
-  const plan = tools && planMounted
 
   return {
     ...state,
     tools,
-    planMounted,
-    plan,
     phases: state.contract === undefined ? [] : phasesOf(state.contract.organization),
     label: state.contract?.id ?? (state.loading ? '读取模式…' : (modeId ?? '未记录')),
     draft,

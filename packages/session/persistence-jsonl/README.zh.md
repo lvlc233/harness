@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/session-persistence-jsonl` 提供 `ctx.sessionPersistence`。它把每个已提交的 record event 写到 `<home>/sessions/<sessionId>.jsonl`，用 `ctx.records.restore()` 从文件恢复 record，查找最近会话，并 flush 待写入。第一行是 header；会话元数据（标题、createdAt、provider/model/reasoningEffort、Agent 模式 id `mode`、父会话 `parent`、计划 `plan`、可选的 token 预算 `budget`）也写在 header。之后一行一个 event。恢复时忽略文件末尾写了一半的行。`readSessionEvents(home, id)` 只读事件而不打开会话；`forkSession(home, id, { atSeq? })` 把前缀复制成新会话（连模型选择、模式、计划与 token 预算一起复制），默认切在最后一个 `turn/end`。
+`@new-harness/session-persistence-jsonl` 提供 `ctx.sessionPersistence`。它把每个已提交的 record event 写到 `<home>/sessions/<sessionId>.jsonl`，用 `ctx.records.restore()` 从文件恢复 record，查找最近会话，并 flush 待写入。第一行是 header；会话元数据（标题、createdAt、provider/model/reasoningEffort、Agent 模式 id `mode`、父会话 `parent`、可选的 token 预算 `budget`）也写在 header。之后一行一个 event。恢复时忽略文件末尾写了一半的行。`readSessionEvents(home, id)` 只读事件而不打开会话；`forkSession(home, id, { atSeq? })` 把前缀复制成新会话（连模型选择、模式与 token 预算一起复制），默认切在最后一个 `turn/end`。
 
 ## Table of Contents
 
@@ -44,9 +44,9 @@ const restored = await persistence.open(sessionId)
 restored.record.deriveMessages()
 ```
 
-`open(id?, options?)` 在文件存在时恢复，否则创建文件与 record；`options.mustExist` 让「文件不存在」直接报错（resume 用它，拼错 id 不会悄悄开出一个空会话）。`latest()` 返回最近修改的会话 id。`list()` 按从新到旧返回 id。`flush()` 等所有待写入完成，并重抛第一次 append 失败。
+`open(id?, options?)` 在文件存在时恢复，否则创建文件与 record；`options.mustExist` 让「文件不存在」直接报错（resume 用它，拼错 id 不会悄悄开出一个空会话）。`latest()` 返回最近修改的会话 id。`list()` 按从新到旧返回 id。`flush()` 等所有待写入完成，并把自上次 flush 以来失败过的追加一起报成 `SessionWriteError`：它带每条丢掉的 `sessionId:seq` 与累计条数。报过就清空——重复抛同一个旧错误不会带来新信息，却会把只是瞬时写不动的会话判死；累计条数保留，所以「丢过几次」仍查得到。
 
-本包还导出 `listSessions(home)`：不创建 context，直接读会话文件，返回 `{ id, updatedAt, title?, preview?, provider?, model?, reasoningEffort?, plan?, parent?, error? }`，`preview` 是第一条 user 消息压成的一行，`provider`/`model`/`reasoningEffort` 是会话当前的模型选择，`plan` 是 header 读得出时的计划状态。读不出的文件（坏 JSONL、非当前格式版本）仍出现在列表里，但带 `error` 且没有从 header 推导的字段——不会显示成一个正常的空会话。`setTitle(id, title)` 把标题合并进 header。CLI 的 `sessions` 命令用这份列表。
+本包还导出 `listSessions(home)`：不创建 context，直接读会话文件，返回 `{ id, updatedAt, title?, preview?, provider?, model?, reasoningEffort?, parent?, error? }`，`preview` 是第一条 user 消息压成的一行，`provider`/`model`/`reasoningEffort` 是会话当前的模型选择。读不出的文件（坏 JSONL、非当前格式版本）仍出现在列表里，但带 `error` 且没有从 header 推导的字段——不会显示成一个正常的空会话。`setTitle(id, title)` 把标题合并进 header。CLI 的 `sessions` 命令用这份列表。
 
 `forkSession(home, id, options)` 复制一段事件前缀到新会话（返回新 id）。`options.atSeq` 是**含切点**的事件 seq，允许落在开放轮次中间，不存在的事件抛 `RangeError`；省略 `atSeq` 时复制到最后一个 `turn/end`（之后的尾部事件不复制）。子会话 header 在写文件时就记好继承标记 `meta: { forkedFrom: 源 recordId, inheritedEventCount: 前缀长度 }`；不追加任何合成事件。`forkSession` 不打开或激活子会话，也不改源文件。
 
@@ -60,7 +60,7 @@ restored.record.deriveMessages()
 
 ### 原子写与锁
 
-会话头更新（`updateMeta` / `setTitle`）是读-合并-写整条 JSONL：它先在 `<home>/sessions/<id>.jsonl.lock` 上取跨进程写锁，再在锁内读当前 header、合并补丁，并用 `writeFileAtomic()`（同目录临时文件 + rename）替换整个文件。事件追加也在 `appendFile()` 前取同一把锁，所以 header 改写不会在另一个进程 append 时整文件替换、把事件盖掉；进程内的队列同时保证追加顺序。这样两个进程不会各自读到旧 header 后互相覆盖，读取方也不会看到半截 JSONL；写失败会保留原文件并清理临时文件。新建会话文件与 fork 出的会话文件同样用原子写。追加失败不会消失：`flush()` 重抛第一次失败，让 loop 的检查点屏障判该轮失败。锁/原子写的工具细节见 [`@new-harness/atomic-write`](../../util/atomic-write/README.md)。
+会话头更新（`updateMeta` / `setTitle`）是读-合并-写整条 JSONL：它先在 `<home>/sessions/<id>.jsonl.lock` 上取跨进程写锁，再在锁内读当前 header、合并补丁，并用 `writeFileAtomic()`（同目录临时文件 + rename）替换整个文件。事件追加也在 `appendFile()` 前取同一把锁，所以 header 改写不会在另一个进程 append 时整文件替换、把事件盖掉；进程内的队列同时保证追加顺序。这样两个进程不会各自读到旧 header 后互相覆盖，读取方也不会看到半截 JSONL；写失败会保留原文件并清理临时文件。新建会话文件与 fork 出的会话文件同样用原子写。追加失败不会消失：`flush()` 把失败报成 `SessionWriteError` 并点名丢掉的 seq，让 loop 的检查点屏障判该轮失败；报过即清空，后续写入照常尝试，不会把实例永久判死。锁/原子写的工具细节见 [`@new-harness/atomic-write`](../../util/atomic-write/README.md)。
 
 ## Further Exploration
 

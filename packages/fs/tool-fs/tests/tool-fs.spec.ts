@@ -16,15 +16,16 @@ import { mountFsTools } from '../src/index.ts'
 
 /**
  * 在临时目录上挂载工具。
+ * @param readRoots - 工作区之外仍然允许读的目录；写与列举不受它影响。
  * @returns context、cwd 与执行器。
  */
-async function boot() {
+async function boot(readRoots: readonly string[] = []) {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-fs-'))
   const ctx = new Context()
   await ctx.use(ToolRegistry)
-  new LocalFsProvider(ctx, { root: cwd })
+  new LocalFsProvider(ctx, { root: cwd, ...(readRoots.length === 0 ? {} : { extraReadRoots: readRoots }) })
   new FsObservationPolicy(ctx)
-  mountFsTools(ctx, { cwd })
+  mountFsTools(ctx, { cwd, ...(readRoots.length === 0 ? {} : { readRoots }) })
   const run = async (name: string, input: unknown) => {
     const execution = await ctx.tools.execute([
       { callId: 'c1', name, arguments: JSON.stringify(input) },
@@ -73,6 +74,28 @@ test('4) 缺失文件与非法输入返回 isError', async () => {
   const bad = await run('write_file', { path: 'x.txt' })
   assert.equal(bad.isError, true)
   assert.match(bad.content, /content/)
+  await ctx.fiber.dispose()
+})
+
+test('5) 附件目录是只读根：read_file 按绝对路径读得到，write_file 与 list_dir 仍只在工作区内', async () => {
+  const attachments = await mkdtemp(join(tmpdir(), 'harness-fs-attach-'))
+  const { ctx, run } = await boot([attachments])
+  const file = join(attachments, 'notes.txt')
+  await writeFile(file, 'attached bytes', 'utf8')
+
+  const read = await run('read_file', { path: file })
+  assert.equal(read.isError, false)
+  assert.equal(read.content, 'attached bytes')
+
+  // 只读根只放宽读：写要留在工作区，否则附件目录就成了可写的外部位置。
+  const wrote = await run('write_file', { path: join(attachments, 'new.txt'), content: 'x' })
+  assert.equal(wrote.isError, true)
+  assert.match(wrote.content, /escapes the working directory/)
+
+  // 也不放宽遍历：附件目录不进目录树。
+  const listed = await run('list_dir', { path: attachments })
+  assert.equal(listed.isError, true)
+  assert.match(listed.content, /escapes the working directory/)
   await ctx.fiber.dispose()
 })
 

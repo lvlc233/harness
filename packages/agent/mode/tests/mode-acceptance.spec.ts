@@ -62,7 +62,7 @@ function eventsOf(harness: any): any[] {
   return harness.record.events() as any[]
 }
 
-test('built-in modes expose the documented capability types, organization and policies', async () => {
+test('built-in modes expose the documented capability types and organization', async () => {
   const ws = await makeWorkspace('mode-builtin-')
   try {
     const chat = await loadMode(ws.home, 'chat')
@@ -76,11 +76,15 @@ test('built-in modes expose the documented capability types, organization and po
     assert.equal(react.capabilities.model?.required, true)
     assert.equal(react.capabilities.tools?.required, false)
 
-    // 计划只有会话策略一个入口：内置模式里不再有第二种表达。
+    // 计划是一种模式：它自己翻工作区，但不该有第二个表达同一件事的内置模式。
+    const plan = await loadMode(ws.home, 'plan')
+    assert.deepEqual(plan.organization, { kind: 'tool-loop' })
+    assert.equal(plan.capabilities.model?.required, true)
+    assert.match(plan.prompt ?? '', /Do not modify files/)
     await assert.rejects(loadMode(ws.home, 'plan-execute'), /unknown agent mode "plan-execute"/)
 
     const ids = (await loadModes(ws.home)).map((mode) => mode.id)
-    assert.deepEqual([...ids].sort(), ['chat', 'react'])
+    assert.deepEqual([...ids].sort(), ['chat', 'plan', 'react'])
 
     await assert.rejects(loadMode(ws.home, 'no-such-mode'), /unknown agent mode "no-such-mode"/)
   } finally {
@@ -391,8 +395,6 @@ Plan before executing. The first phase is a single reasoning step without tools.
         return { content: `echo:${input.text}` }
       },
     })
-    assert.equal(harness.planning, false, 'a sequence mode does not seed the planning session policy')
-
     harness.agent.send({ content: 'plan then execute' })
     await harness.agent.whenIdle()
 
