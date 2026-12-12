@@ -81,7 +81,7 @@ mountPresent(ctx, { cwd, owners: [myOwner] })
 ## Known Limitations
 
 - **内置四个 owner。** 新增状态要在这个包里加 owner 适配器；owner 没有插件协议。
-- **`ambient` 需要一行文本。** owner 必须实现 `ambient()`；forms 列表决定要不要提供。
+- **`ambient` 由「有没有那一行渲染器」声明。** `forms` 只列 `inline` 与 `focused`；一个状态写了 `ambient()` 就等于它支持环境形态，`formsOf` 据此派生第三种形态。既不能在 `forms` 里声明 ambient 又没有渲染器，目录文本与拒绝文案也就不会和壳真能画出的东西不一致。
 - **这里不管钉住。** 钉住是壳对已上屏块的动作。
 - **没有配额。** 一次 present 可以带任意多块，由壳布局。
 - **只有 loop 会剥块。** 直接写 `assistant/message` 的其它 driver 要自己用 `PresentSplitter`。

@@ -67,8 +67,14 @@ export interface PresentOwner {
   readonly state: string
   /** 人读的标题。 */
   readonly title: string
-  /** 这个状态支持的形态。 */
-  readonly forms: readonly PresentForm[]
+  /**
+   * 这个状态能用哪种块形态。
+   *
+   * 只列 `inline` 与 `focused`：环境形态不在这里声明，见 {@link PresentOwner.ambient}。
+   * 两处都写一遍就是同一个事实两个来源，改一处忘了另一处，界面就把一个既没有
+   * 渲染也点不开的状态摆到边上。
+   */
+  readonly forms: readonly ('inline' | 'focused')[]
   /** 状态寿命。 */
   readonly lifetime: PresentLifetime
   /** 参数提示，进目录文本；没有参数时不写。 */
@@ -80,11 +86,37 @@ export interface PresentOwner {
    */
   inspect(context: PresentOwnerContext): PresentInspection
   /**
-   * 环境形态那一行；状态支持 ambient 时壳显示它。
+   * 环境形态那一行；写了它就等于这个状态支持 ambient，没写就是不支持。
    * @param context - 当前会话事实。
    * @returns 一行文本。
    */
-  ambient(context: PresentOwnerContext): string
+  readonly ambient?: (context: PresentOwnerContext) => string
+}
+
+/**
+ * 一个状态真正能用的形态：块形态由 owner 声明，环境形态由那一行渲染器的有无
+ * 决定。派生而不是另存一份——注册时就多一个字段，改能力时忘改一处就会漂。
+ * @param owner - 状态 owner。
+ * @returns 形态清单。
+ */
+function formsOf(owner: PresentOwner): readonly PresentForm[] {
+  return owner.ambient === undefined ? owner.forms : [...owner.forms, 'ambient']
+}
+
+/**
+ * 取环境形态那一行。
+ *
+ * 走到这里说明 `formsOf` 已经确认这个状态有它；没有就是 owner 自己写错了
+ * （声明了能力却没人渲染），直接抛，不拿空串顶替一行文本。
+ * @param owner - 状态 owner。
+ * @param context - 当前会话事实。
+ * @returns 那一行文本。
+ */
+function ambientTextOf(owner: PresentOwner, context: PresentOwnerContext): string {
+  if (owner.ambient === undefined) {
+    throw new Error(`present state "${owner.state}" is ambient-capable but renders no ambient line`)
+  }
+  return owner.ambient(context)
 }
 
 /** 目录里的一条：owner 现读出来的只读快照。 */
@@ -186,7 +218,6 @@ function usageOwner(): PresentOwner {
         ? { hasContent: false }
         : { hasContent: true, detail: `${attempts} 次模型调用` }
     },
-    ambient: (context) => `用量：${attemptsOf(context)} 次模型调用`,
   }
 }
 
@@ -216,7 +247,6 @@ function tasksOwner(ctx: Context): PresentOwner {
         ? { hasContent: false }
         : { hasContent: true, detail: `${total} 项（作业 ${jobs} / 任务 ${tasks}）` }
     },
-    ambient: (context) => `任务：${jobsOf(context)} 个作业`,
   }
 }
 
@@ -242,7 +272,6 @@ function filesOwner(ctx: Context): PresentOwner {
         ? { hasContent: false }
         : { hasContent: true, detail: `${paths.length} 个文件` }
     },
-    ambient: () => `文件：${observedOf().length} 个`,
   }
 }
 
@@ -257,7 +286,7 @@ function subagentsOwner(ctx: Context): PresentOwner {
   return {
     state: 'subagents',
     title: '子代理',
-    forms: Object.freeze(['inline', 'focused', 'ambient'] as const),
+    forms: Object.freeze(['inline', 'focused'] as const),
     lifetime: 'task',
     inspect: () => {
       const running = runningOf()
@@ -357,7 +386,7 @@ export class PresentService extends Service {
       return Object.freeze({
         state: owner.state,
         title: owner.title,
-        forms: owner.forms,
+        forms: formsOf(owner),
         lifetime: owner.lifetime,
         hasContent: inspection.hasContent,
         ...(inspection.detail === undefined ? {} : { detail: inspection.detail }),
@@ -390,9 +419,10 @@ export class PresentService extends Service {
         })
         return
       }
-      if (!owner.forms.includes(present.form)) {
+      const forms = formsOf(owner)
+      if (!forms.includes(present.form)) {
         record.append('present/failed', {
-          error: `「${owner.title}」不支持 ${present.form} 形态；它能用的形态是 ${owner.forms.join(' / ')}`,
+          error: `「${owner.title}」不支持 ${present.form} 形态；它能用的形态是 ${forms.join(' / ')}`,
         })
         return
       }
@@ -401,7 +431,7 @@ export class PresentService extends Service {
         params: block.params,
         lifetime: owner.lifetime,
         hadContent: owner.inspect(context).hasContent,
-        ...(present.form === 'ambient' ? { text: owner.ambient(context) } : {}),
+        ...(present.form === 'ambient' ? { text: ambientTextOf(owner, context) } : {}),
       })
     }
     record.append('present/action', {
