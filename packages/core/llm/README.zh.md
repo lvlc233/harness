@@ -138,7 +138,7 @@ ctx.llm.configure('deepseek', {
 
 ### 观察 attempt
 
-`stream()`、`streamResolved()` 与 `call()` 都接受 `{ signal?, onAttempt? }`。`onAttempt` 每次真实 provider 调用收到一条 `LlmAttemptReport`（成功也报），`attempt` 从 1 开始，跨重试与 fallback 目标连续编号：
+`stream()`、`streamResolved()` 与 `call()` 都接受 `{ signal?, onAttempt? }`。`onAttempt` 每次真实 provider 调用收到一条 `LlmAttemptReport`（成功也报），`attempt` 从 1 开始，跨重试与 fallback 目标连续编号。它可以返回 `Promise`，注册表在流继续之前 `await` 它；**它抛错不会被吞掉**——观察者替调用方把失败咽下去会让「这次调用失败了」少一个真实原因，所以调用随之失败：
 
 ```text
 await ctx.llm.call(request, {

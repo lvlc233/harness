@@ -138,7 +138,7 @@ Limits are per provider and shared across calls, and they are charged per attemp
 
 ### Observe attempts
 
-`stream()`, `streamResolved()`, and `call()` accept `{ signal?, onAttempt? }`. `onAttempt` receives one `LlmAttemptReport` per real provider call — successes included — with a 1-based `attempt` counter that runs continuously across retries and fallback targets:
+`stream()`, `streamResolved()`, and `call()` accept `{ signal?, onAttempt? }`. `onAttempt` receives one `LlmAttemptReport` per real provider call — successes included — with a 1-based `attempt` counter that runs continuously across retries and fallback targets. It may return a `Promise`, which the registry awaits before the stream continues, and **its errors are not swallowed**: an observer hiding a failure would drop a real reason why the call failed, so the call fails:
 
 ```text
 await ctx.llm.call(request, {
