@@ -8,7 +8,6 @@
 const MODE_NAMES: Record<string, string> = {
   chat: '对话',
   react: '边做边用工具',
-  'plan-execute': '先计划后执行',
 }
 
 /**

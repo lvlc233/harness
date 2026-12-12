@@ -216,7 +216,7 @@ test('GET /api/modes lists built-ins and GET /api/modes/:id exposes the mode con
     assert.ok(Array.isArray(list.body.modes))
     const rows = list.body.modes as any[]
     const byId = new Map(rows.map((row) => [row.id, row]))
-    for (const id of ['chat', 'react', 'plan-execute']) {
+    for (const id of ['chat', 'react']) {
       const row = byId.get(id)
       assert.ok(row, `built-in ${id} must be listed`)
       assert.equal(row.builtin, true)
@@ -237,17 +237,10 @@ test('GET /api/modes lists built-ins and GET /api/modes/:id exposes the mode con
     assert.match(chat.body.content, /^---\nid: chat\n/)
     assert.match(chat.body.mode.prompt, /chat assistant/)
 
+    // 计划不是内置模式：它只有会话策略一个入口。
     const plan = await api(host.base, '/api/modes/plan-execute')
-    assert.equal(plan.status, 200)
-    assert.equal(plan.body.mode.organization.kind, 'sequence')
-    assert.deepEqual(
-      plan.body.mode.organization.phases.map((phase: any) => [phase.id, phase.organization.kind]),
-      [
-        ['plan', 'single'],
-        ['execute', 'tool-loop'],
-      ],
-    )
-    assert.equal(plan.body.mode.policies, undefined, 'planning is a session policy, not a builtin mode default')
+    assert.equal(plan.status, 404)
+    assert.match(plan.body.error, /mode "plan-execute" not found/)
 
     const missing = await api(host.base, '/api/modes/no-such-mode')
     assert.equal(missing.status, 404)
@@ -409,13 +402,12 @@ test('CLI modes list/show/validate and --mode work against a temp home', async (
     assert.equal(list.code, 0, list.combined)
     assert.match(list.stdout, /chat \(builtin\)\s+single/)
     assert.match(list.stdout, /react \(builtin\)\s+tool-loop/)
-    assert.match(list.stdout, /plan-execute \(builtin\)\s+sequence/)
 
     const json = await runCli(['modes', 'list', '--json', '--home', home])
     assert.equal(json.code, 0, json.combined)
     const parsed = JSON.parse(json.stdout)
     const ids = (parsed.modes as any[]).map((mode) => mode.id)
-    assert.deepEqual([...ids].sort(), ['chat', 'plan-execute', 'react'])
+    assert.deepEqual([...ids].sort(), ['chat', 'react'])
     assert.equal((parsed.modes as any[]).find((mode) => mode.id === 'chat').builtin, true)
 
     const show = await runCli(['modes', 'show', 'chat', '--home', home])

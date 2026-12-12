@@ -1376,6 +1376,17 @@
   color: var(--accent);
 }
 
+.chip:disabled {
+  color: var(--text-3);
+  background: transparent;
+  opacity: 0.55;
+}
+
+.chip:disabled:hover {
+  background: transparent;
+  color: var(--text-3);
+}
+
 .send-button {
   display: inline-grid;
   place-items: center;
@@ -1462,15 +1473,6 @@
 .chip-remove:hover {
   background: color-mix(in srgb, var(--text) 6%, transparent);
   color: var(--text);
-}
-
-.composer-plan {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 10px 16px 0;
-  color: var(--accent);
-  font-size: var(--t-micro);
 }
 
 /* ---- 排队 ---- */

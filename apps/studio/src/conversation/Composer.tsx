@@ -9,7 +9,7 @@ import {
 } from '@new-harness/client-ui-core/harness-runtime'
 import { modKey } from '@new-harness/client-ui-core/platform'
 import { useUIStore } from '@new-harness/client-ui-core/store'
-import { useStudioMode, hasToolLoop, useModeContract } from '../runtime/mode'
+import { useStudioMode } from '../runtime/mode'
 import { Icon } from '../ui/icons'
 import { ImageThumb } from './AttachmentView'
 import { ClearConfirmRow } from './ClearConfirmRow'
@@ -85,13 +85,15 @@ function fileMediaTypeOf(file: File): string {
 }
 
 /**
- * 计划开关：只在当前模式有工具循环、且宿主挂了 `planning` 行时出现。
+ * 计划开关：宿主挂了 `planning` 行就一直在这行工具里，与模型、附件同列。
  *
- * 状态来自服务端回读；草稿态只记在 `draftPlan`，建会话时由 store 带上。
- * @returns 开关按钮；当前模式不支持计划时为 null。
+ * 当前方式没有工具循环阶段时按钮禁用并写明原因——计划要求模型能调 `exit_plan`
+ * 等你批准，不调用工具的方式没有这一段。状态来自服务端回读；草稿态只记在
+ * `draftPlan`，建会话时由 store 带上。
+ * @returns 开关按钮；宿主没有挂计划能力时返回 null。
  */
 function PlanToggle() {
-  const plan = useStudioMode().plan
+  const { planMounted, plan } = useStudioMode()
   const hasSession = useUIStore((state) => state.sessions.some((entry) => entry.id === state.activeSessionId))
   const sessionPlanning = useUIStore(
     (state) => state.sessions.find((entry) => entry.id === state.activeSessionId)?.planning,
@@ -100,9 +102,9 @@ function PlanToggle() {
   const setPlanning = useUIStore((state) => state.setPlanning)
   const pushToast = useUIStore((state) => state.pushToast)
 
-  if (!plan) return null
+  if (!planMounted) return null
 
-  const active = hasSession ? sessionPlanning === true : draftPlan
+  const active = plan && (hasSession ? sessionPlanning === true : draftPlan)
 
   return (
     <button
@@ -110,7 +112,8 @@ function PlanToggle() {
       className="chip"
       data-active={active ? 'true' : undefined}
       aria-pressed={active}
-      title="计划：先给出计划，经你批准后再执行"
+      disabled={!plan}
+      title={plan ? '计划：先给出计划，经你批准后再执行' : '这种方式不调用工具，没有可批准的执行阶段'}
       onClick={() => {
         void setPlanning(!active).catch((failure: unknown) => {
           pushToast(`计划没有切换：${failure instanceof Error ? failure.message : String(failure)}`, 'error')
@@ -126,6 +129,9 @@ function PlanToggle() {
 /**
  * 对话输入区：一句话直接发出去，运行中排队/注入，附件与停止都在这里。
  *
+ * 底行的控件是固定的三件，不随方式出现或消失：模型、计划、附件；右端只有发送
+ * 或停止。计划在没有工具循环阶段的方式上禁用并写明原因，而不是把按钮藏起来。
+ *
  * 发送只有一次 `POST /api/chat`：判定与换做法都在宿主那边、在开答之前完成，
  * 界面不预判方式、不重建会话、不设门禁。运行中 Enter 排队、⌘↵ 注入。能力动作
  * 不在输入区判定：模型在回复里写 `<action>` 块，宿主在轮内执行并留痕。
@@ -139,17 +145,9 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const attachments = useUIStore((state) => state.composerAttachments)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const hasSession = useUIStore((state) => state.sessions.some((entry) => entry.id === state.activeSessionId))
-  const sessionMode = useUIStore(
-    (state) => state.sessions.find((entry) => entry.id === state.activeSessionId)?.mode,
-  )
-  const modeState = useModeContract(hasSession ? sessionMode : undefined)
   const status = useUIStore(
     (state) => state.sessions.find((entry) => entry.id === state.activeSessionId)?.status,
   )
-  const sessionPlanning = useUIStore(
-    (state) => state.sessions.find((entry) => entry.id === state.activeSessionId)?.planning,
-  )
-  const draftPlan = useUIStore((state) => state.draftPlan)
   const awaitingApproval = useUIStore((state) => {
     const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
     if (session === undefined || session.status !== 'waiting') return false
@@ -188,16 +186,10 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
 
   const running = status === 'running'
   const waiting = status === 'waiting'
-  // 附件只在“模式能用得上它们”时出现：工具循环模式能读文件，或者模式契约自己
-  // 声明了 attachments 能力。single 模式（chat / debate）既没有工具也没有声明，
-  // 给按钮只会让人以为传了有用。
-  const modeUsesAttachments = modeState.contract !== undefined
-    && (hasToolLoop(modeState.contract.organization)
-      || modeState.contract.capabilities.attachments !== undefined)
-  const attachmentsShown = docked && modeUsesAttachments
-  const canAttach = attachmentsShown && !running && !waiting
+  // 附件入口不随方式出现或消失：能不能把材料递进来是人这一侧的事，谁去读它是
+  // 判定与方式的事。运行中只能排队文本，所以那时按钮禁用并写明原因。
+  const canAttach = docked && !running && !waiting
   const canSend = draft.trim() !== '' || attachments.length > 0
-  const planning = hasSession ? sessionPlanning === true : draftPlan
 
   const measure = useCallback(() => {
     const element = textareaRef.current
@@ -490,7 +482,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         onDragLeave={onDragLeave}
         onDrop={onDrop}
       >
-        {docked && attachmentsShown ? (
+        {docked ? (
           <input
             ref={fileInputRef}
             type="file"
@@ -542,13 +534,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
           </div>
         ) : null}
 
-        {docked && planning ? (
-          <div className="composer-plan" role="status">
-            <Icon name="plan" size={12} />
-            <span>计划：先给出计划，经你批准后再执行</span>
-          </div>
-        ) : null}
-
         <div className="composer-field">
           <textarea
             ref={textareaRef}
@@ -583,24 +568,24 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
           {docked ? (
             <div className="composer-tools">
               <ModelPicker variant="composer" />
-              {attachmentsShown ? (
-                <button
-                  type="button"
-                  className="icon-button quiet"
-                  aria-label="添加附件"
-                  title={canAttach ? '添加图片或文件（也可以粘贴、拖入）' : '运行中只能发送文本'}
-                  disabled={!canAttach}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <Icon name="paperclip" size={16} />
-                </button>
-              ) : null}
+              <PlanToggle />
+              <button
+                type="button"
+                className="icon-button quiet"
+                aria-label="添加附件"
+                title={canAttach
+                  ? '添加图片或文件：图片模型直接看到，文件只把文件名交给模型（也可以粘贴、拖入）'
+                  : '运行中只能发送文本'}
+                disabled={!canAttach}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Icon name="paperclip" size={16} />
+              </button>
             </div>
           ) : (
             <span className="composer-bar-spacer" aria-hidden="true" />
           )}
           <div className="composer-actions">
-            {docked ? <PlanToggle /> : null}
             {running || waiting ? (
               <button
                 type="button"

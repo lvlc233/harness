@@ -159,7 +159,7 @@ The REPL reads input through a line queue instead of nested `rl.question` calls,
 | `--session <id>` | open or create that session |
 | `--provider <name>` | model provider, default `deepseek` |
 | `--model <name>` | model name, default `deepseek-chat` |
-| `--mode <id>` | Agent mode id for new sessions: built-in `chat` / `react` / `plan-execute`, or a file at `<home>/modes/<id>.md`. Without it the `modes use` default applies, then the built-in `react` |
+| `--mode <id>` | Agent mode id for new sessions: built-in `chat` / `react`, or a file at `<home>/modes/<id>.md`. Without it the `modes use` default applies, then the built-in `react` |
 | `--cwd <dir>` | working directory for file tools |
 | `--home <dir>` | base harness home, default `.harness` |
 | `--title <text>` | display title for the new or resumed session |

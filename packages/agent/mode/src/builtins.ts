@@ -1,8 +1,11 @@
 /**
- * 内置模式：chat / react / plan-execute。
+ * 内置模式：chat / react。
  *
  * 内置模式只声明能力类型、组织方式与默认策略；不出现任何 provider、模型名或
  * 工具名。`<home>/modes/<id>.md` 与内置模式同名时覆盖内置版本。
+ *
+ * 计划不在这里：它是会话级策略（core 的 `planning` 行），开关在人手上，不由
+ * 判定选，也不该有第二个内置模式表达同一件事。
  *
  * @module @new-harness/mode/builtins
  */
@@ -36,27 +39,9 @@ export const REACT_MODE: AgentMode = Object.freeze({
   organization: Object.freeze({ kind: 'tool-loop' }),
 })
 
-/** 计划后执行：先单次推理产出计划，再进入工具循环执行；计划只是阶段，不是会话策略。 */
-export const PLAN_EXECUTE_MODE: AgentMode = Object.freeze({
-  id: 'plan-execute',
-  description: 'Agree on a plan before doing the work: write out what will be done, wait to be approved, then carry it out with tools. Choose it when the job is large or risky enough that the plan itself should be seen first.',
-  prompt: 'Plan before executing. The first phase is a single reasoning step without tools; the second phase runs the tool loop to carry out the plan.',
-  capabilities: Object.freeze({
-    model: Object.freeze({ required: true }),
-    tools: Object.freeze({ required: false }),
-  }),
-  organization: Object.freeze({
-    kind: 'sequence',
-    phases: Object.freeze([
-      Object.freeze({ id: 'plan', organization: Object.freeze({ kind: 'single' }) }),
-      Object.freeze({ id: 'execute', organization: Object.freeze({ kind: 'tool-loop' }) }),
-    ]),
-  }),
-})
-
 /** 全部内置模式，按 id 排序。 */
 export const builtinModes: readonly AgentMode[] = Object.freeze(
-  [CHAT_MODE, PLAN_EXECUTE_MODE, REACT_MODE].sort((left, right) => left.id.localeCompare(right.id)),
+  [CHAT_MODE, REACT_MODE].sort((left, right) => left.id.localeCompare(right.id)),
 )
 
 /**

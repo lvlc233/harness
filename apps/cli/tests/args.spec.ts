@@ -180,8 +180,8 @@ test('7) modes 子命令与 chat/run 的 --mode', () => {
   assert.throws(() => parseArgs(['modes', 'list', '--bogus']), /unknown option "--bogus" for modes/)
 
   // chat / run 的 --mode 进入选项；空值直接拒绝。
-  const chatArgs = parseArgs(['chat', '--mode', 'plan-execute']) as Extract<ReturnType<typeof parseArgs>, { command: 'chat' }>
-  assert.equal(chatArgs.mode, 'plan-execute')
+  const chatArgs = parseArgs(['chat', '--mode', 'staged']) as Extract<ReturnType<typeof parseArgs>, { command: 'chat' }>
+  assert.equal(chatArgs.mode, 'staged')
   const runArgs = parseArgs(['run', '--mode', 'chat', 'prompt']) as Extract<ReturnType<typeof parseArgs>, { command: 'run' }>
   assert.equal(runArgs.mode, 'chat')
   assert.throws(() => parseArgs(['chat', '--mode']), /needs a value/)

@@ -12,10 +12,10 @@ import { join } from 'node:path'
 import {
   CHAT_MODE,
   DEFAULT_MODE_ID,
-  PLAN_EXECUTE_MODE,
   REACT_MODE,
   assertOrganizationCapabilities,
   builtinMode,
+  builtinModes,
   formatMode,
   loadMode,
   loadModes,
@@ -34,28 +34,24 @@ function chatShape(mode: AgentMode): { kind: string; capabilities: string[] } {
   return { kind: mode.organization.kind, capabilities: Object.keys(mode.capabilities) }
 }
 
-test('1) 内置模式：chat 单次推理、react 工具循环、plan-execute 顺序组合', () => {
+test('1) 内置模式：chat 单次推理、react 工具循环；计划不是内置模式', () => {
   assert.equal(DEFAULT_MODE_ID, 'react')
   assert.equal(builtinMode('chat')?.id, 'chat')
   assert.equal(builtinMode('missing'), undefined)
 
   assert.deepEqual(chatShape(CHAT_MODE), { kind: 'single', capabilities: ['model'] })
   assert.deepEqual(chatShape(REACT_MODE), { kind: 'tool-loop', capabilities: ['model', 'tools'] })
-  assert.deepEqual(
-    PLAN_EXECUTE_MODE.organization.kind === 'sequence'
-      ? PLAN_EXECUTE_MODE.organization.phases.map((phase) => [phase.id, phase.organization.kind])
-      : [],
-    [['plan', 'single'], ['execute', 'tool-loop']],
-  )
-  // 计划是独立会话策略，不是模式的默认策略：plan-execute 只由 sequence 表达。
-  assert.equal(PLAN_EXECUTE_MODE.policies, undefined)
+  // 计划只有会话策略一个入口：没有第二种内置模式表达“先计划后执行”。
+  assert.equal(builtinMode('plan-execute'), undefined)
+  assert.deepEqual(builtinModes.map((mode) => mode.id), ['chat', 'react'])
+  assert.equal(CHAT_MODE.policies, undefined)
   assert.equal(REACT_MODE.policies, undefined)
-  // 三种内置模式都能通过组织方式检查。
-  for (const mode of [CHAT_MODE, REACT_MODE, PLAN_EXECUTE_MODE]) assertOrganizationCapabilities(mode)
+  // 两种内置模式都能通过组织方式检查。
+  for (const mode of [CHAT_MODE, REACT_MODE]) assertOrganizationCapabilities(mode)
 })
 
 test('2) 文本格式往返：front matter 只含契约字段，正文成为 prompt', () => {
-  for (const mode of [CHAT_MODE, REACT_MODE, PLAN_EXECUTE_MODE]) {
+  for (const mode of [CHAT_MODE, REACT_MODE]) {
     const text = formatMode(mode)
     assert.match(text, /^---\n/)
     assert.match(text, /\n---\n/)
@@ -157,7 +153,7 @@ organization: single
 Review only.
 `, 'utf8')
   const all = await loadModes(home)
-  assert.deepEqual(all.map((mode) => mode.id), ['chat', 'plan-execute', 'react', 'review'])
+  assert.deepEqual(all.map((mode) => mode.id), ['chat', 'react', 'review'])
 
   // 文件名与 id 不一致失败。
   await writeFile(join(home, 'modes', 'wrong.md'), '---\nid: other\ncapabilities: {}\norganization: single\n---\n', 'utf8')

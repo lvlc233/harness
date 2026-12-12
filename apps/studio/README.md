@@ -32,6 +32,13 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --port 4173
 
 `HARNESS_DIST` must point at a directory with `index.html`.
 
+## Composer: three fixed controls, one action
+
+The docked composer bar holds the same three controls in every mode: the model picker, the plan switch and the attachment button; the right end holds send (or stop). Nothing there appears or disappears because of the current mode.
+
+- **Plan** is a session-level switch, not a mode. It is disabled — with the reason in its tooltip — when the current mode has no tool loop, because planning asks the model to call `exit_plan` and needs an execution phase to continue into. There is no second built-in mode that expresses "plan first".
+- **Attachments** are not gated by mode either: handing material to the agent is the person's side, reading it is the mode's side. Images reach the model inline in any mode; a file attachment reaches it as `[file <name>]` only — its bytes never enter the request, so no mode can read its contents.
+
 ## Judging: the host decides the mode once per idle message
 
 When the user sends from the composer while idle, it makes exactly one `POST /api/chat` call (with no open session it first calls `POST /api/session` to create one). The judgement happens on the host side, before answering: every mode's id and its own description are listed for the session model, which is forced to answer through the `decide_mode` tool. A verdict that differs from the current mode is applied inside the session lock; the same verdict goes straight to work; a failed verdict — or a failed switch — answers in the current mode anyway and adds one line saying why. The composer never pre-judges, never rebuilds the session, and never blocks a send because the mode is not known yet. Then:

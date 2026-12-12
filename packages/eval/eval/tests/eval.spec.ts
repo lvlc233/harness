@@ -322,7 +322,7 @@ test('18) case.json 的 mode 类型不对：拒绝而不是静默跳过', async 
   // 旧词 `preset` 不再是合法字段：不保留兼容别名。
   const legacy = await makeCase({
     session: await sessionText('no-case-json'),
-    manifest: { preset: 'plan-execute' },
+    manifest: { preset: 'staged' },
   })
   const legacyResult = await runCase(legacy)
   assert.equal(legacyResult.ok, false)

@@ -170,7 +170,9 @@ export function useHostRows(): HostRowsState {
 export interface StudioMode extends ModeState {
   /** 是否有工具循环阶段（决定工具活动、审批、计划、任务入口是否可召唤）。 */
   readonly tools: boolean
-  /** 计划切换是否可用：模式有工具循环且宿主挂了 `planning` 行。 */
+  /** 宿主是否挂了 `planning` 行；挂了才有计划这个开关，与当前方式无关。 */
+  readonly planMounted: boolean
+  /** 计划切换此刻是否可用：宿主挂了 `planning` 行且当前方式有工具循环阶段。 */
   readonly plan: boolean
   /** 顺序组织的阶段；非 sequence 为空。 */
   readonly phases: readonly { id: string; tools: boolean }[]
@@ -197,11 +199,13 @@ export function useStudioMode(): StudioMode {
   const state = useModeContract(modeId)
   const rows = useHostRows()
   const tools = state.contract !== undefined && hasToolLoop(state.contract.organization)
-  const plan = tools && (rows.rows?.includes('planning') ?? false)
+  const planMounted = rows.rows?.includes('planning') ?? false
+  const plan = tools && planMounted
 
   return {
     ...state,
     tools,
+    planMounted,
     plan,
     phases: state.contract === undefined ? [] : phasesOf(state.contract.organization),
     label: state.contract?.id ?? (state.loading ? '读取模式…' : (modeId ?? '未记录')),

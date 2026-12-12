@@ -158,7 +158,7 @@ REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底）
 | `--session <id>` | 打开或创建该会话 |
 | `--provider <name>` | 模型 provider，默认 `deepseek` |
 | `--model <name>` | 模型名，默认 `deepseek-chat` |
-| `--mode <id>` | 新会话的 Agent 模式 id：内置 `chat` / `react` / `plan-execute`，或 `<home>/modes/<id>.md`；省略时先用 `modes use` 记下的缺省，最后回落到内置 `react` |
+| `--mode <id>` | 新会话的 Agent 模式 id：内置 `chat` / `react`，或 `<home>/modes/<id>.md`；省略时先用 `modes use` 记下的缺省，最后回落到内置 `react` |
 | `--cwd <dir>` | 文件工具的工作目录 |
 | `--home <dir>` | base harness home，默认 `.harness` |
 | `--title <text>` | 新建或恢复会话的显示标题 |

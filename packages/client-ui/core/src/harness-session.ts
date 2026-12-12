@@ -88,6 +88,13 @@ export type RunView = {
   usage?: { input: number; output: number }
   /** 该轮输入 token 数，作为上下文占用。 */
   contextUsed?: number
+  /**
+   * 这一轮实际在用的方式。
+   *
+   * 判定会自动换做法，会话头之外没有第二个地方能告诉页面"现在跑的是谁"；这条
+   * 只在真有判定帧时写入，历史里由 `mode/decided` 折叠出来，没有判定的轮次省略。
+   */
+  mode?: string
 }
 
 /**
@@ -497,6 +504,9 @@ export class LiveRunReducer {
     }
 
     if (event.type === 'judge') {
+      // 判定先说"现在实际在跑的是谁"：换做法之后，会话头之外只有这里能告诉页面
+      // 当前方式，界面上的计划开关与方式卡都靠它，不能停在旧方式上。
+      this.run.mode = event.active
       // 判定必须看得见，但只在两件事发生时占一行：没按判定开工，或换了做法。
       // 判成“跟现在一样”什么都不说——那本来就不该打断对话。
       if (event.error !== undefined) {

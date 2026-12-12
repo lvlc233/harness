@@ -850,6 +850,8 @@ export const useUIStore = create<UIState>()((set, get) => {
       )
       updateSession(sessionId, (session) => ({
         ...session,
+        // 判定换过做法时，这一轮实际在用的方式来自视图；没有判定的轮次保留原值。
+        ...(view.mode === undefined ? {} : { mode: view.mode }),
         status: waiting ? 'waiting' : session.status,
         lastEvent: waiting ? '等待你的响应' : session.lastEvent,
         messages: items,

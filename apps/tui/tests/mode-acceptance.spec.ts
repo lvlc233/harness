@@ -16,7 +16,7 @@ const identity = {
   cwd: 'C:\\work\\cwd',
   provider: 'deepseek',
   model: 'deepseek-chat',
-  mode: 'plan-execute',
+  mode: 'react',
   cols: 80,
   rows: 24,
 }
@@ -34,13 +34,13 @@ function frameLines(state: TuiState, cols: number, rows: number): string[] {
 
 test('tui: the header carries the mode id and the footer carries the step index', () => {
   const state = reduce(initialState(identity), { type: 'step-start', index: 3 }).state
-  assert.equal(state.mode, 'plan-execute')
+  assert.equal(state.mode, 'react')
   assert.equal(state.step, 3)
 
   const lines = frameLines(state, 80, 24)
   assert.equal(lines.length, 24)
   assert.ok(lines[0]?.includes('session session-1'), lines[0])
-  assert.ok(lines[0]?.includes('mode plan-execute'), lines[0])
+  assert.ok(lines[0]?.includes('mode react'), lines[0])
   const footer = lines[lines.length - 1]
   assert.ok(footer?.includes('step 3'), footer)
 })
@@ -49,7 +49,7 @@ test('tui: a fresh turn shows the mode id but no step before step/start', () => 
   const state = reduce(initialState(identity), { type: 'done' }).state
   assert.equal(state.step, 0)
   const frame = renderFrame(state, { cols: 80, rows: 24, color: false })
-  assert.match(frame, /mode plan-execute/)
+  assert.match(frame, /mode react/)
   assert.doesNotMatch(frame, /step \d/)
 })
 

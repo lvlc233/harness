@@ -11,7 +11,7 @@ kind: "package-reference"
 
 `@new-harness/mode` 定义 Agent 模式。模式是 Agent 运行时的**能力组织契约**：它只回答三件事——运行需要哪些能力*类型*、这些能力按什么方式组织（`single` / `tool-loop` / `sequence`）、默认受哪些策略约束。能力实现（provider）、某次运行选定的模型与工具、拓扑投影与数据都不属于模式。
 
-包内置 `chat`、`react` 与 `plan-execute` 三种模式，解析并校验 `<home>/modes/<id>.md`，允许同名文件覆盖内置模式，并对未知字段失败关闭——包括旧的 `skeleton` / `nodes` / `model` / `tools` / `provider` 形状。
+包内置 `chat` 与 `react` 两种模式，解析并校验 `<home>/modes/<id>.md`，允许同名文件覆盖内置模式，并对未知字段失败关闭——包括旧的 `skeleton` / `nodes` / `model` / `tools` / `provider` 形状。
 
 ## 目录
 
@@ -87,8 +87,8 @@ assertOrganizationCapabilities(mode) // 组织方式要求的能力没声明时�
 
 ```md
 ---
-id: plan-execute
-description: Sequence: one planning inference without tools, then a tool loop.
+id: staged
+description: "Sequence: one inference without tools, then a tool loop."
 capabilities:
   model:
     required: true
@@ -103,7 +103,7 @@ organization:
       organization: tool-loop
 ---
 
-Plan before executing. The first phase is a single reasoning step without tools.
+Walk the phases in order. The `plan` phase is a single reasoning step without tools.
 ```
 
 `parseMode()` / `normalizeMode()` 强制以下规则：
@@ -121,7 +121,8 @@ Plan before executing. The first phase is a single reasoning step without tools.
 |---|---|---|---|
 | `chat` | `model` 必需 | `single` | — |
 | `react`（缺省） | `model` 必需，`tools` 声明（可选） | `tool-loop` | — |
-| `plan-execute` | `model` 必需，`tools` 声明（可选） | `sequence`：`plan` → `execute` | — |
+
+计划不在内置模式里：它是会话级策略，由 `@new-harness/bundle-core` 的 `planning` 行提供，人开人关，判定不选它。
 
 ## 进一步探索
 
@@ -132,7 +133,7 @@ Plan before executing. The first phase is a single reasoning step without tools.
 
 ## 模型体验
 
-模型看不到模式的结构。它看到的是模式 `prompt` 追加在系统提示词之后、组织方式允许的工具面（`single` 不声明任何工具；`tool-loop` 与 `plan-execute` 的 `execute` 阶段声明工具），以及 `planning` 策略激活时的计划策略段。请求里不出现 provider 名，也不出现模式 id。
+模型看不到模式的结构。它看到的是模式 `prompt` 追加在系统提示词之后、组织方式允许的工具面（`single` 不声明任何工具；`tool-loop` 与 sequence 的执行阶段声明工具），以及 `planning` 策略激活时的计划策略段。请求里不出现 provider 名，也不出现模式 id。
 
 ## 已知限制
 

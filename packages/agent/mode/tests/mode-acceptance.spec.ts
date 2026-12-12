@@ -76,20 +76,11 @@ test('built-in modes expose the documented capability types, organization and po
     assert.equal(react.capabilities.model?.required, true)
     assert.equal(react.capabilities.tools?.required, false)
 
-    const plan = await loadMode(ws.home, 'plan-execute')
-    assert.deepEqual(plan.organization, {
-      kind: 'sequence',
-      phases: [
-        { id: 'plan', organization: { kind: 'single' } },
-        { id: 'execute', organization: { kind: 'tool-loop' } },
-      ],
-    })
-    assert.equal(plan.capabilities.model?.required, true)
-    assert.equal(plan.policies, undefined, 'planning is a session policy, not a builtin mode default')
-    assert.ok(plan.prompt && plan.prompt.length > 0)
+    // 计划只有会话策略一个入口：内置模式里不再有第二种表达。
+    await assert.rejects(loadMode(ws.home, 'plan-execute'), /unknown agent mode "plan-execute"/)
 
     const ids = (await loadModes(ws.home)).map((mode) => mode.id)
-    assert.deepEqual([...ids].sort(), ['chat', 'plan-execute', 'react'])
+    assert.deepEqual([...ids].sort(), ['chat', 'react'])
 
     await assert.rejects(loadMode(ws.home, 'no-such-mode'), /unknown agent mode "no-such-mode"/)
   } finally {
@@ -346,15 +337,33 @@ test('react mode runs a tool loop and sends the tool result on the next request'
   }
 })
 
-test('plan-execute is a sequence: one tool-less plan step, then the execute tool loop', async () => {
+test('a sequence mode from <home>/modes runs one tool-less step, then the tool loop', async () => {
   const ws = await makeWorkspace('mode-plan-')
   const requests: any[] = []
   let harness: any
   try {
+    await writeModeFile(ws.home, 'staged.md', `---
+id: staged
+description: "Sequence: one step without tools, then a tool loop."
+capabilities:
+  model:
+    required: true
+  tools:
+    required: false
+organization:
+  kind: sequence
+  phases:
+    - id: plan
+      organization: single
+    - id: execute
+      organization: tool-loop
+---
+Plan before executing. The first phase is a single reasoning step without tools.
+`)
     harness = await createHarness({
       home: ws.home,
       cwd: ws.cwd,
-      mode: 'plan-execute',
+      mode: 'staged',
       llmFactory: scriptedProvider(requests, (call) => {
         if (call === 1) {
           return [
@@ -382,7 +391,7 @@ test('plan-execute is a sequence: one tool-less plan step, then the execute tool
         return { content: `echo:${input.text}` }
       },
     })
-    assert.equal(harness.planning, false, 'plan-execute does not seed the planning session policy')
+    assert.equal(harness.planning, false, 'a sequence mode does not seed the planning session policy')
 
     harness.agent.send({ content: 'plan then execute' })
     await harness.agent.whenIdle()
