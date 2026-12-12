@@ -57,6 +57,8 @@ Dock panels open from the command center, shortcuts or plugin entry points; dyna
 
 The first screen is the composer, a weak Enter hint and one quiet entry row: the current `<provider> / <model>` (opens settings→模型), the command center (`⌘K`), and the settings gear. The model entry carries a state dot and, when the model catalog cannot be read or has no rows, a line under the composer shows the host's own reason plus 打开设置 — the same entry is not shown on a normal catalog. `⌘,` opens settings, `⌘I` opens 当前方式, `esc` closes the top overlay and otherwise the panel holding focus.
 
+Model configuration in settings is split in two layers instead of mixed together: **endpoints** are connections (a baseURL, one credential, one protocol, plus the model catalog it reports), and **roles** are assignments (which route does the work, which one judges). The roles section has exactly two rows — work writes `llm.json`'s `default`, judging writes `judge`; leaving the judging row empty means the judge uses the same model as the work route. Endpoint cards carry chips naming the roles that endpoint serves, so the catalog and who is using it are visible in one place. Changing the judge needs no restart and does not touch the open session: the host re-reads that line on every send.
+
 UI plugins are the second supply line: each row in `GET /ui-plugins/boot.json` becomes a surface (`plugin:<rowId>`): `stage` → stage, `overlay` → sheet, `inspector` → panel. Plugins are loaded lazily through the shared Cordis host (`@new-harness/client-ui-plugin-host`) and hot-swap by `entry.rev`; a release change reloads the page.
 
 ## Appearance

@@ -446,6 +446,13 @@ export interface LlmConfigPayload {
    * 省略，此时 route 回落到入口、profile 或内置缺省。
    */
   readonly default?: { readonly model: string; readonly provider: string }
+  /**
+   * 判定者模型：`llm.json` 顶层 `judge` 的已校验值。
+   *
+   * 省略表示判定跟着干活的那条路由走，不是「判定没开」。判定与部署默认是同一个
+   * 层级的两件事：都描述"哪条路由服务哪个用途"，都不改当前会话。
+   */
+  readonly judge?: { readonly model: string; readonly provider: string }
   /** 当前会话的模型选择；宿主不提供时省略。 */
   readonly selection?: ModelSelection
   /** 已挂载的 provider 与各自的配置视图。 */
@@ -466,6 +473,8 @@ export interface LlmConfigUpdate {
   readonly apiKeyEnv?: string | null
   /** 新部署默认模型；`null` 清除，省略表示不改。 */
   readonly default?: { readonly provider: string; readonly model: string } | null
+  /** 新判定者模型；`null` 清除（判定改跟部署路由走），省略表示不改。 */
+  readonly judge?: { readonly provider: string; readonly model: string } | null
 }
 
 /** `PUT /api/llm` 的失败：`status` 是宿主给出的 HTTP 码，路由原样使用。 */
@@ -487,12 +496,14 @@ export class LlmConfigError extends Error {
 /**
  * 校验并规范化 `PUT /api/llm` 的请求体。
  *
- * 两类更新可以同一次提交：provider 配置字段（`baseURL` / `apiKey` /
- * `apiKeyEnv`）与部署默认模型 `default`。provider 配置字段至少要出现一个，
- * 且每个都是 `< 非空字符串 | null >`；空串不当成清除，写错的请求直接 400，
- * 不猜意图。`apiKey` 与 `apiKeyEnv` 同时给非 null 值即自相矛盾，400。
- * `default` 为 `null` 表示清除，否则必须是 `{ provider, model }` 两个非空字符串。
- * 只改默认模型时 `provider` 没有归属的 provider 条目，带了就 400，不静默忽略。
+ * 三类更新可以同一次提交：provider 配置字段（`baseURL` / `apiKey` /
+ * `apiKeyEnv`）、部署默认模型 `default`、判定者模型 `judge`。provider 配置字段
+ * 至少要出现一个，且每个都是 `< 非空字符串 | null >`；空串不当成清除，写错的
+ * 请求直接 400，不猜意图。`apiKey` 与 `apiKeyEnv` 同时给非 null 值即自相矛盾，400。
+ * 两条路由（`default` / `judge`）形状相同：`null` 表示清除，否则必须是
+ * `{ provider, model }` 两个非空字符串；它们互不牵连，同一次只改判定不动默认是
+ * 正常请求。只改路由时 `provider` 没有归属的 provider 条目，带了就 400，不静默
+ * 忽略。
  * @param raw - 解析后的请求体。
  * @returns 规范化后的更新。
  */
@@ -501,8 +512,9 @@ function parseLlmConfigUpdate(raw: unknown): LlmConfigUpdate {
   const fields = ['baseURL', 'apiKey', 'apiKeyEnv'] as const
   const present = fields.filter((field) => raw[field] !== undefined)
   const hasDefault = raw.default !== undefined
-  if (present.length === 0 && !hasDefault) {
-    throw new LlmConfigError(400, 'PUT /api/llm requires at least one of baseURL, apiKey, apiKeyEnv')
+  const hasJudge = raw.judge !== undefined
+  if (present.length === 0 && !hasDefault && !hasJudge) {
+    throw new LlmConfigError(400, 'PUT /api/llm requires at least one of baseURL, apiKey, apiKeyEnv, default, judge')
   }
   const update: { -readonly [K in keyof LlmConfigUpdate]: LlmConfigUpdate[K] } = {}
   if (present.length > 0) {
@@ -527,21 +539,30 @@ function parseLlmConfigUpdate(raw: unknown): LlmConfigUpdate {
   } else if (raw.provider !== undefined) {
     throw new LlmConfigError(400, 'provider is only used together with baseURL, apiKey or apiKeyEnv')
   }
-  if (hasDefault) {
-    const value = raw.default
-    if (value === null) {
-      update.default = null
-    } else if (
-      !isRecord(value)
-      || typeof value.provider !== 'string' || value.provider.trim() === ''
-      || typeof value.model !== 'string' || value.model.trim() === ''
-    ) {
-      throw new LlmConfigError(400, 'default must be { provider, model } with non-empty strings, or null')
-    } else {
-      update.default = { provider: value.provider, model: value.model }
-    }
-  }
+  if (hasDefault) update.default = parseRouteUpdate(raw.default, 'default')
+  if (hasJudge) update.judge = parseRouteUpdate(raw.judge, 'judge')
   return update
+}
+
+/**
+ * 校验一条路由更新（`default` 或 `judge`）。
+ * @param value - 请求体里那条路由的原始值。
+ * @param name - 字段名，只用于错误文本。
+ * @returns `null`（清除）或规范化后的 `{ provider, model }`。
+ */
+function parseRouteUpdate(
+  value: unknown,
+  name: 'default' | 'judge',
+): { readonly provider: string; readonly model: string } | null {
+  if (value === null) return null
+  if (
+    !isRecord(value)
+    || typeof value.provider !== 'string' || value.provider.trim() === ''
+    || typeof value.model !== 'string' || value.model.trim() === ''
+  ) {
+    throw new LlmConfigError(400, `${name} must be { provider, model } with non-empty strings, or null`)
+  }
+  return { provider: value.provider, model: value.model }
 }
 
 /** 目录树里的一个条目。 */

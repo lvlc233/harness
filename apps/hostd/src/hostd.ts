@@ -1224,6 +1224,7 @@ async function llmConfigSnapshot(input: {
     schemaVersion: 1,
     home: input.home,
     ...(loaded.default === undefined ? {} : { default: loaded.default }),
+    ...(loaded.judge === undefined ? {} : { judge: loaded.judge }),
     ...(input.selection.reasoningEffort === undefined
       ? { selection: { provider: input.selection.provider, model: input.selection.model } }
       : { selection: {
@@ -1289,14 +1290,15 @@ async function writeLlmConfigDocument(home: string, document: LlmConfigDocument)
 /**
  * 保存模型配置：校验、落盘、让当前会话立即生效并刷新目录。
  *
- * 一次请求可以只改 provider 配置、只改部署默认模型，或两者一起改；先全部校验
- * 再落盘，任何校验失败都不动文件。`apiKey` 与 `apiKeyEnv` 互斥——写 key 会清掉
- * 已存的 `apiKeyEnv`，写环境变量名会清掉已存的 key，不给凭据留第二个来源；只改
- * `default` 时两个字段都不出现，provider 条目原样保留。
+ * 一次请求可以只改 provider 配置、只改部署默认模型、只改判定者模型，或任意组合；
+ * 先全部校验再落盘，任何校验失败都不动文件。`apiKey` 与 `apiKeyEnv` 互斥——写 key
+ * 会清掉已存的 `apiKeyEnv`，写环境变量名会清掉已存的 key，不给凭据留第二个来源；
+ * 只改路由时两个字段都不出现，provider 条目原样保留。
  *
  * 落盘成功后 provider 配置走 `ctx.llm.configure()` 立即生效并刷新模型目录；
- * `default` 走 `applyDefault`（由宿主把 route 与当前会话切过去），目录刷新失败
- * 不影响保存结果，原因进返回快照的 `catalogError`。
+ * `default` 走 `applyDefault`（由宿主把 route 与当前会话切过去）。`judge` 不立即
+ * 生效也不需要：判定每次发送现读文件，所以写下去等于下一条消息就换人判。目录
+ * 刷新失败不影响保存结果，原因进返回快照的 `catalogError`。
  * @param input - 注册表、home、当前会话选择读取器、默认模型应用器与请求体。
  * @returns 保存后的快照（与 GET 同形状）。
  */
@@ -1355,12 +1357,25 @@ async function saveLlmConfig(input: {
       })
     }
   }
+  let nextJudge = document.judge
+  if (input.update.judge !== undefined) {
+    if (input.update.judge === null) {
+      nextJudge = undefined
+    } else {
+      const known = input.llm.listProviders().some((entry) => entry.id === input.update.judge?.provider)
+      if (!known) throw new LlmConfigError(400, `unknown llm provider "${input.update.judge.provider}"`)
+      nextJudge = Object.freeze({
+        provider: input.update.judge.provider,
+        model: input.update.judge.model,
+      })
+    }
+  }
   await writeLlmConfigDocument(input.home, {
     schemaVersion: 1,
     providers,
     ...(nextDefault === undefined ? {} : { default: nextDefault }),
-    // 判定者路由不在这个端点里改；读-改-写必须原样带回，否则保存一次 provider 就把它删掉。
-    ...(document.judge === undefined ? {} : { judge: document.judge }),
+    // 判定者路由就在这里改；没有人传时读-改-写原样带回，否则保存一次 provider 就把它删掉。
+    ...(nextJudge === undefined ? {} : { judge: nextJudge }),
   })
   if (input.update.provider !== undefined) {
     const applied = input.llm.configure(
