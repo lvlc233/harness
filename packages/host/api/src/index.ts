@@ -772,6 +772,22 @@ export interface UsageModelRow {
   readonly total?: number
 }
 
+/** `GET /api/commands` 里的一行：一条斜杠命令的名字与说明。 */
+export interface SlashCommandPayload {
+  /** 命令名，即 `/` 后面要输入的那一段。 */
+  readonly name: string
+  /** 一句话说明。 */
+  readonly description: string
+}
+
+/** `GET /api/commands` 的命令清单。 */
+export interface CommandsPayload {
+  /** 载荷版本；当前为 1。 */
+  readonly schemaVersion: 1
+  /** 命令清单；命令目录不存在时是空数组。 */
+  readonly commands: readonly SlashCommandPayload[]
+}
+
 /** `GET /api/usage` 的会话用量。 */
 export interface UsagePayload {
   /** 载荷版本；当前为 1。 */
@@ -1171,6 +1187,21 @@ export interface ModeRouteResult {
   readonly saveLlmConfig?: (update: LlmConfigUpdate) => Promise<LlmConfigPayload>
   /** 会话用量；提供时启用 `GET /api/usage`。 */
   readonly usage?: () => UsagePayload
+  /**
+   * 斜杠命令清单；提供时启用 `GET /api/commands`。
+   *
+   * 只列名字与说明：模板正文是宿主的事，客户端拿到名字只为弹出菜单。
+   */
+  readonly commands?: () => CommandsPayload | Promise<CommandsPayload>
+  /**
+   * 把一条用户文本按斜杠命令展开；提供时 `POST /api/chat`、`/api/session/queue`
+   * 与 `/api/session/steer` 都在消息入口调它一次。
+   *
+   * 不认识的 `/xxx` 是普通消息，必须原样返回；读取失败就抛出，路由回 400 并带上
+   * 原因，不退回原文——展开失败却照原样发出，等于让模型看见一条用户没写的 prompt。
+   * 带附件（`blocks`）的消息不展开：命令只认纯文本。
+   */
+  readonly expandSlashCommand?: (text: string) => string | Promise<string>
   /** 列一层目录（path 相对 cwd）；提供时启用 `GET /api/tree`。 */
   readonly tree?: (path: string) => Promise<TreePayload>
   /** 读一个文本文件（path 相对 cwd）；提供时启用 `GET /api/file`。 */
@@ -1297,6 +1328,17 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
   const sessionQueues = new Map<string, Promise<unknown>>()
 
   /**
+   * 用户文本进会话前的唯一闸口：斜杠命令在这里展开一次。
+   *
+   * 开答、排队、注入三个入口共用它，谁都不另写一份命令规则；没有展开入口时
+   * 原样返回。
+   * @param text - 用户输入。
+   * @returns 交给模型的正文。
+   */
+  const expandUserText = async (text: string): Promise<string> =>
+    options.expandSlashCommand === undefined ? text : await options.expandSlashCommand(text)
+
+  /**
    * 在某个会话的临界区里执行一次动作。
    * @param sessionId - 会话 id。
    * @param task - 临界区动作。
@@ -1381,6 +1423,15 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     }
 
     if (process.env.DEBUG_CHAT === '1') process.stderr.write('chat:body-parsed\\n')
+    // 命令只认纯文本：带附件的消息正文是用户写给模型看的话，不在这里改写。
+    if (blocks === undefined) {
+      try {
+        message = await expandUserText(message)
+      } catch (error) {
+        json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+        return
+      }
+    }
     // 判定在锁外做一次模型调用，只读快照、不碰会话状态。判不成不阻断发送：
     // 照当前方式开工，一行写真实原因。判定只产出建议，“换”发生在下面的锁内，
     // 且只有一次。判定结果随消息一起进 agent，由 loop 写在 `turn/start` 之后，
@@ -1468,6 +1519,9 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     })
     // SSE 头先发出去：客户端在首块输出前就知道这一轮已被接受，而不是等模型。
     response.flushHeaders()
+    // 这一轮的用户正文：斜杠命令在这里已经是展开后的 prompt。客户端拿它替换自己
+    // 那条乐观消息，气泡显示的与记录里留下的才是同一份文本。
+    sse(response, 'input', { text: message })
     // 判定是一行可读的事实：选了谁、谁在开工、为什么，或者是哪一类失败。
     // 它与写进记录的同名事件是同一份数据，客户端用同一个解析路径。
     if (decision !== undefined) sse(response, 'judge', decision)
@@ -2020,8 +2074,15 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             json(response, 400, { error: 'message must be a non-empty string' })
             return
           }
+          let text: string
           try {
-            json(response, 200, { queued: harness.queueMessage(parsed.message) })
+            text = await expandUserText(parsed.message)
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          try {
+            json(response, 200, { queued: harness.queueMessage(text) })
           } catch (error) {
             json(response, 500, { error: error instanceof Error ? error.message : String(error) })
           }
@@ -2062,8 +2123,15 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             json(response, 400, { error: 'message must be a non-empty string' })
             return
           }
+          let text: string
           try {
-            const injected = await harness.steerMessage(parsed.message)
+            text = await expandUserText(parsed.message)
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          try {
+            const injected = await harness.steerMessage(text)
             if (!injected) {
               json(response, 409, { error: 'session has no running turn; steer only injects into the current turn, use the queue for a new turn' })
               return
@@ -2367,6 +2435,10 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         }
         if (request.method === 'GET' && url.pathname === '/api/usage' && options.usage !== undefined) {
           json(response, 200, options.usage())
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/commands' && options.commands !== undefined) {
+          json(response, 200, await options.commands())
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/history') {

@@ -563,8 +563,45 @@ export async function listModes(signal?: AbortSignal): Promise<ModeSummary[]> {
 }
 
 /**
- * 读取一个模式的完整详情：`GET /api/modes/:id`。
+ * 一条斜杠命令：`<home>/commands/<name>.md` 的名字与说明。
  *
+ * 模板正文留在宿主：界面只需要名字做菜单，展开也由宿主在消息入口做一次。
+ */
+export type HarnessSlashCommand = {
+  /** 命令名，即 `/` 后面要输入的那一段。 */
+  name: string
+  /** 一句话说明；命令文件没有写 front matter 时是正文首行。 */
+  description?: string
+}
+
+/**
+ * 列出命令：`GET /api/commands`。
+ *
+ * 命令目录不存在时宿主回空数组，不是错误；形状不对则是协议错误，抛出。
+ * @param signal - 取消信号。
+ * @returns 命令清单，保持服务端顺序。
+ */
+export async function listHarnessCommands(signal?: AbortSignal): Promise<readonly HarnessSlashCommand[]> {
+  const body = await request<{ commands?: unknown }>('/commands', { signal })
+  if (!Array.isArray(body.commands)) throw new Error('本地 Harness 服务没有返回命令清单。')
+  const commands: HarnessSlashCommand[] = []
+  for (const item of body.commands) {
+    const record = recordOf(item)
+    if (record === undefined || typeof record.name !== 'string' || record.name === '') {
+      throw new Error('本地 Harness 服务返回的命令行缺少 name。')
+    }
+    commands.push({
+      name: record.name,
+      ...(typeof record.description === 'string' && record.description !== ''
+        ? { description: record.description }
+        : {}),
+    })
+  }
+  return commands
+}
+
+/**
+ * 读取一个模式的完整详情：`GET /api/modes/:id`。
  * 服务端返回 `{ mode, builtin, content }`。客户端不解析文件全文，也不在缺字段
  * 时自造：`mode` 是建草稿的唯一来源，`content` 只做“有没有未保存改动”的基线。
  * @param id - 模式 id。
@@ -1899,6 +1936,13 @@ type StreamState = {
 }
 
 function pageEventOf(name: string, payload: Record<string, unknown>, state: StreamState): PageEvent | null {
+  if (name === 'input') {
+    // 这一轮的用户正文由宿主给：命令展开只发生在宿主，客户端不复制那套规则。
+    if (typeof payload.text !== 'string') {
+      throw new Error('input event is missing text')
+    }
+    return { type: 'input', text: payload.text }
+  }
   if (name === 'delta') {
     const text = typeof payload.text === 'string' ? payload.text : ''
     return text === '' ? null : { type: 'text-delta', text }

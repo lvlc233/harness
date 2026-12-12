@@ -28,6 +28,7 @@ import { resolveHarnessHome, sessionFile } from '@new-harness/home-paths'
 import { DEFAULT_PROFILE_NAME, loadBundles, loadProfile, profileDataHome, profileOverrides, resolveComposeRows, watchProfile } from '@new-harness/profile'
 import type { ResolvedProfile } from '@new-harness/profile'
 import { SelfModifyTool } from '@new-harness/tool-self-modify'
+import { expandSlashText, listCommandSummaries } from '@new-harness/command'
 import { createApprovalBroker, createHarnessApi, isLoopbackBindHost, isLoopbackHostHeader, isSameOriginRequest, isStateChangingMethod, LlmConfigError } from '@new-harness/host-api'
 import { CapabilityHostError, argsHashOf, createCapabilityDaemon, createCapabilityRuntime, createGestureStore, foldCapabilityEvents, loadCapabilities, publishCapabilityDaemon, unpublishCapabilityDaemon, validateActionArgs } from '@new-harness/capability-runtime'
 import type { CapabilityRuntime, GestureStore } from '@new-harness/capability-runtime'
@@ -2050,6 +2051,10 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       update,
     }),
     usage: () => usageOf(sessionHost.active.record.events(), dataHome, sessionHost.active.sessionId),
+    // 斜杠命令：清单给输入框的 `/` 菜单，展开在消息入口做一次（host-api 统一调）。
+    // 两者都每次现读 `<home>/commands`：往里放一个 md 立刻生效，不用重启进程。
+    commands: async () => ({ schemaVersion: 1, commands: await listCommandSummaries(dataHome) }),
+    expandSlashCommand: (text) => expandSlashText(dataHome, text),
     tree: (path) => listDirectory(cwd, path),
     file: (path) => readTextFile(cwd, path),
   })

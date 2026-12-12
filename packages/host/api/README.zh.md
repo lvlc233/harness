@@ -74,12 +74,15 @@ outeMode 时）：一次真实模型调用判定这条消息该由哪个 Agent �
 - `GET /api/models` → 宿主模型目录（提供 `models` 时；回调可以同步返回载荷，也可以返回 Promise，路由会 await）：`{ schemaVersion, default, primaryRoutes, selection?, providers?, llmWarnings? }`，其中 `selection` 是当前会话的模型选择（与 `default` 不同：`default` 是配置面的默认路由），`providers` 为 `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }], catalogError? }]`，`llmWarnings` 为该 profile 的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时是空数组）；宿主把自己的 LLM 注册表与配置诊断投影成这两个形状，没有对应信息时省略 `providers`/`llmWarnings`。`models` 是最近一次成功发现的目录（刷新成功前为空数组），`catalogError` 是该 provider 最近一次失败的原因，失败时保留上一次成功的 `models`；
 - `GET /api/llm` → `{ schemaVersion, home, default, judge, selection?, providers, warnings }`（提供 `readLlmConfig` 时）。`default` 与 `judge` 是 `llm.json` 里的两条模型路由，也就是两个用途：`default` 是入口没有显式 route 时新建会话用的模型，`judge` 是判断一条消息该由哪种方式接时用的模型。两者形状都是 `{ provider, model }`，文件没写时都省略——`judge` 缺席表示判定跟着 `default` 走，不是判定关掉了。provider 行为 `[{ id, label?, baseURL?, defaultBaseURL?, apiKeyEnv?, apiKeyEnvSet, apiKeyMasked?, configured, error?, catalogError?, models }]`：`baseURL` 是当前生效的端点，`apiKeyEnv` 是环境变量**名**，`apiKeyEnvSet` 表示该变量此刻是否有值，`apiKeyMasked` 只在宿主把 key 存在磁盘上时出现——它只是给人看的掩码，永远不是 key。`warnings` 是宿主的 `llm.json` 解析诊断。响应里除掩码外不出现任何形式的密钥；
 - `PUT /api/llm`，请求体 `{ provider?, baseURL?, apiKey?, apiKeyEnv?, default?, judge? }`（提供 `saveLlmConfig` 时）→ 与 `GET` 同形状的快照。请求体是单个 provider 的增量更新：省略字段表示不改，`null` 表示清除，空串被拒（它没有指名要清除什么）。`default` 与 `judge` 取值是 `{ provider, model }` 或 `null`（清除），两者互不牵连——只改判定不能动默认路由。路由指向宿主没挂载的 provider 是 `400`，不静默丢弃。`apiKey` 与 `apiKeyEnv` 互斥——两个都传非 null 值即 `400 { error: "apiKey and apiKeyEnv are mutually exclusive; set exactly one" }`，凭据只有一个来源。校验与落盘由宿主负责：它写 `<home>/llm.json`、让配置立即生效、刷新模型目录并返回新快照；失败时抛 `LlmConfigError`（调用方能修的问题 400，写失败 500），且不改动已有文件。没有 `DELETE`：清除走 `PUT` 传 `null`；
+- `GET /api/commands` → `{ schemaVersion: 1, commands: [{ name, description }] }`（提供 `commands` 时）。只列斜杠命令的名字与说明，模板正文留在宿主；命令目录不存在时是空数组，不是 `404`；
 - `GET /api/usage` → `{ schemaVersion, sessionId, calls, inputTokens, outputTokens, currency?, total?, models, unknownCalls, context? }`（提供 `usage` 时）。没有价格条目的模型不给 `total`，调用数计进 `unknownCalls`；会话有估算时 `context` 与 `StatusPayload.context` 同形，宿主不填时省略。用量只按模型汇总——旧的按构成节点行随 preset 设计一起删除；
 - `GET /api/history` → `{ turns }`，取自宿主的 `history` 回调；
 - `GET /api/tree?path=<dir>` → 一层目录（`entries`、`truncated`，提供 `tree` 时）；
 - `GET /api/file?path=<file>` → `{ text }`（提供 `file` 时）。
 
 `tree` 与 `file` 拿到的是 `path` 查询参数原文；把它限制在工作目录内、拒绝非普通文件或过大文件是宿主的职责。回调抛错（包括拒绝路径）统一变成 `400 { error }`。
+
+`expandSlashCommand` 是用户文本进会话的唯一闸口：`POST /api/chat`（只在 body 带 `message` 时，带 `blocks` 不展开）、`POST /api/session/queue` 与 `POST /api/session/steer` 各调它一次，因此记录里留下的与模型读到的都是展开后的同一份正文。不是已定义命令的文本（`/usr/bin`、单独一个 `/`）是普通消息，原样返回，不算错误。抛出时回 `400 { error }` 且不开始这一轮：接口不退回原文，否则模型会读到一条用户没写过的 prompt。`POST /api/chat` 的第一帧是 `event: input`，载荷 `{ text }`——这一轮展开后的正文。页面用它替换自己那条乐观气泡，因此屏幕上那条消息与记录里的 `turn/input` 是同一个字符串，刷新前后都对得上。
 
 ## Understand the implementation
 

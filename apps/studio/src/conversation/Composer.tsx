@@ -1,19 +1,23 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent, KeyboardEvent } from 'react'
 import { formatAttachmentBytes } from '@new-harness/client-ui-core/attachments'
 import {
+  listHarnessCommands,
   queueHarnessMessage,
   steerHarnessMessage,
   uploadFileAttachment,
   uploadImageAttachment,
+  type HarnessSlashCommand,
 } from '@new-harness/client-ui-core/harness-runtime'
 import { modKey } from '@new-harness/client-ui-core/platform'
 import { useUIStore } from '@new-harness/client-ui-core/store'
+import { filterCommands, useStudioCommands } from '../runtime/commands'
 import { Icon } from '../ui/icons'
 import { ImageThumb } from './AttachmentView'
 import { ClearConfirmRow } from './ClearConfirmRow'
 import { ModelPicker } from './ModelPicker'
 import { ServiceNotice } from './ServiceNotice'
+import { SlashMenu, type SlashMenuItem } from './SlashMenu'
 import { useQueue } from './useQueue'
 
 /** 一张正在上传的附件（还没有拿到服务端引用）。 */
@@ -21,6 +25,14 @@ interface Uploading {
   readonly id: string
   readonly name: string
   readonly kind: 'image' | 'file'
+}
+
+/** `/` 菜单的一行：展示信息，加选中之后做什么。 */
+interface SlashRow {
+  /** 交给菜单渲染的那一行。 */
+  readonly item: SlashMenuItem
+  /** 选中后执行。 */
+  readonly apply: () => void
 }
 
 /** 输入区属性。 */
@@ -129,10 +141,19 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const [composing, setComposing] = useState(false)
   const [modeNotice, setModeNotice] = useState<{ title: string; detail?: string }>()
   const [clearPending, setClearPending] = useState(false)
+  // `/` 菜单：模板命令来自宿主，界面动作来自命令清单；两者在同一个列表里选。
+  const [slashTemplates, setSlashTemplates] = useState<readonly HarnessSlashCommand[]>()
+  const [slashTemplatesError, setSlashTemplatesError] = useState<string>()
+  const [slashActive, setSlashActive] = useState(0)
+  const [slashDismissed, setSlashDismissed] = useState<string>()
 
+  const commands = useStudioCommands()
   const composingRef = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const composerRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  /** 待落的光标位置：模板命令插进草稿后要把插入点放到末尾。 */
+  const caretRef = useRef<number | undefined>(undefined)
 
   // 清空全部会话是人的入口：命令中心发起，输入区出确认条；确认前不删任何东西。
   useEffect(() => {
@@ -147,6 +168,96 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   // 判定与方式的事。运行中只能排队文本，所以那时按钮禁用并写明原因。
   const canAttach = docked && !running && !waiting
   const canSend = draft.trim() !== '' || attachments.length > 0
+
+  // `/` 只在开头触发，且只在还没写完命令名时：`价格/成本` 这类中间斜杠不是命令，
+  // 空格之后是在写参数，菜单让位给正文。
+  const slashToken = /^\/(\S*)$/.exec(draft)
+  const slashQuery = slashToken?.[1] ?? ''
+  const slashOpen = slashToken !== null && draft !== slashDismissed
+
+  // 模板命令由宿主给：`<home>/commands/*.md` 随时可能变，打开菜单时读一次。
+  useEffect(() => {
+    if (!slashOpen || slashTemplates !== undefined) return
+    const controller = new AbortController()
+    void listHarnessCommands(controller.signal).then(
+      (list) => {
+        setSlashTemplates(list)
+        setSlashTemplatesError(undefined)
+      },
+      (failure: unknown) => {
+        if (controller.signal.aborted) return
+        setSlashTemplatesError(failure instanceof Error ? failure.message : String(failure))
+      },
+    )
+    return () => controller.abort()
+  }, [slashOpen, slashTemplates])
+
+  useEffect(() => {
+    setSlashActive(0)
+  }, [slashQuery, slashOpen])
+
+  // 模板命令插进草稿后把插入点放到末尾，用户接着写参数。
+  useEffect(() => {
+    const caret = caretRef.current
+    if (caret === undefined) return
+    caretRef.current = undefined
+    const element = textareaRef.current
+    if (element === null) return
+    element.focus({ preventScroll: true })
+    element.setSelectionRange(caret, caret)
+  }, [draft])
+
+  const dismissSlash = useCallback(() => {
+    setSlashDismissed(draft)
+  }, [draft])
+
+  const slashRows = useMemo<readonly SlashRow[]>(() => {
+    if (!slashOpen) return []
+    const needle = slashQuery.toLowerCase()
+    const rows: SlashRow[] = []
+    for (const command of slashTemplates ?? []) {
+      if (needle !== '' && !command.name.toLowerCase().includes(needle)) continue
+      rows.push({
+        item: {
+          key: `template:${command.name}`,
+          group: '命令',
+          label: `/${command.name}`,
+          ...(command.description === undefined ? {} : { hint: command.description }),
+          icon: 'terminal',
+        },
+        apply: () => {
+          const next = `/${command.name} `
+          caretRef.current = next.length
+          setComposerDraft(next)
+        },
+      })
+    }
+    for (const command of filterCommands(commands, slashQuery)) {
+      rows.push({
+        item: {
+          key: command.key,
+          group: command.group,
+          label: command.label,
+          ...(command.hint === undefined ? {} : { hint: command.hint }),
+          icon: command.icon,
+        },
+        apply: () => {
+          dismissSlash()
+          command.run()
+          // 命令不是消息：执行完草稿里不留下那个 `/`。
+          setComposerDraft('')
+          if (command.opensSurface !== true) textareaRef.current?.focus({ preventScroll: true })
+        },
+      })
+    }
+    return rows
+  }, [slashOpen, slashQuery, slashTemplates, commands, setComposerDraft, dismissSlash])
+
+  const activeRow = Math.min(slashActive, Math.max(0, slashRows.length - 1))
+
+  const pickSlash = useCallback((index: number) => {
+    slashRows[index]?.apply()
+  }, [slashRows])
 
   const measure = useCallback(() => {
     const element = textareaRef.current
@@ -305,9 +416,31 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   }, [awaitingApproval, running, waiting, draft, attachments.length, queueCurrent, sendMessage, onSend, sendDraft])
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== 'Enter') return
-    // 输入法正在组合时 Enter 属于候选词确认，不是发送。
+    // 输入法正在组合时按键属于候选词，既不是发送也不是菜单导航。
     if (event.nativeEvent.isComposing) return
+    if (slashOpen) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault()
+        const delta = event.key === 'ArrowDown' ? 1 : -1
+        setSlashActive((index) => Math.min(Math.max(index + delta, 0), Math.max(0, slashRows.length - 1)))
+        return
+      }
+      if (event.key === 'Escape') {
+        // 只关菜单：不冒泡给浮层与全局 Esc。
+        event.preventDefault()
+        event.stopPropagation()
+        dismissSlash()
+        return
+      }
+      const plain = !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
+      if ((event.key === 'Enter' || event.key === 'Tab') && plain && slashRows.length > 0) {
+        event.preventDefault()
+        pickSlash(activeRow)
+        return
+      }
+      // 没有候选时 Enter 照旧发送原文：菜单只是视图，不改写消息。
+    }
+    if (event.key !== 'Enter') return
     const mod = event.metaKey || event.ctrlKey
     if (!mod && event.shiftKey) return
     event.preventDefault()
@@ -433,6 +566,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
 
       <div
         className="composer"
+        ref={composerRef}
         data-variant={variant}
         data-dragging={dragging ? 'true' : undefined}
         onDragOver={onDragOver}
@@ -574,6 +708,19 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
           </div>
         ) : null}
       </div>
+
+      {slashOpen ? (
+        <SlashMenu
+          anchor={composerRef.current}
+          items={slashRows.map((row) => row.item)}
+          active={activeRow}
+          onHover={setSlashActive}
+          onPick={pickSlash}
+          note={slashTemplatesError === undefined
+            ? undefined
+            : `命令清单读不到：${slashTemplatesError}`}
+        />
+      ) : null}
     </div>
   )
 }

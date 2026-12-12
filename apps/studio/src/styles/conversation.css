@@ -1918,7 +1918,9 @@ button.att-thumb:active {
   text-overflow: ellipsis;
 }
 
-.model-picker {
+/* 浮层外框：模型选择器与 `/` 菜单共用。 */
+.model-picker,
+.slash-menu {
   position: fixed;
   z-index: var(--z-command);
   display: flex;
@@ -1930,10 +1932,10 @@ button.att-thumb:active {
   box-shadow: var(--shadow-panel);
   backdrop-filter: blur(22px) saturate(1.5);
   -webkit-backdrop-filter: blur(22px) saturate(1.5);
-  animation: model-picker-in var(--dur-2) var(--ease-out);
+  animation: float-panel-in var(--dur-2) var(--ease-out);
 }
 
-@keyframes model-picker-in {
+@keyframes float-panel-in {
   from { opacity: 0; transform: translateY(4px) scale(0.99); }
   to { opacity: 1; transform: none; }
 }
@@ -2181,4 +2183,46 @@ button.att-thumb:active {
 .model-picker-hint {
   color: var(--text-4);
   font-size: var(--t-micro);
+}
+
+/* ---- 输入框的 `/` 菜单 ---- */
+
+.slash-menu-list {
+  overflow: auto;
+  min-height: 0;
+  padding: 6px 8px 8px;
+  overscroll-behavior: contain;
+}
+
+.slash-menu-list::-webkit-scrollbar {
+  width: 8px;
+}
+
+.slash-menu-list::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+  background-color: color-mix(in srgb, var(--text) 16%, transparent);
+}
+
+.slash-menu-empty {
+  padding: 26px 14px 30px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: var(--t-caption);
+}
+
+.slash-menu-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 12px 8px;
+  border-top: 1px solid var(--line);
+  color: var(--text-4);
+  font-size: var(--t-micro);
+}
+
+.slash-menu-note {
+  color: var(--danger);
+  white-space: normal;
 }

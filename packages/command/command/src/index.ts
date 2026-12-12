@@ -109,3 +109,44 @@ export function expandCommand(command: Command, args: string): string {
 export function findCommand(commands: readonly Command[], name: string): Command | undefined {
   return commands.find((command) => command.name === name)
 }
+
+/** 命令清单的一行：只有名字与说明，模板留在宿主。 */
+export interface CommandSummary {
+  /** 命令名。 */
+  readonly name: string
+  /** 一句话说明。 */
+  readonly description: string
+}
+
+/**
+ * 列命令清单：给界面菜单用，不带模板正文。
+ * @param home - harness home。
+ * @returns 按名字排序的清单。
+ */
+export async function listCommandSummaries(home: string): Promise<readonly CommandSummary[]> {
+  const commands = await loadCommands(home)
+  return Object.freeze(commands.map((command) => ({
+    name: command.name,
+    description: command.description,
+  })))
+}
+
+/** 一条以 `/` 开头的消息：命令名 + 后面的参数。 */
+const SLASH_TEXT = /^\/(\S+)\s*([\s\S]*)$/
+
+/**
+ * 把一条用户文本按命令展开。
+ *
+ * 这是「`/name args` 变成什么」的唯一实现：CLI 自己调 {@link expandCommand}，
+ * 宿主在消息入口调这里。不是已定义命令的文本（`/usr/bin`、单独一个 `/`）
+ * 原样返回——它是一条普通消息，不是错误。
+ * @param home - harness home。
+ * @param text - 用户输入。
+ * @returns 交给模型的正文。
+ */
+export async function expandSlashText(home: string, text: string): Promise<string> {
+  const match = SLASH_TEXT.exec(text)
+  if (match === null) return text
+  const command = findCommand(await loadCommands(home), match[1]!)
+  return command === undefined ? text : expandCommand(command, match[2] ?? '')
+}

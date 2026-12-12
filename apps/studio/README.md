@@ -39,6 +39,14 @@ The docked composer bar holds the same two controls in every mode: the model pic
 - **Attachments** are not gated by mode: handing material to the agent is the person's side, reading it is the mode's side. Images reach the model inline in any mode; a file attachment reaches it as a path under the attachment store, so a mode with tools can read it.
 - **Planning is a mode, not a switch.** Nothing sits in the composer: the mode picker lists `chat` / `plan` / `react`, and choosing `plan` gets a plan instead of the work. There is no second entry for the same thing.
 
+## `/` in the composer: the same commands, one keystroke away
+
+Typing `/` as the first character opens a menu above the composer. It stays open only while the draft is a single token (`^\/(\S*)$`), so a slash inside a sentence (`价格/成本`) and the argument part after a space are ordinary text. Both kinds of row come from one place: template commands listed by `GET /api/commands` (`<home>/commands/*.md`, read by the host, empty when the directory does not exist) come first, then the same action and surface entries the command center shows — sessions are data and never appear here. `↑`/`↓` move, `↵` or `Tab` runs the highlighted row, `esc` closes the menu and nothing else.
+
+- **A template command** writes `/name ` into the draft and puts the caret at the end: the person adds arguments, and the host expands `/name args` into the prompt once, on the way into the session (`POST /api/chat`, `queue`, `steer`). The conversation shows the expanded body because that is what the model read.
+- **An interface action** runs immediately and clears the draft: the `/` was a command, not a message, and no half-typed command is left behind.
+- **A failed `GET /api/commands`** shows the host's reason in the menu foot while the interface actions stay usable; nothing pretends the template list is just empty.
+
 ## Judging: the host decides the mode once per idle message
 
 When the user sends from the composer while idle, it makes exactly one `POST /api/chat` call (with no open session it first calls `POST /api/session` to create one). The judgement happens on the host side, before answering: every mode's id and its own description are listed for the session model, which is forced to answer through the `decide_mode` tool. A verdict that differs from the current mode is applied inside the session lock; the same verdict goes straight to work; a failed verdict — or a failed switch — answers in the current mode anyway and adds one line saying why. The composer never pre-judges, never rebuilds the session, and never blocks a send because the mode is not known yet. Then:

@@ -104,6 +104,13 @@ export type RunView = {
  * 时间）。形状与实时是同一套，区别只在时间来源。
  */
 export type PageEvent = { at?: number } & (
+  /**
+   * 这一轮的用户正文，来自 `/api/chat` 的 `input` 帧。
+   *
+   * 斜杠命令在进会话时已经被宿主展开，所以它不是 composer 里的原文：气泡显示的
+   * 与记录里留下的是同一份文本，刷新前后才对得上。
+   */
+  | { type: 'input'; text: string }
   | { type: 'text-delta'; text: string }
   | { type: 'tool-start'; callId: string; name: string; arguments?: string }
   | {
@@ -321,6 +328,23 @@ export class LiveRunReducer {
 
   private consume(event: PageEvent): void {
     const at = event.at ?? Date.now()
+    if (event.type === 'input') {
+      // 用户正文以宿主给的为准：乐观消息里那条是发送前的原文，命令展开后的 prompt
+      // 只有宿主知道。没有用户气泡时补一条，顺序仍在回复之前。
+      this.run.prompt = event.text
+      const existing = this.run.items.find((item) => item.kind === 'user')
+      if (existing !== undefined && existing.kind === 'user') {
+        existing.text = event.text
+      } else {
+        this.run.items.unshift({
+          kind: 'user',
+          id: `${this.run.id}:user`,
+          ts: at,
+          text: event.text,
+        })
+      }
+      return
+    }
     if (event.type === 'text-delta') {
       if (!event.text) return
       if (this.run.status === 'waiting') this.run.status = 'running'
