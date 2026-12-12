@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { startWebHost } from '@new-harness/web'
 import type { WebHost } from '@new-harness/web'
 import type { ChatRequest, ProviderFactory, StreamEvent } from '@new-harness/llm'
+import { withJudgeStub } from './judge-stub.ts'
 
 async function makeDist(root: string): Promise<string> {
   const dist = join(root, 'dist')
@@ -86,7 +87,7 @@ test('web: switching during an in-flight stream affects the next request only', 
       },
     })
 
-    host = await startWebHost({ cwd, home, port: 0, llmFactory })
+    host = await startWebHost({ cwd, home, port: 0, llmFactory: withJudgeStub(llmFactory) })
     const firstChat = postChat(host, 'first turn').then(async (response) => {
       if (!response.ok) assert.fail(`first chat -> ${response.status}: ${await response.text()}`)
       return await response.text()
@@ -141,7 +142,7 @@ test('web: the switched selection survives a host restart and drives the restore
       },
     })
 
-    host = await startWebHost({ cwd, home, port: 0, llmFactory })
+    host = await startWebHost({ cwd, home, port: 0, llmFactory: withJudgeStub(llmFactory) })
     const sessionId = host.sessionId
     await postJson(host, '/api/session/model', {
       provider: 'deepseek',
@@ -155,7 +156,7 @@ test('web: the switched selection survives a host restart and drives the restore
     await host.close()
     host = undefined
 
-    host = await startWebHost({ cwd, home, port: 0, llmFactory })
+    host = await startWebHost({ cwd, home, port: 0, llmFactory: withJudgeStub(llmFactory) })
     const resumed = await postJson<{ sessionId: string }>(host, '/api/session', { sessionId })
     assert.equal(resumed.sessionId, sessionId)
 
@@ -201,7 +202,7 @@ test('web: model switch rejects malformed bodies and unknown sessions are 404', 
         yield { type: 'done', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1 } }
       },
     })
-    host = await startWebHost({ cwd, home, port: 0, llmFactory })
+    host = await startWebHost({ cwd, home, port: 0, llmFactory: withJudgeStub(llmFactory) })
 
     const missingModel = await fetch(new URL('/api/session/model', host.url), {
       method: 'POST',

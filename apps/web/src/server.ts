@@ -244,6 +244,44 @@ function proxyToHostd(upstreamUrl: string, request: IncomingMessage, response: S
 }
 
 /**
+ * 承载 token 的 cookie 名。
+ *
+ * 浏览器给子资源（`<script src>`、样式、字体）发请求时带不上查询参数，也不会
+ * 继承 Bearer 头；只有 cookie 会随同源请求一起回来。所以带 `?token=` 打开一次
+ * 之后，服务端把同一个串放进 cookie，后续请求就能继续通过鉴权。
+ */
+const TOKEN_COOKIE = 'harness_token'
+
+/**
+ * 从 Cookie 头里取会话 token。
+ * @param request - 请求。
+ * @returns token；没有该 cookie 或值为空时为 undefined。
+ */
+function tokenFromCookie(request: IncomingMessage): string | undefined {
+  const header = request.headers.cookie
+  if (header === undefined) return undefined
+  for (const part of header.split(';')) {
+    const index = part.indexOf('=')
+    if (index < 0 || part.slice(0, index).trim() !== TOKEN_COOKIE) continue
+    const value = part.slice(index + 1).trim()
+    return value.length === 0 ? undefined : value
+  }
+  return undefined
+}
+
+/**
+ * 把 URL 里的 token 落成会话 cookie 的 `Set-Cookie` 值。
+ *
+ * `HttpOnly` 让页面脚本读不到它，`SameSite=Strict` 让别的站点带不上它；这里没有
+ * TLS，所以不加 `Secure`——否则 http 下浏览器根本不会回传。
+ * @param token - 已校验通过的 token。
+ * @returns `Set-Cookie` 头的值。
+ */
+function tokenCookie(token: string): string {
+  return `${TOKEN_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict`
+}
+
+/**
  * 启动 Web 壳（静态页面 + hostd 反向代理）。
  * @param options - 监听地址、token 与目标任务。
  * @param hostdUrl - hostd 地址；省略时每次请求读发现文件。
@@ -272,6 +310,8 @@ async function startWebShell(options: WebHostOptions, hostdUrl?: string): Promis
   const authorized = (request: IncomingMessage): boolean => {
     if (auth === undefined) return true
     if (auth.check(request.headers.authorization)) return true
+    const cookie = tokenFromCookie(request)
+    if (cookie !== undefined && auth.check(`Bearer ${cookie}`)) return true
     const query = tokenFromUrl(request.url)
     return query !== undefined && auth.check(`Bearer ${query}`)
   }
@@ -296,6 +336,11 @@ async function startWebShell(options: WebHostOptions, hostdUrl?: string): Promis
         response.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
         response.end('unauthorized\n')
         return
+      }
+      // 带 ?token= 的这次请求把 token 落成 cookie：页面自己的子资源不会带查询参数。
+      const queryToken = tokenFromUrl(request.url)
+      if (queryToken !== undefined && auth !== undefined && auth.check(`Bearer ${queryToken}`)) {
+        response.setHeader('set-cookie', tokenCookie(queryToken))
       }
       if (isStateChangingMethod(request.method) && !isSameOriginRequest(request)) {
         response.writeHead(403, { 'content-type': 'application/json; charset=utf-8' })

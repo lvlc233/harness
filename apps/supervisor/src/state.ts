@@ -6,8 +6,9 @@
  * 正在准备的候选。home 只有一个（`<home>`），它的身份在 `<home>/home.json`，
  * 不在 world 指针里。hostd 与壳都不写这个文件。
  *
- * `sourceCommit` 缺失表示来源未知：首个 world 由外部 artifact 装入，不是 supervisor
- * 从源码构建的。缺失就省略，不编一个提交填进去；下一次从源码 keep 会把它建立起来。
+ * `sourceCommit` 缺失表示来源未知：`bootstrap --from-repo` 在干净工作区写下 HEAD，
+ * 脏工作区与外部装入的 artifact 没有能描述内容的提交，就省略——不编一个填进去；
+ * 下一次从源码 keep 会把它建立起来。
  *
  * @module @new-harness/supervisor/state
  */

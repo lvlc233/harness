@@ -221,3 +221,44 @@ test('6) 实时归约把工具结果的 attachments 挂到工具卡上；没有�
   assert.ok(plain !== undefined && plain.kind === 'tool')
   assert.equal(plain.tool.attachments, undefined)
 })
+
+test('7) `mode/decided` 跟着这一轮重放：换做法、判不成、原样接各说一句对应的话', () => {
+  /** 一轮只差判定事件的历史；输入与回复固定，只看判定行。 */
+  const withDecision = (decided: Record<string, unknown>): HistoryTurn => ({
+    turn: 1,
+    input: '看下 README',
+    reply: '好',
+    outcome: 'completed',
+    events: [
+      { seq: 0, time: 1_000, type: 'turn/start', data: { input: '看下 README' } },
+      { seq: 1, time: 1_001, type: 'mode/decided', data: decided },
+      { seq: 2, time: 1_002, type: 'user/message', data: { content: '看下 README' } },
+      { seq: 3, time: 1_003, type: 'assistant/message', data: { content: '好' } },
+      { seq: 4, time: 1_004, type: 'turn/end', data: { steps: 1, outcome: 'completed' } },
+    ],
+  })
+  const notices = (decided: Record<string, unknown>) => {
+    const [run] = runsFromTurns('s7', [withDecision(decided)])
+    assert.ok(run !== undefined)
+    return run.items.filter((item) => item.kind === 'notice')
+  }
+
+  // 判成别的做法并换过去：一行 info 说明理由。
+  const switched = notices({ mode: 'react', active: 'react', switchedFrom: 'chat', reason: '要看文件', provider: 'p', model: 'm', ms: 30 })
+  assert.equal(switched.length, 1)
+  assert.equal(switched[0]?.kind, 'notice')
+  assert.equal(switched[0]?.kind === 'notice' ? switched[0].text : '', '换了做法：要看文件')
+  assert.equal(switched[0]?.kind === 'notice' ? switched[0].tone : '', 'info')
+
+  // 判定本身失败：没有 mode，一行 warning 写真实原因。
+  const failed = notices({ active: 'chat', error: 'timeout: 判定超过 8000 毫秒没回来' })
+  assert.equal(failed.length, 1)
+  assert.equal(
+    failed[0]?.kind === 'notice' ? failed[0].text : '',
+    '这次没法先判断，先按现在的方式接着做。（原因：timeout: 判定超过 8000 毫秒没回来）',
+  )
+  assert.equal(failed[0]?.kind === 'notice' ? failed[0].tone : '', 'warning')
+
+  // 判成当前这种方式：不占行。
+  assert.deepEqual(notices({ mode: 'chat', active: 'chat', reason: '就是聊天', provider: 'p', model: 'm', ms: 20 }), [])
+})

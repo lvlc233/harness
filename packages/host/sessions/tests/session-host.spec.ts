@@ -25,6 +25,14 @@ function fakeHarness(
   return {
     sessionId,
     mode: { id: mode },
+    // 写权交接的观察面：回滚时 staging 必须先把会话交回旧 harness，再被释放。
+    ctx: {
+      sessionPersistence: {
+        handOver: async (id: string) => {
+          events.push(`handover:${id}`)
+        },
+      },
+    },
     dispose: async () => {
       events.push(`dispose:${sessionId}`)
       await dispose?.()
@@ -65,7 +73,8 @@ test('commit 失败：staging 被释放，旧会话 active 与表项都不变', 
   )
   assert.equal(host.active, existing)
   assert.equal(host.get('s1'), existing)
-  assert.deepEqual(events, ['create:true', 'commit:failed', 'dispose:s1'])
+  // 回滚顺序：先交回写权，再释放 staging。
+  assert.deepEqual(events, ['create:true', 'commit:failed', 'handover:s1', 'dispose:s1'])
 })
 
 test('commit 阶段旧 harness 仍 active；激活后 dispose 失败不影响切换结果', async () => {

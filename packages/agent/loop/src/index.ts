@@ -26,8 +26,8 @@ import type {
   InboxEntry,
 } from '@new-harness/agent'
 import type { ImageAttachmentRef } from '@new-harness/attachment'
-import type { CallId, MessageBlock, Record as RecordLog, RecordId } from '@new-harness/record'
-import { repairDanglingToolCalls } from '@new-harness/record'
+import type { CallId, MessageBlock, ModeDecisionData, Record as RecordLog, RecordId, TokenUsage } from '@new-harness/record'
+import { MODE_DECISION_KEY, repairDanglingToolCalls } from '@new-harness/record'
 import { LlmError } from '@new-harness/llm'
 import { ActionSplitter } from '@new-harness/action'
 import type { ActionPayload } from '@new-harness/action'
@@ -487,6 +487,13 @@ class LoopDriver implements AgentDriver {
   #turnRecord: RecordLog | undefined
   /** 当前轮已开始的 step 数。 */
   #turnSteps = 0
+  /**
+   * 轮次边界上的串行链：steer 与 `turn/end` 排同一条链。
+   *
+   * 提交是异步的，await 期间轮次可能已经收尾；把「轮是否还开着」的判断放进链里，
+   * steer 的消息才不会落在 `turn/end` 之后。
+   */
+  #turnTail: Promise<unknown> = Promise.resolve()
   /** 当前轮在 record 里的序号（`turn/start` 条数，从 1 开始）；`loop/before-step` 带上它。 */
   #turnNumber = 0
   /** 本步已记录的真实 provider 调用数；溢出重试后继续递增 attempt 号。 */
@@ -538,13 +545,18 @@ class LoopDriver implements AgentDriver {
    * @returns 是否已注入当前轮。
    */
   async steer(content: string, source = 'steer'): Promise<boolean> {
-    const record = this.#turnRecord
-    if (record === undefined || this.#turnClosed) return false
-    if (typeof content !== 'string' || content.trim() === '') {
-      throw new Error('steer message must be non-empty text')
-    }
-    await record.appendUserMessage({ content, source })
-    return true
+    const run = this.#turnTail.then(async () => {
+      // 轮次是否仍开着必须在链内重检：await 期间 `turn/end` 可能已经提交。
+      const record = this.#turnRecord
+      if (record === undefined || this.#turnClosed) return false
+      if (typeof content !== 'string' || content.trim() === '') {
+        throw new Error('steer message must be non-empty text')
+      }
+      await record.appendUserMessage({ content, source })
+      return true
+    })
+    this.#turnTail = run.then(() => undefined, () => undefined)
+    return run
   }
 
   /**
@@ -585,8 +597,19 @@ class LoopDriver implements AgentDriver {
         host.idle()
       } catch (error) {
         // 绑定不合法、record 未注册、模型失败或 abort：先把当前轮收尾，再上报。
-        if (this.#turnRecord !== undefined) {
-          this.#finishTurn(this.#turnRecord, isAbort(error) ? 'cancelled' : 'failed')
+        const turnRecord = this.#turnRecord
+        if (turnRecord !== undefined) {
+          try {
+            await this.#finishTurn(turnRecord, isAbort(error) ? 'cancelled' : 'failed')
+          } catch (finishError) {
+            // 收尾自己也写不进去：两个失败都要如实，原始错误不能被磁盘错误盖掉。
+            host.fail(new AggregateError(
+              [error, finishError],
+              'the turn failed and its turn/end could not be committed',
+            ))
+            host.idle()
+            continue
+          }
         }
         host.fail(error)
         host.idle()
@@ -597,20 +620,20 @@ class LoopDriver implements AgentDriver {
   /**
    * 一个检查点屏障：等已写入的 record 事件落盘。
    *
-   * 没有挂持久化服务时是 no-op（无持久化就没有可丢的工作）。flush 失败时：
-   * 先写一条 `checkpoint/failed` 供恢复现场与测试断言，再抛
+   * 没有挂持久化服务时是 no-op（无持久化就没有可丢的工作）。flush 失败时抛
    * {@link CheckpointFailure}；调用方因此不会构造请求、不会执行工具。
-   * @param record - 当前轮的 record。
+   *
+   * 失败不再写 `checkpoint/failed` 事件：提交点已经在 `append()` 上，失败当场
+   * 抛出，现场就是调用栈；为它写一条事件是在为一个不可能落盘的失败留痕。
    * @param barrier - 屏障位置。
    */
-  private async checkpoint(record: RecordLog, barrier: 'step' | 'request' | 'tool'): Promise<void> {
+  private async checkpoint(barrier: 'step' | 'request' | 'tool'): Promise<void> {
     const persistence = this.#ctx.get('sessionPersistence') as { flush(): Promise<void> } | undefined
     if (persistence === undefined) return
     try {
       await persistence.flush()
     } catch (error) {
       const detail = failureTextOf(error)
-      record.append('checkpoint/failed', { barrier, error: detail })
       throw new CheckpointFailure(barrier, `checkpoint flush failed before ${barrier}: ${detail}`)
     }
   }
@@ -629,11 +652,17 @@ class LoopDriver implements AgentDriver {
    * @param record - 当前轮的 record。
    * @param outcome - 完成、失败或取消。
    */
-  #finishTurn(record: RecordLog, outcome: 'completed' | 'failed' | 'cancelled'): void {
-    if (this.#turnClosed) return
-    this.#turnClosed = true
-    this.#turnRecord = undefined
-    record.append('turn/end', { steps: this.#turnSteps, outcome })
+  async #finishTurn(record: RecordLog, outcome: 'completed' | 'failed' | 'cancelled'): Promise<void> {
+    const run = this.#turnTail.then(async () => {
+      if (this.#turnClosed) return
+      await record.append('turn/end', { steps: this.#turnSteps, outcome })
+      // 标志在提交之后才置位：提交失败时这一轮仍然是开着的，steer 不会把一个
+      // 没有 turn/end 的轮次当成已收尾。
+      this.#turnClosed = true
+      this.#turnRecord = undefined
+    })
+    this.#turnTail = run.then(() => undefined, () => undefined)
+    return run
   }
 
   /**
@@ -664,11 +693,15 @@ class LoopDriver implements AgentDriver {
     // 结果：有 tool/call 的记 TOOL_OUTCOME_UNKNOWN（可能已执行），没有的记
     // TOOL_NOT_STARTED（从未开始、可安全重试）。恢复路径（open）会做同一件事，
     // 这里覆盖「同进程失败后继续」的情况。
-    repairDanglingToolCalls(record)
-    record.append('turn/start', {
+    await repairDanglingToolCalls(record)
+    await record.append('turn/start', {
       input: entry.content,
       ...(entry.source === undefined ? {} : { source: entry.source }),
     })
+    // 这一轮怎么接的：判定随输入一起到达，写在轮开始之后、用户消息之前。
+    // 没有判定的轮（排队执行、steering、子代理）不写这条事件。
+    const decision = decisionOf(entry.metadata)
+    if (decision !== undefined) await record.append('mode/decided', decision)
     // 轮序号从 record 数：resume 后同一个 record 里已有更早的 turn，驱动实例自己
     // 的计数器不能当轮序号用。
     this.#turnNumber = 0
@@ -682,11 +715,8 @@ class LoopDriver implements AgentDriver {
       ...(entry.blocks === undefined ? {} : { blocks: entry.blocks }),
       ...(entry.source === undefined ? {} : { source: entry.source }),
     })
-    /** 领下一个 step 号；只记账，不设上限。 */
-    const nextStep = (): number => {
-      this.#turnSteps += 1
-      return this.#turnSteps
-    }
+    /** 领下一个 step 号；只给号，计数等 `step/start` 真正提交之后才推进。 */
+    const nextStep = (): number => this.#turnSteps + 1
     /** 单次推理：一次请求，不声明工具面，模型请求工具即失败关闭。 */
     const runSingle = async (): Promise<void> => {
       await this.#step(agent, host, record, binding, nextStep(), false)
@@ -709,7 +739,7 @@ class LoopDriver implements AgentDriver {
         else await runToolLoop()
       }
     }
-    this.#finishTurn(record, 'completed')
+    await this.#finishTurn(record, 'completed')
   }
 
   /**
@@ -745,7 +775,9 @@ class LoopDriver implements AgentDriver {
     step: number,
     allowTools: boolean,
   ): Promise<boolean> {
-    record.append('step/start', { index: step })
+    await record.append('step/start', { index: step })
+    // 已提交的 step 数：`turn/end` 记的是文件里真实存在的 step，写不进去的不算。
+    this.#turnSteps = step
     // 会话级选择在每次请求前重读：切换从下一次请求生效；正在流式执行的那一步
     // 已经用启动时的选择构造好请求，不受影响。
     const selection = binding.selection
@@ -797,7 +829,7 @@ class LoopDriver implements AgentDriver {
       // 时这一步是 no-op。
       await this.#ctx.parallel('loop/before-step', stepEvent)
       // 屏障 3：下一步请求开始前，先把上一步的响应/结果与当前 step 记录落盘。
-      await this.checkpoint(record, 'step')
+      await this.checkpoint('step')
       let round: StepRound
       for (;;) {
         try {
@@ -817,7 +849,7 @@ class LoopDriver implements AgentDriver {
             if (await this.#ctx.serial('loop/context-overflow', overflow) === true) continue
           }
           // 救不回：本步只写一次失败终态，最终错误文本固定，provider 原文不再冒出。
-          record.append('step/end', {
+          await record.append('step/end', {
             index: step,
             toolCalls: 0,
             outcome: 'failed',
@@ -836,7 +868,7 @@ class LoopDriver implements AgentDriver {
       if (binding.budget !== undefined) {
         const exceeded = budgetFailure(binding.budget)
         if (exceeded !== undefined) {
-          record.append('step/end', { index: step, toolCalls: 0, outcome: 'failed', error: exceeded })
+          await record.append('step/end', { index: step, toolCalls: 0, outcome: 'failed', error: exceeded })
           throw new Error(exceeded)
         }
       }
@@ -866,24 +898,24 @@ class LoopDriver implements AgentDriver {
       if (reply.finishReason === 'length' && reply.toolCalls.length > 0) {
         const error = 'model output truncated (finishReason=length) before tool calls completed'
         if (assistantBlocks !== undefined || reply.text !== '') {
-          record.append('assistant/message', {
+          await record.append('assistant/message', {
             content: reply.text,
             ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
           })
         }
-        this.#settlePresents(record, round.presents)
+        await this.#settlePresents(record, round.presents)
         await this.#settleActions(record, round.actions)
-        record.append('step/end', { index: step, toolCalls: 0, outcome: 'failed', error })
+        await record.append('step/end', { index: step, toolCalls: 0, outcome: 'failed', error })
         throw new Error(error)
       }
       if (reply.toolCalls.length === 0) {
-        record.append('assistant/message', {
+        await record.append('assistant/message', {
           content: reply.text,
           ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
         })
-        this.#settlePresents(record, round.presents)
+        await this.#settlePresents(record, round.presents)
         await this.#settleActions(record, round.actions)
-        record.append('step/end', { index: step, toolCalls: 0 })
+        await record.append('step/end', { index: step, toolCalls: 0 })
         return true
       }
       // 单次推理不声明工具面：模型仍然请求工具时失败关闭，不执行工具，也不写
@@ -891,7 +923,7 @@ class LoopDriver implements AgentDriver {
       // 是这一步的组织方式，不是 provider 调用——attempt 已由 onAttempt 记过。
       if (!allowTools) {
         const error = `agent mode "${binding.mode.id}" organization single does not allow tool calls`
-        record.append('step/end', { index: step, toolCalls: 0, outcome: 'failed', error })
+        await record.append('step/end', { index: step, toolCalls: 0, outcome: 'failed', error })
         throw new Error(error)
       }
       const toolCalls = reply.toolCalls.map((call) => ({
@@ -900,12 +932,12 @@ class LoopDriver implements AgentDriver {
         arguments: call.arguments,
       }))
       requestedToolCalls = toolCalls.length
-      record.append('assistant/message', {
+      await record.append('assistant/message', {
         content: reply.text,
         toolCalls,
         ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
       })
-      this.#settlePresents(record, round.presents)
+      await this.#settlePresents(record, round.presents)
       await this.#settleActions(record, round.actions)
       // 屏障 2：带 tool calls 的 assistant 已记录；每个调用真正开始前由 onStart
       // 同步写 tool/call 并 flush，因此 assistant/message 与第一条 tool/call 会
@@ -916,13 +948,13 @@ class LoopDriver implements AgentDriver {
         scope: agent.scope,
         agent,
         onStart: async (call) => {
-          record.append('tool/call', {
+          await record.append('tool/call', {
             callId: brandString<CallId>(call.callId),
             name: call.name,
           })
-          await this.checkpoint(record, 'tool')
+          await this.checkpoint('tool')
         },
-      }).catch((error: unknown) => {
+      }).catch(async (error: unknown) => {
         // 工具屏障失败是 fail-closed：工具没有执行，也不写合成结果。已有
         // tool/call 的调用由下一轮开始前（或恢复时）的 repairDanglingToolCalls
         // 补成 TOOL_OUTCOME_UNKNOWN，没有 tool/call 的补成 TOOL_NOT_STARTED，
@@ -938,7 +970,7 @@ class LoopDriver implements AgentDriver {
           ? 'tool execution cancelled: the turn was stopped before a result was available'
           : `tool execution failed: ${detail}`
         for (const call of reply.toolCalls) {
-          record.append('tool/result', {
+          await record.append('tool/result', {
             callId: brandString<CallId>(call.callId),
             content,
             isError: true,
@@ -948,7 +980,7 @@ class LoopDriver implements AgentDriver {
       })
       for (const result of execution.results) {
         // 工具可以返回图片：blocks 里只有已存在的引用，原样写进日志。
-        record.append('tool/result', {
+        await record.append('tool/result', {
           callId: brandString<CallId>(result.callId),
           content: result.content,
           ...(result.isError ? { isError: true } : {}),
@@ -961,7 +993,7 @@ class LoopDriver implements AgentDriver {
       if (this.#cancelRequested) {
         const error = new Error('agent cancelled while a tool call was in flight')
         error.name = 'AbortError'
-        record.append('step/end', {
+        await record.append('step/end', {
           index: step,
           toolCalls: reply.toolCalls.length,
           outcome: 'cancelled',
@@ -969,7 +1001,7 @@ class LoopDriver implements AgentDriver {
         })
         throw error
       }
-      record.append('step/end', { index: step, toolCalls: reply.toolCalls.length })
+      await record.append('step/end', { index: step, toolCalls: reply.toolCalls.length })
       return false
     } catch (error) {
       // 请求构造阶段的失败没有真实 provider 调用，因此没有 attempt：补一条
@@ -977,7 +1009,7 @@ class LoopDriver implements AgentDriver {
       // 这里重复；检查点失败是例外，request/header 可能已写但没有模型尝试，
       // 也要补 step/end（屏障 2 时 assistant/message 已写，同样需要失败终态）。
       if (!ledger.recorded || error instanceof CheckpointFailure) {
-        record.append('step/end', {
+        await record.append('step/end', {
           index: step,
           toolCalls: 0,
           outcome: isAbort(error) ? 'cancelled' : 'failed',
@@ -986,7 +1018,7 @@ class LoopDriver implements AgentDriver {
       } else if (isAbort(error)) {
         // 工具批被取消：请求已经发出、assistant 与部分结果已经写进 record，
         // 这一步必须有失败终态，否则记录停在 tool/call 上，谁都不知道它结束了。
-        record.append('step/end', {
+        await record.append('step/end', {
           index: step,
           toolCalls: requestedToolCalls,
           outcome: 'cancelled',
@@ -1008,13 +1040,13 @@ class LoopDriver implements AgentDriver {
    * @param record - 本步写入的 record。
    * @param presents - 拆出来的 present 段，按到达顺序。
    */
-  #settlePresents(record: RecordLog, presents: readonly PresentPayload[]): void {
+  async #settlePresents(record: RecordLog, presents: readonly PresentPayload[]): Promise<void> {
     if (presents.length === 0) return
     const present = this.#ctx.get('present')
     if (present === undefined) {
       throw new Error('present blocks were parsed but ctx.present is not mounted')
     }
-    for (const payload of presents) present.accept(record, payload)
+    for (const payload of presents) await present.accept(record, payload)
   }
 
   /**
@@ -1076,14 +1108,14 @@ class LoopDriver implements AgentDriver {
     // header 与快照从同一份请求压出来：header 记 prepareCall() 的准备值与本步
     // 输入估算（估算只落日志，不改请求），快照记非派生输入；快照 hash 与上一条
     // 相同则只写 hash。
-    record.append(
+    await record.append(
       'request/header',
       requestHeader(request, step, built.imageTokens, built.imageBudget, built.contextWindow),
     )
-    record.append('request/snapshot', requestSnapshotEvent(record, built, step))
+    await record.append('request/snapshot', requestSnapshotEvent(record, built, step))
     ledger.recorded = true
     // 屏障 1：请求日志已写；必须在模型适配器构造/开始流之前落盘。
-    await this.checkpoint(record, 'request')
+    await this.checkpoint('request')
     const parts: string[] = []
     // present 与 action 只在对应的通道挂着时解析：目录与协议由同一个服务挂进系统
     // 提示词，没有它就没有协议文本，正文里也不该出现对应的块。两个拆分器串起来用，
@@ -1102,7 +1134,7 @@ class LoopDriver implements AgentDriver {
     // 真实路由取报告；预算也在这里按真实调用累加，失败尝试同样花了 token。
     // 计时来自注册表可注入的时钟，原样写进记录；没有事件的尝试只有 durationMs。
     // attempt 号按本步已记录的真实调用数递增，跨溢出重试连续。
-    const onAttempt = (report: LlmAttemptReport): void => {
+    const onAttempt = async (report: LlmAttemptReport): Promise<void> => {
       addBudgetUsage(binding.budget, report.usage)
       this.#attemptsRecorded += 1
       const errorFields = report.error === undefined
@@ -1114,7 +1146,7 @@ class LoopDriver implements AgentDriver {
             errorDetail: report.error.message,
           }
           : { error: `${report.error.code}: ${report.error.message}` }
-      record.append('assistant/attempt', {
+      await record.append('assistant/attempt', {
         step,
         attempt: this.#attemptsRecorded,
         provider: report.provider,
@@ -1180,6 +1212,99 @@ class LoopDriver implements AgentDriver {
       finishReason,
     }
   }
+}
+
+/**
+ * 从入队元数据里读本轮判定。
+ *
+ * 形状是调用方的契约：字段缺失或类型不对直接抛错，不补一条假判定，也不把
+ * 判不出来的那一轮写成「没判定」。
+ * @param metadata - 入队条目的不透明元数据。
+ * @returns 判定事实；没有 {@link MODE_DECISION_KEY} 时为 undefined。
+ */
+function decisionOf(metadata: Readonly<Record<string, unknown>> | undefined): ModeDecisionData | undefined {
+  const raw = metadata?.[MODE_DECISION_KEY]
+  if (raw === undefined) return undefined
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`${MODE_DECISION_KEY} metadata must be an object`)
+  }
+  const value = raw as Record<string, unknown>
+  /**
+   * 取一个必填的字符串字段。
+   * @param key - 字段名。
+   * @returns 该字段。
+   */
+  const required = (key: string): string => {
+    const field = value[key]
+    if (typeof field !== 'string' || field === '') {
+      throw new Error(`${MODE_DECISION_KEY}.${key} must be a non-empty string`)
+    }
+    return field
+  }
+  /**
+   * 取一个可选的字符串字段。
+   * @param key - 字段名。
+   * @returns 该字段；没写时为 undefined。
+   */
+  const optional = (key: string): string | undefined => value[key] === undefined ? undefined : required(key)
+  const mode = optional('mode')
+  const error = optional('error')
+  if (mode === undefined && error === undefined) {
+    throw new Error(`${MODE_DECISION_KEY} needs either a mode or an error`)
+  }
+  const provider = optional('provider')
+  const model = optional('model')
+  if ((provider === undefined) !== (model === undefined)) {
+    throw new Error(`${MODE_DECISION_KEY} carries provider and model together`)
+  }
+  const ms = value.ms
+  if (ms !== undefined && (typeof ms !== 'number' || !Number.isInteger(ms) || ms < 0)) {
+    throw new Error(`${MODE_DECISION_KEY}.ms must be a non-negative integer when present`)
+  }
+  const reason = optional('reason')
+  const usage = usageOf(value.usage)
+  const active = required('active')
+  const switchedFrom = optional('switchedFrom')
+  if (switchedFrom !== undefined && switchedFrom === active) {
+    throw new Error(`${MODE_DECISION_KEY}.switchedFrom must differ from the mode that is running`)
+  }
+  return {
+    ...(mode === undefined ? {} : { mode }),
+    active,
+    ...(switchedFrom === undefined ? {} : { switchedFrom }),
+    ...(provider === undefined ? {} : { provider }),
+    ...(model === undefined ? {} : { model }),
+    ...(reason === undefined ? {} : { reason }),
+    ...(ms === undefined ? {} : { ms }),
+    ...(usage === undefined ? {} : { usage }),
+    ...(error === undefined ? {} : { error }),
+  }
+}
+
+/**
+ * 读判定那次调用的 token 用量。
+ * @param raw - 元数据里的 `usage` 字段。
+ * @returns 用量；没写时为 undefined。
+ */
+function usageOf(raw: unknown): TokenUsage | undefined {
+  if (raw === undefined) return undefined
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`${MODE_DECISION_KEY}.usage must be an object`)
+  }
+  const value = raw as Record<string, unknown>
+  /**
+   * 取一个非负整数计数字段。
+   * @param key - 字段名。
+   * @returns 该计数。
+   */
+  const tokens = (key: string): number => {
+    const field = value[key]
+    if (typeof field !== 'number' || !Number.isInteger(field) || field < 0) {
+      throw new Error(`${MODE_DECISION_KEY}.usage.${key} must be a non-negative integer`)
+    }
+    return field
+  }
+  return { inputTokens: tokens('inputTokens'), outputTokens: tokens('outputTokens') }
 }
 
 /**

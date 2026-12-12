@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { createHarness } from '@new-harness/base'
 import { startWebHost } from '@new-harness/web'
 import { makeDistFixture } from './dist-fixture.ts'
+import { withJudgeStub } from './judge-stub.ts'
 
 // npm test 不构建 studio 壳，真实 Web host 只读这份最小产物。
 process.env.HARNESS_DIST = await makeDistFixture()
@@ -132,7 +133,7 @@ async function openHarness(input: {
       sessionId: input.sessionId,
       budget: input.budget,
       ...leanOptions,
-      llmFactory: llmFactoryFor(script, state),
+      llmFactory: withJudgeStub(llmFactoryFor(script, state)),
     })
   } catch (error) {
     if (createdHome) await rm(home, { recursive: true, force: true })
@@ -216,7 +217,7 @@ async function openWeb(script: readonly ScriptStep[]): Promise<WebFixture> {
       home,
       cwd,
       ...leanOptions,
-      llmFactory: llmFactoryFor(script, state),
+      llmFactory: withJudgeStub(llmFactoryFor(script, state)),
     })
   } catch (error) {
     await rm(home, { recursive: true, force: true })

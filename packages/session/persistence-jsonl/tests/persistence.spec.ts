@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { appendFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,7 +13,15 @@ import { Context } from 'cordis'
 import RecordStore from '@new-harness/record'
 import { brandString } from '@new-harness/brand'
 import type { RecordId } from '@new-harness/record'
-import SessionPersistence, { forkSession, listSessions, readSessionEvents, readSessionMeta, SESSION_FORMAT_VERSION } from '../src/index.ts'
+import SessionPersistence, {
+  forkSession,
+  listSessions,
+  readSessionEvents,
+  readSessionMeta,
+  SESSION_FORMAT_VERSION,
+  SessionCommitError,
+  SessionWriteConflictError,
+} from '../src/index.ts'
 
 /**
  * 建一个临时 home 与挂载了 records + persistence 的 context。
@@ -31,8 +39,8 @@ test('1) 写入后在新的 context 里恢复，消息与 seq 一致', async () 
   const first = await boot()
   const opened = await first.persistence.open()
   assert.equal(opened.created, true)
-  opened.record.append('user/message', { content: 'hello' })
-  opened.record.append('assistant/message', { content: 'hi' })
+  await opened.record.append('user/message', { content: 'hello' })
+  await opened.record.append('assistant/message', { content: 'hi' })
   const before = opened.record.deriveMessages()
   await first.persistence.flush()
   await first.ctx.fiber.dispose()
@@ -49,11 +57,11 @@ test('1) 写入后在新的 context 里恢复，消息与 seq 一致', async () 
 test('2) latest 与 list 按修改时间排序', async () => {
   const { ctx, persistence } = await boot()
   const older = await persistence.open('older')
-  older.record.append('user/message', { content: 'a' })
+  await older.record.append('user/message', { content: 'a' })
   await persistence.flush()
   await new Promise((resolve) => setTimeout(resolve, 5))
   const newer = await persistence.open('newer')
-  newer.record.append('user/message', { content: 'b' })
+  await newer.record.append('user/message', { content: 'b' })
   await persistence.flush()
 
   assert.equal(await persistence.latest(), 'newer')
@@ -64,7 +72,7 @@ test('2) latest 与 list 按修改时间排序', async () => {
 test('3) 文件末尾的半行被忽略，前面的 event 仍可恢复，且半行会被截掉', async () => {
   const first = await boot()
   const opened = await first.persistence.open('crash')
-  opened.record.append('user/message', { content: 'kept' })
+  await opened.record.append('user/message', { content: 'kept' })
   await first.persistence.flush()
   await first.ctx.fiber.dispose()
   await appendFile(join(first.home, 'sessions', 'crash.jsonl'), '{"seq":1,"type":"assistant/message"', 'utf8')
@@ -73,7 +81,7 @@ test('3) 文件末尾的半行被忽略，前面的 event 仍可恢复，且半�
   const restored = await second.persistence.open('crash')
   assert.equal(restored.record.seq, 1)
   assert.deepEqual(restored.record.deriveMessages(), [{ role: 'user', content: 'kept' }])
-  restored.record.append('user/message', { content: 'after' })
+  await restored.record.append('user/message', { content: 'after' })
   await second.persistence.flush()
   await second.ctx.fiber.dispose()
 
@@ -91,7 +99,7 @@ test('3) 文件末尾的半行被忽略，前面的 event 仍可恢复，且半�
 test('4) 写入的每行都是完整 JSON，header 带 record id', async () => {
   const { ctx, persistence, home } = await boot()
   const opened = await persistence.open('s1')
-  opened.record.append('user/message', { content: 'x' })
+  await opened.record.append('user/message', { content: 'x' })
   await persistence.flush()
   const text = await readFile(join(home, 'sessions', 's1.jsonl'), 'utf8')
   const lines = text.trim().split('\n')
@@ -111,11 +119,11 @@ test('4) 写入的每行都是完整 JSON，header 带 record id', async () => {
 test('5) listSessions 按时间倒序并带首条用户消息预览', async () => {
   const { ctx, persistence, home } = await boot()
   const older = await persistence.open('older')
-  older.record.append('user/message', { content: 'older question' })
+  await older.record.append('user/message', { content: 'older question' })
   await persistence.flush()
   await new Promise((resolve) => setTimeout(resolve, 5))
   const newer = await persistence.open('newer')
-  newer.record.append('user/message', { content: 'newer question with\nnewline' })
+  await newer.record.append('user/message', { content: 'newer question with\nnewline' })
   await persistence.flush()
 
   const sessions = await listSessions(home)
@@ -127,7 +135,7 @@ test('5) listSessions 按时间倒序并带首条用户消息预览', async () =
 test('6) setTitle 写进会话 header，列表使用该标题', async () => {
   const { ctx, persistence, home } = await boot()
   const opened = await persistence.open('titled')
-  opened.record.append('user/message', { content: 'question' })
+  await opened.record.append('user/message', { content: 'question' })
   await persistence.setTitle('titled', 'My Session')
   await persistence.flush()
 
@@ -140,14 +148,14 @@ test('6) setTitle 写进会话 header，列表使用该标题', async () => {
 test('7) fork 复制到轮次边界并写新标题', async () => {
   const { ctx, persistence, home } = await boot()
   const source = await persistence.open('source')
-  source.record.append('turn/start', { input: 'one' })
-  source.record.append('user/message', { content: 'one' })
-  source.record.append('assistant/message', { content: 'a1' })
-  source.record.append('turn/end', { steps: 1, outcome: 'completed' })
-  source.record.append('turn/start', { input: 'two' })
-  source.record.append('user/message', { content: 'two' })
-  source.record.append('assistant/message', { content: 'a2' })
-  source.record.append('turn/end', { steps: 1, outcome: 'completed' })
+  await source.record.append('turn/start', { input: 'one' })
+  await source.record.append('user/message', { content: 'one' })
+  await source.record.append('assistant/message', { content: 'a1' })
+  await source.record.append('turn/end', { steps: 1, outcome: 'completed' })
+  await source.record.append('turn/start', { input: 'two' })
+  await source.record.append('user/message', { content: 'two' })
+  await source.record.append('assistant/message', { content: 'a2' })
+  await source.record.append('turn/end', { steps: 1, outcome: 'completed' })
   await persistence.setTitle('source', 'Source')
   await persistence.flush()
 
@@ -184,27 +192,107 @@ test('8) 非当前格式版本直接失败，不迁移也不读旧旁路文件',
   await ctx.fiber.dispose()
 })
 
-test('9) 两个真实子进程并发更新 header 的不同字段都保留（跨进程锁）', async () => {
+test('9) 一个会话文件同一时刻只有一个写者：持有者活着时第二个进程打不开', async () => {
   const { ctx, persistence, home } = await boot()
-  const sessionId = (await persistence.open('concurrent')).sessionId
+  const opened = await persistence.open('exclusive')
+  await opened.record.append('user/message', { content: 'hello' })
+  await persistence.flush()
+
   const here = dirname(fileURLToPath(import.meta.url))
   const repoRoot = resolve(here, '..', '..', '..', '..')
-  const child = join(here, 'meta-child.ts')
+  const child = join(here, 'open-child.ts')
   const tsxCli = join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs')
-  const run = (field: string, value: string): Promise<number> => new Promise((resolveChild, reject) => {
-    const childProcess = spawn(process.execPath, [tsxCli, child, home, sessionId, field, value], {
+  const run = (): Promise<{ code: number; stdout: string }> => new Promise((resolveChild, reject) => {
+    const childProcess = spawn(process.execPath, [tsxCli, child, home, opened.sessionId], {
       cwd: repoRoot,
       windowsHide: true,
-      stdio: 'ignore',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    childProcess.stdout?.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8')
     })
     childProcess.on('error', reject)
-    childProcess.on('close', (code) => resolveChild(code ?? -1))
+    childProcess.on('close', (code) => resolveChild({ code: code ?? -1, stdout }))
   })
-  const [providerCode, modelCode] = await Promise.all([run('provider', 'p-concurrent'), run('model', 'm-concurrent')])
-  assert.equal(providerCode, 0)
-  assert.equal(modelCode, 0)
-  const meta = await readSessionMeta(home, sessionId)
-  assert.equal(meta.provider, 'p-concurrent')
-  assert.equal(meta.model, 'm-concurrent')
+
+  // 父进程持有租约：第二个进程必须当场失败，而不是各自从文件内容起编号。
+  const blocked = await run()
+  assert.equal(blocked.code, 1, `第二个进程应被拒绝：${blocked.stdout}`)
+  assert.match(blocked.stdout, /conflict/)
+
+  // 父进程释放之后才轮得到它；它读到的正是父进程已提交的全部事件。
   await ctx.fiber.dispose()
+  const allowed = await run()
+  assert.equal(allowed.code, 0, `租约释放后应能打开：${allowed.stdout}`)
+  assert.match(allowed.stdout, /events=1/)
+})
+
+test('9b) 同进程第二个实例打开同一个会话直接失败，交接才接得过去', async () => {
+  const { ctx, persistence, home } = await boot()
+  const opened = await persistence.open('handover')
+  await opened.record.append('user/message', { content: 'hello' })
+  await persistence.flush()
+
+  const second = await boot(home)
+  try {
+    await assert.rejects(
+      () => second.persistence.open('handover'),
+      (error: unknown) => error instanceof SessionWriteConflictError
+        && error.sessionId === 'handover'
+        && error.holderPid === process.pid,
+    )
+    // 交接：record 带着已提交的日志与 seq 过去，新持有者接着编号。
+    const adopted = await second.persistence.open('handover', { takeOver: persistence })
+    assert.equal(adopted.record, opened.record)
+    assert.equal(adopted.record.seq, 1)
+    const next = await adopted.record.append('assistant/message', { content: 'hi' })
+    assert.equal(next.seq, 1)
+    // 旧持有者不再写这个会话：写权已经交出去了。
+    await assert.rejects(() => persistence.updateMeta('handover', { title: 'x' }), /not held by this persistence/)
+  } finally {
+    await second.ctx.fiber.dispose()
+    await ctx.fiber.dispose()
+  }
+  const events = await readSessionEvents(home, 'handover')
+  assert.deepEqual(events.map((event) => event.seq), [0, 1])
+})
+test('10) 一次 append 失败：事件从未存在，文件逐字节不变，下一条复用同一个 seq', async () => {
+  const { ctx, persistence, home } = await boot()
+  const opened = await persistence.open()
+  await opened.record.append('user/message', { content: 'first' })
+  await persistence.flush()
+
+  const file = join(home, 'sessions', `${opened.sessionId}.jsonl`)
+  const before = await readFile(file)
+  const seqBefore = opened.record.seq
+  // 只读日志让追加失败：Windows 是 EPERM，POSIX（非 root）是 EACCES。
+  await chmod(file, 0o444)
+  await assert.rejects(
+    () => opened.record.append('user/message', { content: 'lost' }),
+    (error: unknown) => error instanceof SessionCommitError
+      && error.sessionId === opened.sessionId
+      && error.seq === seqBefore
+      // 消息里点名会话与 seq：没进文件的是哪一条，靠它定位。
+      && error.message.includes(opened.sessionId)
+      && error.message.includes(String(seqBefore)),
+  )
+  // 提交点前置：失败的那条从未存在——内存没推进，文件逐字节不变。
+  assert.equal(opened.record.seq, seqBefore)
+  assert.deepEqual(await readFile(file), before)
+
+  // 恢复可写后下一条复用同一个 seq：文件密排，没有洞。
+  await chmod(file, 0o666)
+  const next = await opened.record.append('user/message', { content: 'after' })
+  assert.equal(next.seq, seqBefore)
+  await persistence.flush()
+  const text = await readFile(file, 'utf8')
+  assert.match(text, /"after"/)
+  assert.equal(text.includes('"lost"'), false)
+  // 重新打开：密排校验通过，会话没有被打坏。先释放写权——同一时刻只有一个写者。
+  await ctx.fiber.dispose()
+  const reopened = await boot(home)
+  const restored = await reopened.persistence.open(opened.sessionId)
+  assert.equal(restored.record.seq, seqBefore + 1)
+  await reopened.ctx.fiber.dispose()
 })

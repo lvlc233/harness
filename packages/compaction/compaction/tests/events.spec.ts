@@ -33,21 +33,21 @@ test('C23b compaction 的替换事件类型集合 === record 的 REPLACEMENT_EVE
 
 test('事件身份：turn 计数与最近 step；未闭合 turn 判定', async () => {
   const ctx = await boot()
-  const record = ctx.records.create('evt-1' as RecordId)
+  const record = ctx.records.create({ kind: 'memory' }, 'evt-1' as RecordId)
   assert.equal(hasOpenTurn(record.events()), false)
-  record.append('turn/start', { input: 'hi' })
-  record.append('step/start', { index: 1 })
-  record.append('user/message', { content: 'hi' })
+  await record.append('turn/start', { input: 'hi' })
+  await record.append('step/start', { index: 1 })
+  await record.append('user/message', { content: 'hi' })
   assert.deepEqual(eventIdentity(record.events()), { turn: 1, step: 1 })
   assert.equal(hasOpenTurn(record.events()), true)
-  record.append('turn/end', { steps: 1, outcome: 'completed' })
+  await record.append('turn/end', { steps: 1, outcome: 'completed' })
   assert.equal(hasOpenTurn(record.events()), false)
 })
 
 test('header 路由与检查点锚点从日志读取', async () => {
   const ctx = await boot()
-  const record = ctx.records.create('evt-2' as RecordId)
-  record.append('request/header', {
+  const record = ctx.records.create({ kind: 'memory' }, 'evt-2' as RecordId)
+  await record.append('request/header', {
     step: 1,
     provider: 'p',
     model: 'm',
@@ -58,7 +58,7 @@ test('header 路由与检查点锚点从日志读取', async () => {
   assert.equal(header?.provider, 'p')
   assert.equal(header?.estimateTotal, 123)
 
-  record.append('compaction/checkpoint', {
+  await record.append('compaction/checkpoint', {
     replace: { startSeq: 0, endSeq: 0, message: { role: 'user', content: checkpointContent('s') } },
     trigger: 'manual',
     turn: 1,
@@ -76,14 +76,14 @@ test('header 路由与检查点锚点从日志读取', async () => {
 
 test('spanTools 只取有内容的快照，hash-only 快照被跳过', async () => {
   const ctx = await boot()
-  const record = ctx.records.create('evt-3' as RecordId)
+  const record = ctx.records.create({ kind: 'memory' }, 'evt-3' as RecordId)
   const tools = [{ name: 'read', description: 'read', parameters: { type: 'object' } }]
-  record.append('request/snapshot', {
+  await record.append('request/snapshot', {
     step: 1,
     hash: 'a',
     snapshot: { system: 's', injected: [], tools, context: { sections: [], variables: {} } },
   } as never)
-  record.append('request/snapshot', { step: 2, hash: 'a' } as never)
+  await record.append('request/snapshot', { step: 2, hash: 'a' } as never)
   assert.deepEqual(spanTools(record.events(), 2)?.tools, tools)
   assert.equal(spanTools(record.events(), 0)?.tools?.length, 1)
 })
@@ -96,14 +96,14 @@ test('检查点消息可识别：只有前缀匹配的 user 消息', () => {
 
 test('替换事件经 record 折叠后输出替换消息（prune 单事件替换）', async () => {
   const ctx = await boot()
-  const record = ctx.records.create('evt-4' as RecordId)
-  record.append('user/message', { content: 'prompt' })
-  record.append('assistant/message', {
+  const record = ctx.records.create({ kind: 'memory' }, 'evt-4' as RecordId)
+  await record.append('user/message', { content: 'prompt' })
+  await record.append('assistant/message', {
     content: '',
     toolCalls: [{ callId: cid('c1'), name: 'read', arguments: '{}' }],
   })
-  const result = record.append('tool/result', { callId: cid('c1'), content: 'long result' })
-  record.append('compaction/prune', {
+  const result = await record.append('tool/result', { callId: cid('c1'), content: 'long result' })
+  await record.append('compaction/prune', {
     replace: {
       startSeq: result.seq,
       endSeq: result.seq,

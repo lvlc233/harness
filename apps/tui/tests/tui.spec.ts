@@ -365,12 +365,13 @@ test('集成：同一批两个工具并行请求审批时按顺序排队应答',
   assert.equal(tui.disposeCount(), 1)
 })
 
-test('集成：plan-execute 的步数进度实时更新，结束后保留最终计数', async () => {
+test('集成：工具循环的步数进度实时更新，结束后保留最终计数', async () => {
   const tui = await startTui({
-    harnessMode: 'plan-execute',
-    mode: 'plan-execute',
+    mode: 'react',
+    withTool: true,
+    yes: true,
     replies: [
-      { chunks: ['1. read the note'] },
+      { toolCalls: [{ callId: 'call-1', name: 'needs_approval', arguments: '{}' }] },
       { chunks: ['The note says hello.'] },
     ],
   })
@@ -378,7 +379,7 @@ test('集成：plan-execute 的步数进度实时更新，结束后保留最终�
     await waitFor(() => tui.terminal.text().includes('no messages yet'), 'the first frame')
     // 还没跑过：不显示步号，只有静态身份（含 mode id）。
     assert.doesNotMatch(tui.terminal.lastFrame(), /step \d/)
-    assert.match(tui.terminal.lastFrame(), /mode plan-execute/)
+    assert.match(tui.terminal.lastFrame(), /mode react/)
 
     tui.terminal.type('hi\r')
     // 运行很快时中间帧会被下一帧覆盖，所以实时推进看已写出的帧序列，最终计数看末帧。
@@ -390,7 +391,7 @@ test('集成：plan-execute 的步数进度实时更新，结束后保留最终�
       () => `lastFrame:\n${tui.terminal.lastFrame()}`,
     )
     const frames = tui.terminal.text()
-    // plan 阶段与 execute 阶段各真的驱动过一帧。
+    // 工具调用那一步与收尾那一步各真的驱动过一帧。
     assert.match(frames, /step 1/)
     assert.match(frames, /step 2/)
     // 结束后末帧保留最后一次 step 的计数。

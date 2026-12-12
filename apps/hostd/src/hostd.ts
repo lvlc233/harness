@@ -28,6 +28,7 @@ import { resolveHarnessHome, sessionFile } from '@new-harness/home-paths'
 import { DEFAULT_PROFILE_NAME, loadBundles, loadProfile, profileDataHome, profileOverrides, resolveComposeRows, watchProfile } from '@new-harness/profile'
 import type { ResolvedProfile } from '@new-harness/profile'
 import { SelfModifyTool } from '@new-harness/tool-self-modify'
+import { expandSlashText, listCommandSummaries } from '@new-harness/command'
 import { createApprovalBroker, createHarnessApi, isLoopbackBindHost, isLoopbackHostHeader, isSameOriginRequest, isStateChangingMethod, LlmConfigError } from '@new-harness/host-api'
 import { CapabilityHostError, argsHashOf, createCapabilityDaemon, createCapabilityRuntime, createGestureStore, foldCapabilityEvents, loadCapabilities, publishCapabilityDaemon, unpublishCapabilityDaemon, validateActionArgs } from '@new-harness/capability-runtime'
 import type { CapabilityRuntime, GestureStore } from '@new-harness/capability-runtime'
@@ -37,15 +38,16 @@ import type { ContextPressurePayload, FilePayload, LlmConfigPayload, LlmConfigPr
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { searchSessions } from '@new-harness/session-query'
-import { forkSession, listSessions, readSessionMeta, writeSessionMeta } from '@new-harness/session-persistence-jsonl'
+import { forkSession, listSessions, readSessionMeta } from '@new-harness/session-persistence-jsonl'
 import { readTrace } from '@new-harness/session-trace'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import { measureContext } from '@new-harness/llm-token-meter'
-import { configError, systemMessage, userMessage } from '@new-harness/llm'
+import { configError } from '@new-harness/llm'
+import { sessionModelJudge } from '@new-harness/judge'
 import type { LlmModelInfo, LlmProviderConfig } from '@new-harness/llm'
 import { BUILTIN_PROVIDER_IDS, loadProviderConfig } from '@new-harness/bundle-core'
 import type { LlmProviderProtocol } from '@new-harness/bundle-core'
-import type { LlmDeploymentDefault } from '@new-harness/bundle-core'
+import type { LlmDeploymentDefault, LlmJudgeRoute } from '@new-harness/bundle-core'
 import { writeFileAtomic } from '@new-harness/atomic-write'
 import type { RecordEvent } from '@new-harness/record'
 
@@ -851,7 +853,7 @@ const SELF_ITERATION_CONTEXT = [
   '你是 Harness 产品里的 agent。',
   '在本产品里，“自我修改/自我迭代/自我优化/改产品自己”不是直接修改当前正在运行的源码，也不是热更新当前进程。',
   '它的真实路径是：用 self_modify 工具创建候选 worktree；子 agent 只能在候选里改；构建 candidate；用户 preview 后 keep 或 cancel。当前进程继续使用已加载的版本，直到 supervisor 切换 release。',
-  '如果 self_modify 不可用（例如 chat 模式没有工具面），要明确说明当前模式没有工具，并建议切到 react；不要把“自我修改”等同于编辑仓库源码。',
+  '如果 self_modify 在本次运行里不可用，要直接说明当前方式没有这个工具、因此无法发起修改，不要假装已经改过；不要把“自我修改”等同于编辑仓库源码。',
 ].join('\n')
 
 export function webHarnessOptions(
@@ -1061,7 +1063,7 @@ function canMountMode(harness: Harness, mode: AgentMode): boolean {
 /** 宿主用到的 LLM 注册表类型。 */
 type LlmService = Harness['ctx']['llm']
 
-/** `<home>/llm.json` 的当前格式：一条 provider 一个条目，条目里是已校验的字段；顶层可选部署默认模型。 */
+/** `<home>/llm.json` 的当前格式：一条 provider 一个条目，条目里是已校验的字段；顶层可选部署默认模型与判定者模型。 */
 interface LlmConfigDocument {
   /** 格式版本；写回时固定为当前版本。 */
   readonly schemaVersion: 1
@@ -1069,6 +1071,8 @@ interface LlmConfigDocument {
   readonly providers: Record<string, LlmProviderRecord>
   /** 部署默认模型；文件里没写或写坏时不出现。 */
   readonly default?: LlmDeploymentDefault
+  /** 判定者专用的模型路由；文件里没写或写坏时不出现。 */
+  readonly judge?: LlmJudgeRoute
 }
 
 /**
@@ -1221,6 +1225,7 @@ async function llmConfigSnapshot(input: {
     schemaVersion: 1,
     home: input.home,
     ...(loaded.default === undefined ? {} : { default: loaded.default }),
+    ...(loaded.judge === undefined ? {} : { judge: loaded.judge }),
     ...(input.selection.reasoningEffort === undefined
       ? { selection: { provider: input.selection.provider, model: input.selection.model } }
       : { selection: {
@@ -1261,6 +1266,7 @@ async function readLlmConfigDocument(home: string): Promise<LlmConfigDocument> {
       }),
     ),
     ...(loaded.default === undefined ? {} : { default: loaded.default }),
+    ...(loaded.judge === undefined ? {} : { judge: loaded.judge }),
   }
 }
 
@@ -1285,14 +1291,15 @@ async function writeLlmConfigDocument(home: string, document: LlmConfigDocument)
 /**
  * 保存模型配置：校验、落盘、让当前会话立即生效并刷新目录。
  *
- * 一次请求可以只改 provider 配置、只改部署默认模型，或两者一起改；先全部校验
- * 再落盘，任何校验失败都不动文件。`apiKey` 与 `apiKeyEnv` 互斥——写 key 会清掉
- * 已存的 `apiKeyEnv`，写环境变量名会清掉已存的 key，不给凭据留第二个来源；只改
- * `default` 时两个字段都不出现，provider 条目原样保留。
+ * 一次请求可以只改 provider 配置、只改部署默认模型、只改判定者模型，或任意组合；
+ * 先全部校验再落盘，任何校验失败都不动文件。`apiKey` 与 `apiKeyEnv` 互斥——写 key
+ * 会清掉已存的 `apiKeyEnv`，写环境变量名会清掉已存的 key，不给凭据留第二个来源；
+ * 只改路由时两个字段都不出现，provider 条目原样保留。
  *
  * 落盘成功后 provider 配置走 `ctx.llm.configure()` 立即生效并刷新模型目录；
- * `default` 走 `applyDefault`（由宿主把 route 与当前会话切过去），目录刷新失败
- * 不影响保存结果，原因进返回快照的 `catalogError`。
+ * `default` 走 `applyDefault`（由宿主把 route 与当前会话切过去）。`judge` 不立即
+ * 生效也不需要：判定每次发送现读文件，所以写下去等于下一条消息就换人判。目录
+ * 刷新失败不影响保存结果，原因进返回快照的 `catalogError`。
  * @param input - 注册表、home、当前会话选择读取器、默认模型应用器与请求体。
  * @returns 保存后的快照（与 GET 同形状）。
  */
@@ -1351,10 +1358,25 @@ async function saveLlmConfig(input: {
       })
     }
   }
+  let nextJudge = document.judge
+  if (input.update.judge !== undefined) {
+    if (input.update.judge === null) {
+      nextJudge = undefined
+    } else {
+      const known = input.llm.listProviders().some((entry) => entry.id === input.update.judge?.provider)
+      if (!known) throw new LlmConfigError(400, `unknown llm provider "${input.update.judge.provider}"`)
+      nextJudge = Object.freeze({
+        provider: input.update.judge.provider,
+        model: input.update.judge.model,
+      })
+    }
+  }
   await writeLlmConfigDocument(input.home, {
     schemaVersion: 1,
     providers,
     ...(nextDefault === undefined ? {} : { default: nextDefault }),
+    // 判定者路由就在这里改；没有人传时读-改-写原样带回，否则保存一次 provider 就把它删掉。
+    ...(nextJudge === undefined ? {} : { judge: nextJudge }),
   })
   if (input.update.provider !== undefined) {
     const applied = input.llm.configure(
@@ -1380,90 +1402,57 @@ async function saveLlmConfig(input: {
 }
 
 /**
- * 用当前会话的模型做一次模式路由：把一条用户消息（连同可选的最近对话）判给
- * 某个已定义的模式。
+ * 判一条用户消息该由哪个模式下一条接：调用判定层的那一次强制工具调用。
  *
- * 路由是一次真实的模型调用，不是关键词匹配；它不写会话记录，也不产生助手
- * 消息。候选集先按宿主能力过滤：当前 harness 挂不上工具面时，react 根本不进
- * 候选。模型回复里找不到候选集内的模式时直接报错，不默默回落。
+ * 判据只有一处：每个模式自己写的目录说明。这里不写“什么情况派给谁”的规则、
+ * 不做关键词短路、不解析自由文本——清单与答案形状都由判定层负责，失败抛出
+ * 带分类的错误，由调用方决定照常开工并写一行原因。
  *
- * 它只判模式。让状态上屏是 present 的事（模型在回复里发起），不在路由里，
- * 所以这里没有界面动作、动作表，也没有为了补 `ui` 字段的修复轮。
+ * 它只判模式。让状态上屏是 present 的事，不在判定里。
  * @param harness - 提供 LLM 与当前模型选择的 harness。
  * @param home - 数据根，模式文件所在目录。
  * @param message - 用户的新消息。
  * @param context - 客户端给的最近对话摘要；没有时只看新消息。
  * @returns 选中的模式与理由。
  */
-async function routeModeIntent(
+async function judgeModeIntent(
   harness: Harness,
   home: string,
   message: string,
   context?: string,
 ): Promise<ModeRouteResult> {
-  const modes = (await loadModes(home)).filter((mode) => canMountMode(harness, mode))
-  if (modes.length === 0) throw new Error('没有可路由的 Agent 模式')
-  // 产品自我迭代/改产品自己是明确需要工具面的动作；不让一次软路由把它判成闲聊。
-  // 只命中明确词，不把普通“自我介绍/优化解释”等误判成修改。
-  const selfIterationIntent = /自我修改|自我迭代|自我优化|改自己|改产品|改这个产品|改\s*harness\s*自己|改.*(标题|文案|界面)/i.test(message)
-  if (selfIterationIntent && modes.some((mode) => mode.id === 'react')) {
-    return { mode: 'react', reason: '自我迭代/改产品需要工具面；进入 react 后再决定候选与 keep' }
+  const modes = await loadModes(home)
+  if (modes.length === 0) throw new Error('没有可判定的 Agent 模式')
+  // 判定者有自己的模型就用它：判一句话不值得动主模型，主模型正在限流时也不该
+  // 连判定一起卡住。每次现读文件，改 `judge` 行不用重启；没配就复用会话当前模型。
+  const configured = (await readLlmConfigDocument(home)).judge
+  if (
+    configured !== undefined
+    && harness.ctx.llm.listProviders().every((provider) => provider.id !== configured.provider)
+  ) {
+    throw new Error(`判定者配置的 provider "${configured.provider}" 没有挂载`)
   }
-  const list = modes.map((mode) => `- ${mode.id}${mode.description === undefined ? '' : `：${mode.description}`}`).join('\n')
-  const system = [
-    '你是 Harness 的路由器，只判这条消息该由哪个 Agent 模式接。',
-    '可路由的 Agent 模式：',
-    list,
-    '规则：',
-    '1. 普通聊天/问答/解释 → chat；需要读文件、改工作区、执行命令或调用工具 → react；需要先给计划再执行 → plan-execute；用户明确要求某个自定义模式，或意图与某模式描述相符 → 对应模式。',
-    '2. 只要消息在问或要求“自我修改/自我迭代/自我优化/改产品自己/改这个产品/harness 自己”，且 react 可用，就选 react；这是产品自我迭代入口，不要按普通聊天处理。',
-    '3. 只能输出一行 JSON，字段固定为 mode 与 reason；不要 markdown、不要解释。',
-    '示例：',
-    '{"mode":"chat","reason":"普通问候"}',
-    '{"mode":"react","reason":"需要读文件"}',
-  ].join('\n')
-  const content = context === undefined
-    ? `新消息：${message}`
-    : `最近对话：\n${context}\n\n新消息：${message}`
-  const selection = harness.modelSelection
-  const route = { provider: selection.provider, model: selection.model }
-  // 路由是一次分类，不是一次深思：模型声明了推理档位时按端点声明的顺序取最浅
-  // 的一档，预算只留「一行 JSON 加少量推理」。不压深度时，推理模型会把整份预算
-  // 花在推理上，正文为空、结束原因 length——那不是模型没能力，是请求问错了深度。
-  const lowest = harness.ctx.llm.resolveModel(route)?.reasoningEfforts?.[0]
-  const reply = await harness.ctx.llm.call({
-    route,
-    messages: [systemMessage(system), userMessage(content)],
-    maxTokens: 512,
-    temperature: 0,
-    ...(lowest === undefined ? {} : { reasoningEffort: lowest.id }),
+  const judge = sessionModelJudge({
+    llm: harness.ctx.llm,
+    route: () => configured ?? ({
+      provider: harness.modelSelection.provider,
+      model: harness.modelSelection.model,
+    }),
   })
-  const text = reply.text.trim()
-  if (text === '') {
-    const spent = reply.usage === undefined ? '' : `，输出 ${reply.usage.outputTokens} tokens`
-    throw new Error(
-      `模式路由没有拿到正文：${selection.model} 结束原因为 ${reply.finishReason}${spent}；换一个能给出内容的模型再发这条消息`,
-    )
-  }
-  const ids = modes.map((mode) => mode.id)
-  const json = text.match(/\{[\s\S]*\}/)
-  if (json === null) throw new Error(`模式路由没有返回 JSON（模型回复：${text.slice(0, 120)}）`)
-  let parsed: Record<string, unknown>
-  try {
-    parsed = JSON.parse(json[0]) as Record<string, unknown>
-  } catch {
-    throw new Error(`模式路由返回的 JSON 解析失败（模型回复：${text.slice(0, 120)}）`)
-  }
-  const selected = typeof parsed.mode === 'string' && ids.includes(parsed.mode) ? parsed.mode : undefined
-  if (selected === undefined) {
-    throw new Error(`模式路由没有给出已知模式（模型回复：${text.slice(0, 120)}）`)
-  }
-  const reason = typeof parsed.reason === 'string' && parsed.reason.trim() !== ''
-    ? parsed.reason.trim()
-    : undefined
+  const verdict = await judge.decide({
+    message,
+    ...(context === undefined
+      ? {}
+      : { recent: context.split('\n').map((line) => line.trim()).filter((line) => line !== '') }),
+    modes: modes.map((mode) => ({ id: mode.id, description: mode.description ?? '' })),
+  })
   return {
-    mode: selected,
-    ...(reason === undefined ? {} : { reason }),
+    mode: verdict.mode,
+    ...(verdict.reason === undefined ? {} : { reason: verdict.reason }),
+    provider: verdict.provider,
+    model: verdict.model,
+    ms: verdict.ms,
+    ...(verdict.usage === undefined ? {} : { usage: verdict.usage }),
   }
 }
 
@@ -1609,7 +1598,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     },
   }
   const build = async (
-    target: { sessionId?: string; mode?: string; deferModeMeta?: boolean },
+    target: { sessionId?: string; mode?: string; deferModeMeta?: boolean; takeOverFrom?: Harness },
     source: HarnessOptions = baseOptions,
   ): Promise<Harness> => {
     let sessionId: string | undefined
@@ -1622,20 +1611,18 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
           cwd: request.cwd,
           ...(sessionId === undefined ? {} : { sessionId }),
         }))
-    // 计划评审复用同一条审批通道：SSE `approval` 事件 + `POST /api/approval`。
-    // 没有浏览器连接时挂起直到超时，超时按拒绝处理（计划保持激活）。
-    const reviewPlan = options.reviewPlan ?? (async (request: { plan: string }) => ({
-      approved: options.yes === true
-        ? true
-        : await approvalBroker.askPlan({
-          plan: request.plan,
-          ...(sessionId === undefined ? {} : { sessionId }),
-        }),
-    }))
     // 入口显式 route 缺席时把 llm.json 的部署默认模型折进显式层：它和 CLI 的
-    // settings.json 默认同层，恢复会话时也以本次配置为准。没有 default 时原样
-    // 交给 profile 行与 createHarness 缺省。
-    const sourceRoute = source.route === undefined && deploymentDefault !== undefined
+    // settings.json 默认同层。没有 default 时原样交给 profile 行与 createHarness 缺省。
+    //
+    // 但已存在的会话在会话头里记着自己选的模型，那一次选择比“部署默认”更具体：
+    // 重建（换做法、恢复）时不能拿默认把它盖掉。否则换一次做法就把用户选的模型
+    // 换成默认那一台——看起来像“换做法顺带换了模型”，实际是缺省顶掉了选择。
+    // 所以只有新会话、或会话头里没记过模型时，才折入部署默认。
+    const carried = target.sessionId === undefined
+      ? undefined
+      : await readSessionMeta(dataHome, target.sessionId).catch(() => undefined)
+    const sessionOwnsModel = carried?.provider !== undefined && carried.model !== undefined
+    const sourceRoute = source.route === undefined && deploymentDefault !== undefined && !sessionOwnsModel
       ? { ...source, route: deploymentDefault }
       : source
     const harnessOptions = webHarnessOptions(resolvedProfile, sourceRoute, target, { cwd, home: dataHome })
@@ -1645,8 +1632,8 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         .filter((part): part is string => typeof part === 'string' && part !== '')
         .join('\n\n'),
       approve,
-      reviewPlan,
       ...(target.deferModeMeta === true ? { deferModeMeta: true } : {}),
+      ...(target.takeOverFrom === undefined ? {} : { takeOverFrom: target.takeOverFrom }),
     })
     for (const warning of harness.composeWarnings) process.stderr.write(`profile: ${warning}\n`)
     // 模型可发起的动作通道：目录由能力清单现读、进系统提示词；正文里的
@@ -1760,14 +1747,30 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     if (closing) return
     const previous = sessionHost
     const activeId = previous.sessionId
+    // 重建要接同一个已打开的会话：写权由旧 harness 显式交接过来。两个写者各自从
+    // 文件内容起编号会造出重复 seq，事后无法分辨谁对谁错。
+    const previousHarness = activeId === undefined ? undefined : previous.get(activeId)
     let rebuilt: Harness
     try {
-      rebuilt = await build(activeId === undefined ? {} : { sessionId: activeId })
+      rebuilt = await build(
+        activeId === undefined
+          ? {}
+          : { sessionId: activeId, ...(previousHarness === undefined ? {} : { takeOverFrom: previousHarness }) },
+      )
     } catch (error) {
       noteReloadFailure('harness rebuild failed', error)
       return
     }
     if (closing) {
+      // 关闭发生在重建之后：写权已经交出去，必须先交回，否则旧 harness 剩下的
+      // record 再也写不进这个会话。
+      if (previousHarness !== undefined) {
+        try {
+          await rebuilt.ctx.sessionPersistence.handOver(activeId!, previousHarness.ctx.sessionPersistence)
+        } catch (error) {
+          noteReloadFailure('harness hand-back failed', error)
+        }
+      }
       await rebuilt.dispose()
       return
     }
@@ -1832,7 +1835,8 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       if (harness === undefined) throw new Error(`session "${sessionId}" is not open`)
       if (mode === null) {
         // 显式 undefined 让 header 合并时删掉这个键；pinnedMode 因此被清空。
-        await writeSessionMeta(dataHome, sessionId, { pinnedMode: undefined })
+        // header 改写走持有写权的那一个实例：会话文件同一时刻只有一个写者。
+        await harness.ctx.sessionPersistence.updateMeta(sessionId, { pinnedMode: undefined })
         return {}
       }
       if (mode !== harness.mode.id) {
@@ -1841,7 +1845,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
           `pinning "${mode}" is a mode switch; POST /api/session/mode with {"mode":"${mode}"} instead`,
         )
       }
-      await writeSessionMeta(dataHome, sessionId, { pinnedMode: mode })
+      await harness.ctx.sessionPersistence.updateMeta(sessionId, { pinnedMode: mode })
       return { pinnedMode: mode }
     },
     listSessions: async () => {
@@ -1906,8 +1910,9 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         },
         commit: async (staged) => {
           // 只有用户显式换方式才写 pin（“我定的方式”）；路由器自动切不写。
-          // mode 与 pin 在同一次 writeSessionMeta 里落盘，重载后不会只生效一半。
-          await writeSessionMeta(dataHome, sessionId, {
+          // mode 与 pin 在同一次 header 合并里落盘，重载后不会只生效一半。
+          // 写的是 staging：写权在阶段 1 已经交到它手里，旧 harness 此刻不再持有。
+          await staged.ctx.sessionPersistence.updateMeta(sessionId, {
             mode: staged.mode.id,
             ...(switchOptions.pin ? { pinnedMode: staged.mode.id } : {}),
           })
@@ -1925,7 +1930,11 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     routeMode: async (sessionId, message, context) => {
       const harness = sessionHost.get(sessionId)
       if (harness === undefined) throw new Error(`session "${sessionId}" is not open`)
-      return await routeModeIntent(harness, dataHome, message, context)
+      // 用户亲手固定过做法就不再判：那是他明的选择，判一次只会把它改掉。
+      // 没有判定，因此这一轮也不留判定行。
+      const meta = await readSessionMeta(dataHome, sessionId)
+      if (meta.pinnedMode !== undefined) return undefined
+      return await judgeModeIntent(harness, dataHome, message, context)
     },
     clearSessions: async () => {
       // 先建好新的空会话，再释放旧 host 与删除旧记录；新会话不在待删列表里。
@@ -2001,7 +2010,6 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         // 存储健康没有独立探测，不在这里伪造。
         accepting: !closing,
         closing,
-        plan: sessionHost.active.planning,
         ...(context === undefined ? {} : { context }),
       }
     },
@@ -2043,6 +2051,10 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       update,
     }),
     usage: () => usageOf(sessionHost.active.record.events(), dataHome, sessionHost.active.sessionId),
+    // 斜杠命令：清单给输入框的 `/` 菜单，展开在消息入口做一次（host-api 统一调）。
+    // 两者都每次现读 `<home>/commands`：往里放一个 md 立刻生效，不用重启进程。
+    commands: async () => ({ schemaVersion: 1, commands: await listCommandSummaries(dataHome) }),
+    expandSlashCommand: (text) => expandSlashText(dataHome, text),
     tree: (path) => listDirectory(cwd, path),
     file: (path) => readTextFile(cwd, path),
   })

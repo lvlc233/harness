@@ -96,13 +96,6 @@ export interface SessionMeta {
   /** 父会话 id；subagent 子会话使用。 */
   readonly parent?: string
   /**
-   * 计划是否激活。
-   *
-   * 会话级状态：`Harness.setPlanning()` 写回这里，恢复与 fork 都带着它。只在
-   * 会话进入过计划后出现；`false` 表示主动退出过。
-   */
-  readonly plan?: boolean
-  /**
    * 会话级 token 预算。
    *
    * 只在用户/宿主显式设置后出现；恢复与 fork 都带着它。判断语义见
@@ -130,6 +123,15 @@ export interface OpenSessionOptions {
    * 一个同 id 的空会话。命名新会话（不给 resume）不要打开它。
    */
   readonly mustExist?: boolean
+  /**
+   * 从本进程内的另一个持久化服务接管这个会话的写权。
+   *
+   * 一个会话文件同一时刻只有一个写者（编号权唯一）。默认情况下第二个实例
+   * `open()` 同一个 id 直接失败；重建 harness（重载 profile、切换模式）要接同一个
+   * 会话时显式给出上一个持有者，交接在它的串行链排空之后发生，record 带着已提交
+   * 的日志与 seq 一起过去，不重建、不重新编号。
+   */
+  readonly takeOver?: SessionPersistenceService
 }
 
 // 悬空工具调用的修复实现在 record 包：loop 与持久化后端共用同一份语义。
@@ -154,6 +156,18 @@ export abstract class SessionPersistenceService extends Service {
    * @returns 打开的会话。
    */
   abstract open(sessionId?: string, options?: OpenSessionOptions): Promise<OpenedSession>
+
+  /**
+   * 把一个会话的写权交给本进程内的另一个持久化服务。
+   *
+   * 交接排在串行链上：此前入队的提交全部走完之后才换归属，此后本服务不再写这个
+   * 会话（`updateMeta` / `setTitle` 对它报错），也交出它在本服务里登记的 record。
+   * 跨进程的文件租约不动——同进程交接 pid 相同。
+   * @param sessionId - 要交出的会话 id。
+   * @param to - 接收写权的服务；必须是同一种后端的另一个实例。
+   * @returns 交接完成时 resolve。
+   */
+  abstract handOver(sessionId: string, to: SessionPersistenceService): Promise<void>
 
   /**
    * 设置会话显示标题。

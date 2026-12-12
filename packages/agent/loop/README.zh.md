@@ -244,7 +244,7 @@ driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来�
 2. **每个顶层工具正文前**：`tools.execute()` 在运行一条调用前调用 `onStart`，loop 在那里追加 `tool/call { callId, name }` 并 flush。带 `toolCalls` 的 `assistant/message` 与第一条 `tool/call` 因此一起在同一次 flush 落盘，之后每个工具正文都有自己的 `tool/call` 先落盘（嵌套工具复用外层检查点）；
 3. **下一步前**：每个 step 构造下一个请求之前，先把上一步的响应与结果落盘。
 
-flush 失败是失败关闭：写一条 `checkpoint/failed { barrier, error }`，本轮以失败收场，**不**发模型请求、**不**执行工具、**不**开始下一步。没有挂持久化服务时检查点是 no-op。
+flush 失败是失败关闭：本轮以失败收场，**不**发模型请求、**不**执行工具、**不**开始下一步。失败**不写 `checkpoint/failed`**：提交点已经在 `append()` 上，失败当场抛出、堆栈就是现场，为一个不可能落盘的失败留痕没有意义（旧日志里的该事件仍可读）。没有挂持久化服务时检查点是 no-op。
 
 检查点保证的是「已经写进 record 的工作不会丢」，不是「外部副作用恰好一次」。因为 `tool/call` 在正文运行前落盘，恢复能分清两种情况：有 `tool/call` 的中断调用可能已经执行，`repairDanglingToolCalls()` 会追加一条 `TOOL_OUTCOME_UNKNOWN:` 的 `tool/result`（`isError: true`：派生历史不把调用当成功、replay 不重放副作用、也不会自动重试，重试前要核实副作用）；没有 `tool/call` 的调用从未开始，修复结果以 `TOOL_NOT_STARTED:` 开头，可以安全重试。开始新一轮前（以及持久化后端 `open()` 时）loop 会做这次修复；已有结果的调用不动。未完成的 assistant 流是瞬态，不在检查点范围内。
 

@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/action` 拥有「模型在轮内发起一个能力动作」的通道。模型在回复里写 `<action>{"action":"<id>","args":{…}}</action>`；loop 把块从可见正文里剥掉，交给 `ctx.action`。服务检查四件事——动作存在、`authority` 含 `model`、不需要用户确认、参数满足 input schema——然后通过宿主的能力运行时执行。成功与失败都写成一条记录事件（`action/result` / `action/failed`），对话里因此始终能看到发生了什么。
+`@new-harness/action` 拥有「模型在轮内发起一个能力动作」的通道。模型在回复里写 `<action>{"action":"<id>","args":{…}}</action>`；loop 把块从可见正文里剥掉，交给 `ctx.action`。服务检查四件事——动作存在、`authority` 含 `model`、不需要用户确认、参数满足 input schema——然后通过宿主的能力运行时执行。执行之前先提交一条 `action/started`（外部副作用不可回滚，触发它的那条事件必须先成立），成功与失败各写成一条记录事件（`action/result` / `action/failed`），对话里因此始终能看到发生了什么；恢复时看到 `action/started` 却没有结果，就知道这次执行的结果未知。
 
 它不注册工具，所以每种组织方式都能用，包括根本没有工具面的 `single`（chat）。它从不替模型确认：需要确认的动作在执行之前就被拒绝，并留一条可见的失败说明。
 
@@ -46,7 +46,7 @@ const off = mountAction(ctx, { host })
 
 **提示词。** 名为 `action` 的 context hook（`order: 61`）在每次组装时把目录与协议规则追加到 system prompt，chat 与工具循环看到的是同一份目录。文本明确告诉模型：结果只出现在宿主的执行记录里，正文不要复述或猜测结果。
 
-**执行。** 协议不合法、动作不存在、动作不能由模型发起、动作需要用户确认、参数不满足 schema、或宿主执行抛出时，`accept(record, payload)` 写 `action/failed`；否则等 `host.execute(recordId, actionId, args)` 完成，写 `action/result`，内容是 `{ action, title, args, receipt?, result? }`。两者都是普通 record 事件：replay 与 resume 读它们，它们不投影进模型可见历史。
+**执行。** 协议不合法、动作不存在、动作不能由模型发起、动作需要用户确认、参数不满足 schema、或宿主执行抛出时，`accept(record, payload)` 写 `action/failed`；否则先提交 `action/started`，再等 `host.execute(recordId, actionId, args)` 完成，写 `action/result`，内容是 `{ action, title, args, receipt?, result? }`。`action/started` 提交失败时动作不执行，直接上抛——不能把它当成执行失败写进 `action/failed`。两者都是普通 record 事件：replay 与 resume 读它们，它们不投影进模型可见历史。
 
 **拆分。** `ActionSplitter.push()` 只返回可以显示的文本；它把末尾可能是 `<action>` 开头的一部分留在缓冲里，块内内容从不流出。`flush()` 交出剩余正文，未闭合的块变成协议失败，而不是可见文本。
 

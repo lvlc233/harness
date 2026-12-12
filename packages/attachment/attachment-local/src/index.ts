@@ -78,6 +78,9 @@ export class LocalAttachmentService extends AttachmentService {
 
   private readonly home: string
   private readonly directory: string
+
+  /** 文件字节所在目录；文件工具按它做只读边界。 */
+  readonly fileDirectory: string
   /** 已写字节的缓存；首次写入或读取前按目录扫描一次，写入成功后累加。 */
   private cachedTotalBytes: number | undefined
   /** 启动清理；首次写入前等它结束，避免误删刚写入的附件。 */
@@ -91,6 +94,7 @@ export class LocalAttachmentService extends AttachmentService {
     super(ctx, options.maxBytes, options.maxFileBytes)
     this.home = options.home
     this.directory = join(this.home, 'attachments')
+    this.fileDirectory = this.directory
     this.maxTotalBytes = options.maxTotalBytes ?? DEFAULT_MAX_TOTAL_ATTACHMENT_BYTES
     this.startupGc = options.gcOnStart === true
       ? this.gc().then(() => undefined).catch(() => undefined)
@@ -158,7 +162,7 @@ export class LocalAttachmentService extends AttachmentService {
    */
   protected async storeFile(ref: FileAttachmentRef, bytes: Uint8Array): Promise<void> {
     if (this.startupGc !== undefined) await this.startupGc
-    await this.writeOnce(this.pathOfFile(ref), ref.sha256, bytes)
+    await this.writeOnce(ref.path, ref.sha256, bytes)
   }
 
   /**
@@ -177,7 +181,7 @@ export class LocalAttachmentService extends AttachmentService {
    * @returns MIME 与 base64 字节。
    */
   async readFile(ref: FileAttachmentRef): Promise<StoredFile> {
-    const data = await this.readVerified(this.pathOfFile(ref), ref.sha256)
+    const data = await this.readVerified(ref.path, ref.sha256)
     return { mediaType: ref.mediaType, data }
   }
 
@@ -206,11 +210,11 @@ export class LocalAttachmentService extends AttachmentService {
   }
 
   /**
-   * 由文件引用推出存储路径；mediaType 非法时抛错。
-   * @param ref - 文件引用。
+   * 由文件身份推出存储路径；mediaType 非法时抛错。
+   * @param ref - 除 `path` 之外的文件身份。
    * @returns 绝对文件路径。
    */
-  private pathOfFile(ref: FileAttachmentRef): string {
+  fileLocation(ref: Omit<FileAttachmentRef, 'path'>): string {
     return join(this.directory, `${refSha256(ref)}${fileExtension(ref.mediaType)}`)
   }
 

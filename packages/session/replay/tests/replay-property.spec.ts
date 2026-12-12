@@ -26,7 +26,7 @@ import ToolRegistry from '@new-harness/tools'
 import { AgentLoop, replayRequests } from '@new-harness/loop'
 import type { LoopBinding } from '@new-harness/loop'
 import { REACT_MODE } from '@new-harness/mode'
-import { AttachmentService } from '@new-harness/attachment'
+import { AttachmentService, fileExtension } from '@new-harness/attachment'
 import type { FileAttachmentRef, ImageAttachmentRef, StoredImage } from '@new-harness/attachment'
 import SessionPersistence, { readSessionEvents } from '@new-harness/session-persistence-jsonl'
 import { verifySession } from '../src/index.ts'
@@ -52,6 +52,17 @@ class MemoryAttachments extends AttachmentService {
 
   constructor(ctx: Context) {
     super(ctx)
+  }
+
+  /** 内存 provider 不落盘；目录只用来让引用里的路径有来源。 */
+  readonly fileDirectory = '/home/attachments'
+
+  /**
+   * @param ref - 除 `path` 之外的文件身份。
+   * @returns 与 `storeFile()` 同源的绝对路径。
+   */
+  fileLocation(ref: Omit<FileAttachmentRef, 'path'>): string {
+    return `${this.fileDirectory}/${ref.sha256}${fileExtension(ref.mediaType)}`
   }
 
   protected async store(_ref: ImageAttachmentRef, _data: Uint8Array): Promise<void> {}
@@ -166,10 +177,13 @@ function scenarioOf(seed: number): Scenario {
  * @param record - 目标 record。
  * @param route - 摘要路由，只写进事件身份。
  */
-function appendCheckpoint(record: RecordLog, route: { readonly provider: string; readonly model: string }): void {
+async function appendCheckpoint(
+  record: RecordLog,
+  route: { readonly provider: string; readonly model: string },
+): Promise<void> {
   const events = record.events()
   const endSeq = events.at(-1)!.seq
-  record.append('compaction/checkpoint', {
+  await record.append('compaction/checkpoint', {
     replace: { startSeq: 0, endSeq, message: { role: 'user', content: '[上下文检查点] 早前历史已压缩' } },
     trigger: 'pressure',
     turn: 1,
@@ -195,7 +209,14 @@ function fixturesFor(seed: number): Fixtures {
     const hex = ((seed * 16 + index + 1) % 0xffff).toString(16).padStart(64, '0')
     images.push({ id: hex, mediaType: 'image/png', size: 4 + index, sha256: hex, name: `s${seed}-${index}.png`, width: 512, height: 512 })
     const fileHex = ((seed * 16 + index + 9) % 0xffff).toString(16).padStart(64, '0')
-    files.push({ id: fileHex, mediaType: 'text/plain', size: 5, sha256: fileHex, name: `s${seed}-${index}.txt` })
+    files.push({
+      id: fileHex,
+      mediaType: 'text/plain',
+      size: 5,
+      sha256: fileHex,
+      name: `s${seed}-${index}.txt`,
+      path: `/home/attachments/${fileHex}.txt`,
+    })
   }
   return { images, files }
 }
@@ -300,7 +321,7 @@ test('replay 性质：30 条随机会话的请求可深等重建，失败步只�
           if (scenario.compact && index === 1) {
             const record = app.ctx.records.get(app.recordId)
             assert.ok(record !== undefined)
-            appendCheckpoint(record, ROUTE)
+            await appendCheckpoint(record, ROUTE)
             sawCompact = true
           }
           sawImage ||= turns[index]!.sawImage

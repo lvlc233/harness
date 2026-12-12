@@ -49,7 +49,7 @@ await withFileLock('/home/u/.harness/plugins.json', { waitMs: 2_000 }, async () 
 
 `withFileLock` 用 `open(lockPath, 'wx', 0o600)` 原子创建锁并写入当前 PID。竞争（`EEXIST`；Windows 上确认锁文件存在的 `EPERM`）按指数退避（上限 250ms）等待，到 `waitMs` 抛 `file lock timeout ... (held by pid N)`。
 
-只有一种接管：读到形状正确、且 `process.kill(pid, 0)` 返回 `ESRCH` 的 PID 时，重新读一次锁确认记录未变、再探测一次仍是死进程，才 `unlink` 锁并立即重试。记录为空/损坏、PID 是自己、PID 存活或 `EPERM`（存在但不可探测）都只等待，不删除。释放时再读一次内容，只有仍是自己的 PID 才删除，避免误删后继者的锁。
+只有一种接管：读到形状正确、且 `process.kill(pid, 0)` 返回 `ESRCH` 的 PID 时，重新读一次锁确认记录未变、再探测一次仍是死进程，才 `unlink` 锁并立即重试。记录为空/损坏、PID 是自己、PID 存活或 `EPERM`（存在但不可探测）都只等待，不删除。释放时再读一次内容，只有仍是自己的 PID 才删除，避免误删后继者的锁。释放与接管的 `unlink` 失败都会抛（接管路径抛 `stale file lock removal failed`，指出持有者 PID 已不在）：锁留在盘上而持有者又活着时，之后任何进程都会当成活锁等到超时，把它吞掉等于把这个目录永久锁死。`fn` 抛错且释放也失败时抛 `AggregateError`，两个原因都在。
 
 ## Further Exploration
 

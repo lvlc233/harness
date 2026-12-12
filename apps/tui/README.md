@@ -98,7 +98,7 @@ and then shuts the host down.
 | `--cwd <dir>` | working directory for tools |
 | `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default` |
 | `--session <id>` | open or create that session |
-| `--mode <id>` | Agent mode id for a new session: built-in `chat` / `react` / `plan-execute` or `<home>/modes/<id>.md`; without it the `modes use` default applies, then the built-in `react` |
+| `--mode <id>` | Agent mode id for a new session: built-in `chat` / `react` or `<home>/modes/<id>.md`; without it the `modes use` default applies, then the built-in `react` |
 | `--resume` | resume the most recently updated session |
 | `--yes` | auto-allow shell approvals (no prompt) |
 | `--help`, `-h` | print usage and exit 0 |
@@ -183,7 +183,7 @@ covers key parsing, the non-TTY `enter()` error and the CRLF/CSI handling in
 the settings/profile route precedence; `tests/tui.spec.ts` drives the real
 assembly with a scripted LLM provider and `FakeTerminal`, asserting streamed
 text, a tool card, the approval round trip (including queued parallel requests),
-a `plan-execute` run whose step progress updates per real `step/start` and
+a `react` run whose step progress updates per real `step/start` and
 stays on screen after the turn, and a header carrying the mode id with no
 node/phase vocabulary anywhere in the frame, exactly one dispose and one terminal restore. No
 test needs a TTY or the network.

@@ -80,7 +80,6 @@ async function boot(): Promise<Host> {
       accepting: true,
       closing: false,
       storageHealthy: true,
-      plan: active.planning,
     }),
   })
   const server: Server = createServer((request, response) => { void api.handle(request, response) })

@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import type { ProviderFactory } from '@new-harness/llm'
 import { startWebHost } from '../src/server.ts'
 import { makeDistFixture } from './dist-fixture.ts'
+import { withJudgeStub } from './judge-stub.ts'
 
 // 测试不构建 studio 壳：用夹具产物让 host 有页面可服务。
 process.env.HARNESS_DIST = await makeDistFixture()
@@ -120,7 +121,7 @@ function toolThenText(command: string): ProviderFactory {
 
 test('1) 真实 HTTP：tool 与 tool-result 由 run_command 触发', async () => {
   const { cwd, home } = await tempDirs()
-  const host = await startWebHost({ port: 0, cwd, home, yes: true, llmFactory: toolThenText('echo approved') })
+  const host = await startWebHost({ port: 0, cwd, home, yes: true, llmFactory: withJudgeStub(toolThenText('echo approved')) })
   try {
     const response = await fetch(`${host.url}/api/chat`, {
       method: 'POST',
@@ -151,7 +152,7 @@ test('1) 真实 HTTP：tool 与 tool-result 由 run_command 触发', async () =>
 
 test('2) 真实 HTTP：approval 事件 + POST /api/approval 真实批准后工具执行', async () => {
   const { cwd, home } = await tempDirs()
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: toolThenText('echo approved-by-user') })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(toolThenText('echo approved-by-user')) })
   try {
     const response = await fetch(`${host.url}/api/chat`, {
       method: 'POST',
@@ -191,7 +192,7 @@ test('2) 真实 HTTP：approval 事件 + POST /api/approval 真实批准后工�
 test('3) 真实 HTTP：拒绝命令后工具结果是 isError，且副作用没有发生', async () => {
   const { cwd, home } = await tempDirs()
   const marker = join(cwd, 'marker')
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: toolThenText('echo x > marker') })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(toolThenText('echo x > marker')) })
   try {
     const response = await fetch(`${host.url}/api/chat`, {
       method: 'POST',
@@ -242,7 +243,7 @@ test('4) 真实 HTTP：provider 失败走 SSE error，不改成 4xx/5xx', async 
       throw new Error('provider boom')
     },
   })
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: failing })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(failing) })
   try {
     const response = await fetch(`${host.url}/api/chat`, {
       method: 'POST',

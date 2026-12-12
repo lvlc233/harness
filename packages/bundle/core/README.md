@@ -53,7 +53,6 @@ Rows, in mount order:
 | `tool-policy` | `guard` on the tool registry |
 | `agent` | `AgentRegistry` (`ctx.agents`) |
 | `agent-loop` | `AgentLoop` |
-| `planning` | `PlanningService` (`ctx.planning`): registers/removes the plan policy section and declares `exit_plan`; `createHarness()` attaches it after the session opens |
 | `llm-providers` | the built-in descriptors, the endpoint instances declared in `<home>/llm.json`, and that file's per-provider config; each `policy` is applied through `configure()`, warnings land in `state.llmWarnings` |
 
 ## Understand the implementation
@@ -65,22 +64,6 @@ The order is the dependency order, and it also reproduces the mount order of the
 `session` does not open the session: it leaves the id in `state.requestedSession`. Opening, creating the agent, and mounting the post-session rows are the entrance's (`@new-harness/base`) job, which keeps `composeHarness()` free of a record dependency and lets the Web host decide when a session starts.
 
 `state.sessionModel` is an extra field the `session` row fills: when an existing session is restored and the entry/configuration surface has no explicit `route`, the header's provider/model/reasoningEffort is a more specific layer than profile, and `@new-harness/base` uses it to build the mutable `selection` on the loop binding (the runtime switch entry point). An explicit `route` leaves it empty — this run's explicit intent wins and the saved selection does not participate.
-
-### Planning (the `planning` row)
-
-Planning is session-level state. `PlanningService` keeps it in the **session header** (`SessionMeta.plan`) instead of adding a record event:
-
-- resume and fork recover it by folding the header, with no event projection or replay logic; a fork copies the header field.
-- whether it was in effect for a step is visible in `request/snapshot.system` (the policy section is there or it is not), so "applies from the next request" has log evidence without inventing an event type.
-- a switch writes the session header first and only then updates memory; a failed write leaves the state unchanged, and the caller's error means "not switched".
-
-While active the service registers a `plan-policy` section through `ctx.context.registerSection()` (order 30, after the main system text, project instructions and the MCP section) and removes it on exit; `@new-harness/base` calls `attach(sessionId, restored state)` after opening the session. This layer is a **soft constraint**: it only changes the system prompt, never the tool catalog — `exit_plan` is declared in both states and checks the state when it runs.
-
-Leaving planning requires human review: `HarnessOptions.reviewPlan` is the only channel (the CLI asks in the terminal, the Web host uses the approval overlay, tests inject a stub). Without a channel the tool result says `this host has no plan review channel` and fails closed; when the channel throws or the user rejects, the tool returns a failure result and planning stays active — it never approves by default. A rejection with feedback puts that feedback into the tool result, so the next request's model sees it. Planning blocks no tool by itself; deployments that need hard limits configure the sandbox and approval policy.
-
-`reviewPlan` is deliberately not an extension of the approval seam: `ctx.approval.decide()` is a command-shaped boolean (may this run?), while plan review needs the plan body plus two outcomes (approve / reject with feedback), and it is a product-level interaction (a session has exactly one plan review open at a time), not a second generic approval service. The harness option layer therefore carries one minimal channel, and the transports reuse what each entrance already has (the Web approval broker, the CLI terminal); the approval seam is untouched.
-
-The header's `plan` is shape-checked: a non-boolean value fails the restore with an explicit error (guessing `false` would silently drop planning), and `attach()` / `set()` also validate the boolean at runtime.
 
 The provider helpers were split out of `@new-harness/base`. `llm.json` is read once per compose, never blocks startup, and every diagnostic is a warning: a missing file has no providers and no warnings, a syntax error is one warning, and a structurally valid file with bad fields keeps the good parts and warns per bad path. A provider entry carries no model catalog — the only source is `ctx.llm.refreshModels()`, which discovers from the endpoint and caches the result — and may carry generation defaults (`reasoningEffort`, `maxTokens`, `temperature`); a bad value drops only that field with a warning, and `prepareCall()` layers the surviving defaults under explicit call controls. A provider entry can also carry exactly one credential source: `apiKeyEnv` (an environment-variable name) or `apiKey` (the key itself, for hosts that store it in `llm.json`); writing both is contradictory, so the whole provider entry is ignored with a warning and the key value never appears in a warning. It may also carry a `policy` with `retry`, `fallback`, and `limits`; that object is handed to `ctx.llm.configure()` as part of the provider config, so the registry's policy engine applies it per attempt. A rejected provider configuration is recorded as a warning and the provider stays `configured: false` while the rest keep working. A provider entry that declares `protocol` (`"openai"` or `"anthropic"`) is an **endpoint instance** rather than a built-in preset: the entry name is the provider id, `label` is the name shown to users, and `baseURL` is its only address source — the preset's default host, `baseURLEnv`, and `apiKeyEnv` are not inherited, so an endpoint that forgets its key fails instead of quietly calling someone else's host. An endpoint instance without `baseURL` is not mounted and gets its own warning.
 
@@ -125,10 +108,6 @@ None. The route selected here decides which model answers, but does not change t
 - **Fallback targets use their provider's current config.** A target is a provider/model route; the registry builds it with that provider's configuration at call time.
 - **Type-only dependency on `@new-harness/base`.** `BaseComposeInput` reuses `HarnessOptions`; the import is erased at runtime, so there is no runtime cycle, but the two packages refer to each other.
 - **The budget is header state, not a row.** It survives resume/fork because the session header carries it, but no service owns it: `createHarness()` rebuilds the used counters from the record, and a profile cannot mount a different budget implementation.
-- **Planning has one fixed level and stays soft.** The policy text lives in `PLAN_POLICY_SECTION` (not configurable); the tool catalog is unchanged, so the model can still call any tool — use the sandbox and approval rules for hard limits.
-- **A switch applies immediately; there is no pending state.** `set()` writes the header and then updates memory and the section at once; a request that is already built is unaffected and the next request (including the next step of the same turn) assembles with the new state. There is no pending state; the exit itself is immediate.
-- **The review channel comes from the entrance.** Without `reviewPlan`, `exit_plan` fails closed; on the Web side, a missing browser connection means the review hangs until it times out and is treated as a rejection.
-- **A profile may delete the row.** With `compose` dropping `planning`, the harness still works: `Harness.planning` is always false, `setPlanning()` fails with a clear error, and there is no `exit_plan`.
 
 ## Dev Note
 

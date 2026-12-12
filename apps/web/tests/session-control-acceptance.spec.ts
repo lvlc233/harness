@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { startWebHost } from '@new-harness/web'
 import { readSessionEvents } from '@new-harness/session-persistence-jsonl'
 import type { ChatRequest, LlmMessage, LlmProvider, StreamEvent } from '@new-harness/llm'
+import { withJudgeStub } from './judge-stub.ts'
 
 // --- 测试夹具 ---------------------------------------------------------------
 
@@ -260,7 +261,7 @@ test('队列：运行中入队/列表/删除、chat 409、按序执行且 source
     cwd: fx.cwd,
     home: fx.home,
     port: 0,
-    llmFactory: () => script.provider(),
+    llmFactory: withJudgeStub(() => script.provider()),
   })
   try {
     const sid = host.sessionId
@@ -361,7 +362,7 @@ test('steer：注入当前轮下一步、record source=steer、turn 数不增加
     cwd: fx.cwd,
     home: fx.home,
     port: 0,
-    llmFactory: () => script.provider(),
+    llmFactory: withJudgeStub(() => script.provider()),
   })
   try {
     const sid = host.sessionId
@@ -429,7 +430,7 @@ test('fork：开放轮次中间切点逐条复制、header meta、默认轮次�
     cwd: fx.cwd,
     home: fx.home,
     port: 0,
-    llmFactory: () => script.provider(),
+    llmFactory: withJudgeStub(() => script.provider()),
   })
   try {
     const sid = host.sessionId
@@ -542,7 +543,7 @@ test('队列只活在宿主进程内：重启后为空且消息不执行', { tim
     cwd: fx.cwd,
     home: fx.home,
     port: 0,
-    llmFactory: factory,
+    llmFactory: withJudgeStub(factory),
   })
   let restarted: Host | undefined
   let chatResponse: Response | undefined
@@ -565,7 +566,7 @@ test('队列只活在宿主进程内：重启后为空且消息不执行', { tim
     await host.close()
     host = undefined
 
-    restarted = await startWebHost({ cwd: fx.cwd, home: fx.home, port: 0, llmFactory: factory })
+    restarted = await startWebHost({ cwd: fx.cwd, home: fx.home, port: 0, llmFactory: withJudgeStub(factory) })
     const fresh = await call(restarted.url, restarted.sessionId, 'GET', '/api/session/queue')
     assert.equal(fresh.status, 200)
     assert.deepEqual(fresh.json.queue, [])

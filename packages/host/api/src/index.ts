@@ -16,6 +16,8 @@ import type { SessionBudget } from '@new-harness/base'
 import { CompactionError } from '@new-harness/compaction'
 import type { CompactionErrorCode } from '@new-harness/compaction'
 import { projectTurns } from '@new-harness/session-projection'
+import { MODE_DECISION_KEY } from '@new-harness/record'
+import type { ModeDecisionData } from '@new-harness/record'
 import type { ApprovalBroker } from './approval.ts'
 import { isLoopbackHostHeader, isSameOriginRequest, isStateChangingMethod } from './origin.ts'
 
@@ -59,8 +61,6 @@ export interface StatusPayload {
   readonly closing: boolean
   /** 会话存储是否健康；宿主没有独立探测时省略，不要用常量冒充。 */
   readonly storageHealthy?: boolean
-  /** 当前会话是否处于计划；宿主不报告时省略。 */
-  readonly plan?: boolean
   /** 当前会话的 token 预算；没有设置预算时省略。 */
   readonly budget?: SessionBudget
   /** 当前会话累计已用 token；没有设置预算时省略（避免给旧宿主加字段）。 */
@@ -444,6 +444,13 @@ export interface LlmConfigPayload {
    * 省略，此时 route 回落到入口、profile 或内置缺省。
    */
   readonly default?: { readonly model: string; readonly provider: string }
+  /**
+   * 判定者模型：`llm.json` 顶层 `judge` 的已校验值。
+   *
+   * 省略表示判定跟着干活的那条路由走，不是「判定没开」。判定与部署默认是同一个
+   * 层级的两件事：都描述"哪条路由服务哪个用途"，都不改当前会话。
+   */
+  readonly judge?: { readonly model: string; readonly provider: string }
   /** 当前会话的模型选择；宿主不提供时省略。 */
   readonly selection?: ModelSelection
   /** 已挂载的 provider 与各自的配置视图。 */
@@ -464,6 +471,8 @@ export interface LlmConfigUpdate {
   readonly apiKeyEnv?: string | null
   /** 新部署默认模型；`null` 清除，省略表示不改。 */
   readonly default?: { readonly provider: string; readonly model: string } | null
+  /** 新判定者模型；`null` 清除（判定改跟部署路由走），省略表示不改。 */
+  readonly judge?: { readonly provider: string; readonly model: string } | null
 }
 
 /** `PUT /api/llm` 的失败：`status` 是宿主给出的 HTTP 码，路由原样使用。 */
@@ -485,12 +494,14 @@ export class LlmConfigError extends Error {
 /**
  * 校验并规范化 `PUT /api/llm` 的请求体。
  *
- * 两类更新可以同一次提交：provider 配置字段（`baseURL` / `apiKey` /
- * `apiKeyEnv`）与部署默认模型 `default`。provider 配置字段至少要出现一个，
- * 且每个都是 `< 非空字符串 | null >`；空串不当成清除，写错的请求直接 400，
- * 不猜意图。`apiKey` 与 `apiKeyEnv` 同时给非 null 值即自相矛盾，400。
- * `default` 为 `null` 表示清除，否则必须是 `{ provider, model }` 两个非空字符串。
- * 只改默认模型时 `provider` 没有归属的 provider 条目，带了就 400，不静默忽略。
+ * 三类更新可以同一次提交：provider 配置字段（`baseURL` / `apiKey` /
+ * `apiKeyEnv`）、部署默认模型 `default`、判定者模型 `judge`。provider 配置字段
+ * 至少要出现一个，且每个都是 `< 非空字符串 | null >`；空串不当成清除，写错的
+ * 请求直接 400，不猜意图。`apiKey` 与 `apiKeyEnv` 同时给非 null 值即自相矛盾，400。
+ * 两条路由（`default` / `judge`）形状相同：`null` 表示清除，否则必须是
+ * `{ provider, model }` 两个非空字符串；它们互不牵连，同一次只改判定不动默认是
+ * 正常请求。只改路由时 `provider` 没有归属的 provider 条目，带了就 400，不静默
+ * 忽略。
  * @param raw - 解析后的请求体。
  * @returns 规范化后的更新。
  */
@@ -499,8 +510,9 @@ function parseLlmConfigUpdate(raw: unknown): LlmConfigUpdate {
   const fields = ['baseURL', 'apiKey', 'apiKeyEnv'] as const
   const present = fields.filter((field) => raw[field] !== undefined)
   const hasDefault = raw.default !== undefined
-  if (present.length === 0 && !hasDefault) {
-    throw new LlmConfigError(400, 'PUT /api/llm requires at least one of baseURL, apiKey, apiKeyEnv')
+  const hasJudge = raw.judge !== undefined
+  if (present.length === 0 && !hasDefault && !hasJudge) {
+    throw new LlmConfigError(400, 'PUT /api/llm requires at least one of baseURL, apiKey, apiKeyEnv, default, judge')
   }
   const update: { -readonly [K in keyof LlmConfigUpdate]: LlmConfigUpdate[K] } = {}
   if (present.length > 0) {
@@ -525,21 +537,30 @@ function parseLlmConfigUpdate(raw: unknown): LlmConfigUpdate {
   } else if (raw.provider !== undefined) {
     throw new LlmConfigError(400, 'provider is only used together with baseURL, apiKey or apiKeyEnv')
   }
-  if (hasDefault) {
-    const value = raw.default
-    if (value === null) {
-      update.default = null
-    } else if (
-      !isRecord(value)
-      || typeof value.provider !== 'string' || value.provider.trim() === ''
-      || typeof value.model !== 'string' || value.model.trim() === ''
-    ) {
-      throw new LlmConfigError(400, 'default must be { provider, model } with non-empty strings, or null')
-    } else {
-      update.default = { provider: value.provider, model: value.model }
-    }
-  }
+  if (hasDefault) update.default = parseRouteUpdate(raw.default, 'default')
+  if (hasJudge) update.judge = parseRouteUpdate(raw.judge, 'judge')
   return update
+}
+
+/**
+ * 校验一条路由更新（`default` 或 `judge`）。
+ * @param value - 请求体里那条路由的原始值。
+ * @param name - 字段名，只用于错误文本。
+ * @returns `null`（清除）或规范化后的 `{ provider, model }`。
+ */
+function parseRouteUpdate(
+  value: unknown,
+  name: 'default' | 'judge',
+): { readonly provider: string; readonly model: string } | null {
+  if (value === null) return null
+  if (
+    !isRecord(value)
+    || typeof value.provider !== 'string' || value.provider.trim() === ''
+    || typeof value.model !== 'string' || value.model.trim() === ''
+  ) {
+    throw new LlmConfigError(400, `${name} must be { provider, model } with non-empty strings, or null`)
+  }
+  return { provider: value.provider, model: value.model }
 }
 
 /** 目录树里的一个条目。 */
@@ -639,12 +660,16 @@ function fileRefOf(value: unknown): FileAttachmentRef | undefined {
   if (typeof value.size !== 'number' || !Number.isFinite(value.size) || value.size < 0) return undefined
   if (typeof value.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(value.sha256)) return undefined
   if (typeof value.name !== 'string' || value.name === '') return undefined
+  // 地址由宿主上传时写进引用；工具只在这个地址位于只读根内时能读到，所以这里
+  // 只校验它是个非空字符串，不再拼路径。
+  if (typeof value.path !== 'string' || value.path === '') return undefined
   return Object.freeze({
     id: value.id,
     mediaType: value.mediaType,
     size: value.size,
     sha256: value.sha256,
     name: value.name,
+    path: value.path,
   })
 }
 
@@ -745,6 +770,22 @@ export interface UsageModelRow {
   readonly outputTokens: number
   /** 成本；价格表没有该模型时省略。 */
   readonly total?: number
+}
+
+/** `GET /api/commands` 里的一行：一条斜杠命令的名字与说明。 */
+export interface SlashCommandPayload {
+  /** 命令名，即 `/` 后面要输入的那一段。 */
+  readonly name: string
+  /** 一句话说明。 */
+  readonly description: string
+}
+
+/** `GET /api/commands` 的命令清单。 */
+export interface CommandsPayload {
+  /** 载荷版本；当前为 1。 */
+  readonly schemaVersion: 1
+  /** 命令清单；命令目录不存在时是空数组。 */
+  readonly commands: readonly SlashCommandPayload[]
 }
 
 /** `GET /api/usage` 的会话用量。 */
@@ -954,6 +995,14 @@ export interface ModeRouteResult {
   readonly mode: string
   /** 模型给的一句话理由。 */
   readonly reason?: string
+  /** 判定那次调用落到的 provider。 */
+  readonly provider: string
+  /** 判定那次调用使用的模型。 */
+  readonly model: string
+  /** 判定从开始到拿到结论的毫秒数。 */
+  readonly ms: number
+  /** provider 在终止事件里带回的 token 用量；没带时省略。 */
+  readonly usage?: { readonly inputTokens: number; readonly outputTokens: number }
 }
 
 /** `createHarnessApi()` 的选项。 */export interface HarnessApiOptions {
@@ -985,7 +1034,6 @@ export interface ModeRouteResult {
     provider?: string
     model?: string
     reasoningEffort?: string
-    plan?: boolean
     /** 会话的 Agent 模式 id。 */
     mode?: string
     /** 用户显式固定的模式；省略表示跟随策略路由。 */
@@ -1039,13 +1087,15 @@ export interface ModeRouteResult {
    *
    * 路由是模型判定，不是关键词分配。`context` 是客户端给的一小段最近对话，
    * 让“开启辩论模式”这类依赖上下文的意图能被理解；没有上下文时只看这条消息。
-   * 它只回答模式：让状态上屏是 present 的事，不在路由里。
+   * 它只回答模式：让状态上屏是 present 的事，不在路由里。返回 `undefined`
+   * 表示这次没有判定（例如会话已经被用户固定到某个方式）：既不改方式，也不
+   * 在记录里留一行判定。
    */
   readonly routeMode?: (
     sessionId: string,
     message: string,
     context?: string,
-  ) => Promise<ModeRouteResult>
+  ) => Promise<ModeRouteResult | undefined>
   /**
    * 清空全部已保存会话；提供时启用 `DELETE /api/sessions`。
    *
@@ -1137,6 +1187,21 @@ export interface ModeRouteResult {
   readonly saveLlmConfig?: (update: LlmConfigUpdate) => Promise<LlmConfigPayload>
   /** 会话用量；提供时启用 `GET /api/usage`。 */
   readonly usage?: () => UsagePayload
+  /**
+   * 斜杠命令清单；提供时启用 `GET /api/commands`。
+   *
+   * 只列名字与说明：模板正文是宿主的事，客户端拿到名字只为弹出菜单。
+   */
+  readonly commands?: () => CommandsPayload | Promise<CommandsPayload>
+  /**
+   * 把一条用户文本按斜杠命令展开；提供时 `POST /api/chat`、`/api/session/queue`
+   * 与 `/api/session/steer` 都在消息入口调它一次。
+   *
+   * 不认识的 `/xxx` 是普通消息，必须原样返回；读取失败就抛出，路由回 400 并带上
+   * 原因，不退回原文——展开失败却照原样发出，等于让模型看见一条用户没写的 prompt。
+   * 带附件（`blocks`）的消息不展开：命令只认纯文本。
+   */
+  readonly expandSlashCommand?: (text: string) => string | Promise<string>
   /** 列一层目录（path 相对 cwd）；提供时启用 `GET /api/tree`。 */
   readonly tree?: (path: string) => Promise<TreePayload>
   /** 读一个文本文件（path 相对 cwd）；提供时启用 `GET /api/file`。 */
@@ -1263,6 +1328,17 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
   const sessionQueues = new Map<string, Promise<unknown>>()
 
   /**
+   * 用户文本进会话前的唯一闸口：斜杠命令在这里展开一次。
+   *
+   * 开答、排队、注入三个入口共用它，谁都不另写一份命令规则；没有展开入口时
+   * 原样返回。
+   * @param text - 用户输入。
+   * @returns 交给模型的正文。
+   */
+  const expandUserText = async (text: string): Promise<string> =>
+    options.expandSlashCommand === undefined ? text : await options.expandSlashCommand(text)
+
+  /**
    * 在某个会话的临界区里执行一次动作。
    * @param sessionId - 会话 id。
    * @param task - 临界区动作。
@@ -1347,9 +1423,32 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     }
 
     if (process.env.DEBUG_CHAT === '1') process.stderr.write('chat:body-parsed\\n')
+    // 命令只认纯文本：带附件的消息正文是用户写给模型看的话，不在这里改写。
+    if (blocks === undefined) {
+      try {
+        message = await expandUserText(message)
+      } catch (error) {
+        json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+        return
+      }
+    }
+    // 判定在锁外做一次模型调用，只读快照、不碰会话状态。判不成不阻断发送：
+    // 照当前方式开工，一行写真实原因。判定只产出建议，“换”发生在下面的锁内，
+    // 且只有一次。判定结果随消息一起进 agent，由 loop 写在 `turn/start` 之后，
+    // 所以刷新后它仍在这一轮的记录里。
+    let verdict: ModeRouteResult | undefined
+    let verdictError: string | undefined
+    if (options.routeMode !== undefined) {
+      try {
+        verdict = await options.routeMode(requestedId, message)
+      } catch (error) {
+        verdictError = error instanceof Error ? error.message : String(error)
+      }
+    }
     let active: Harness
+    let decision: ModeDecisionData | undefined
     try {
-      active = await withSessionLock(requestedId, async () => {
+      const locked = await withSessionLock(requestedId, async () => {
         // 锁内重新解析：模式切换可能刚把会话替换成新 harness。
         const current = harnessForRequest(request, url)
         if (current === undefined) throw new Error('session not open')
@@ -1359,9 +1458,47 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             'agent is busy; queue the message with POST /api/session/queue or inject it into the running turn with POST /api/session/steer',
           )
         }
-        busySessions.add(current.sessionId)
-        return current
+        let target = current
+        const before = current.mode.id
+        let failure = verdictError
+        if (
+          verdict !== undefined
+          && options.switchMode !== undefined
+          && verdict.mode !== current.mode.id
+        ) {
+          try {
+            // 判成要换：换只在锁内、且此刻没有正在跑的回合。
+            await options.switchMode(current.sessionId, verdict.mode, { pin: false })
+            target = harnessForRequest(request, url) ?? current
+          } catch (error) {
+            // 判成但换不成：停在原方式照常开工，行里写换失败的真原因。
+            failure = `换了做法但没成功（${error instanceof Error ? error.message : String(error)}）`
+          }
+        }
+        busySessions.add(target.sessionId)
+        // 这一轮的判定事实：与写进记录、发给客户端的都是同一份数据。判定返回
+        // 空（固定了方式）或根本没有判定入口时，这一轮不留判定行。
+        const decided: ModeDecisionData | undefined = verdict === undefined && verdictError === undefined
+          ? undefined
+          : {
+            ...(verdict === undefined ? {} : { mode: verdict.mode }),
+            active: target.mode.id,
+            ...(target.mode.id === before ? {} : { switchedFrom: before }),
+            ...(verdict === undefined
+              ? {}
+              : {
+                provider: verdict.provider,
+                model: verdict.model,
+                ...(verdict.usage === undefined ? {} : { usage: verdict.usage }),
+              }),
+            ...(verdict?.reason === undefined ? {} : { reason: verdict.reason }),
+            ...(verdict === undefined ? {} : { ms: verdict.ms }),
+            ...(failure === undefined ? {} : { error: failure }),
+          }
+        return { target, decided }
       })
+      active = locked.target
+      decision = locked.decided
     } catch (error) {
       if (error instanceof SessionBusyError) {
         json(response, 409, { error: error.message })
@@ -1382,7 +1519,12 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     })
     // SSE 头先发出去：客户端在首块输出前就知道这一轮已被接受，而不是等模型。
     response.flushHeaders()
-    response.flushHeaders()
+    // 这一轮的用户正文：斜杠命令在这里已经是展开后的 prompt。客户端拿它替换自己
+    // 那条乐观消息，气泡显示的与记录里留下的才是同一份文本。
+    sse(response, 'input', { text: message })
+    // 判定是一行可读的事实：选了谁、谁在开工、为什么，或者是哪一类失败。
+    // 它与写进记录的同名事件是同一份数据，客户端用同一个解析路径。
+    if (decision !== undefined) sse(response, 'judge', decision)
     const disposers: Array<() => void> = []
     let finished = false
     const onClose = (): void => {
@@ -1392,7 +1534,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       // 而不是 request 的：POST 的请求体读完之后 request 侧不会再有事件，SSE
       // 断开只体现在响应连接上。
       options.approvalBroker?.denyAll()
-      harness.agent.cancel({ kind: 'user' })
+      active.agent.cancel({ kind: 'user' })
     }
     response.on('close', onClose)
     const offApproval = options.approvalBroker?.onPrompt((prompt) => {
@@ -1401,19 +1543,11 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       }
     })
     if (offApproval !== undefined) disposers.push(offApproval)
-    // 计划评审与命令审批走同一条 SSE 通道；事件带 `kind: 'plan'` 与计划原文，
-    // 客户端用同一个 `POST /api/approval` 回应（allow=true 表示批准）。
-    const offPlanReview = options.approvalBroker?.onPlanPrompt((prompt) => {
-      if (!finished && (prompt.sessionId === undefined || prompt.sessionId === harness.sessionId)) {
-        sse(response, 'approval', prompt)
-      }
-    })
-    if (offPlanReview !== undefined) disposers.push(offPlanReview)
-    disposers.push(harness.ctx.on('loop/delta', (_agent, text) => {
+    disposers.push(active.ctx.on('loop/delta', (_agent, text) => {
       if (!finished) sse(response, 'delta', { text })
     }))
-    disposers.push(harness.ctx.on('record/append', (record, event) => {
-      if (finished || record.id !== harness.record.id) return
+    disposers.push(active.ctx.on('record/append', (record, event) => {
+      if (finished || record.id !== active.record.id) return
       if (event.type === 'assistant/message') {
         const data = event.data as {
           toolCalls?: readonly { callId: string; name: string; arguments: string }[]
@@ -1456,13 +1590,17 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         sse(response, 'action-failed', event.data as unknown as Record<string, unknown>)
       }
     }))
-    disposers.push(harness.ctx.on('agent/error', (_agent, error) => {
+    disposers.push(active.ctx.on('agent/error', (_agent, error) => {
       if (!finished) sse(response, 'error', { message: error instanceof Error ? error.message : String(error) })
     }))
 
-    harness.agent.send({ content: message, ...(blocks === undefined ? {} : { blocks }) })
+    active.agent.send({
+      content: message,
+      ...(blocks === undefined ? {} : { blocks }),
+      ...(decision === undefined ? {} : { metadata: { [MODE_DECISION_KEY]: decision } }),
+    })
     try {
-      await harness.agent.whenIdle()
+      await active.agent.whenIdle()
     } catch (error) {
       if (!finished) sse(response, 'error', { message: error instanceof Error ? error.message : String(error) })
     }
@@ -1470,11 +1608,11 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     for (const dispose of disposers.splice(0)) dispose()
     response.off('close', onClose)
     options.approvalBroker?.denyAll()
-    sse(response, 'done', { sessionId: harness.sessionId })
+    sse(response, 'done', { sessionId: active.sessionId })
     response.end()
     } finally {
       // 任何提前 return / send 抛错 / 写 SSE 失败都不能把会话永久留在 busy 里。
-      busySessions.delete(harness.sessionId)
+      busySessions.delete(active.sessionId)
     }
   }
 
@@ -1601,13 +1739,14 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     const requested = url.searchParams.get('mediaType')
     if (requested !== null && !isImageMediaType(requested)) {
       const name = url.searchParams.get('name')
-      const ref: FileAttachmentRef = {
+      const identity = {
         id,
         mediaType: requested,
         size: 0,
         sha256: id,
         name: name === null || name === '' ? id : name,
       }
+      const ref: FileAttachmentRef = { ...identity, path: service.fileLocation(identity) }
       try {
         const stored = await service.readFile(ref)
         const body = Buffer.from(stored.data, 'base64')
@@ -1676,39 +1815,11 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             sessionId: harness.sessionId,
             home: harness.home,
             selection: harness.modelSelection,
-            plan: harness.planning,
             // 会话的 Agent 模式 id：模式本身不是可变状态，客户端只拿 id 展示与选择。
             mode: harness.mode.id,
             ...(options.readSessionPin === undefined ? {} : await options.readSessionPin(harness.sessionId)),
             ...budgetFields(harness),
           })
-          return
-        }
-        if (request.method === 'POST' && url.pathname === '/api/session/plan') {
-          const harness = harnessForRequest(request, url)
-          if (harness === undefined) {
-            json(response, 404, { error: 'session not open' })
-            return
-          }
-          let active: boolean
-          try {
-            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { active?: unknown }
-            if (typeof parsed.active !== 'boolean') {
-              json(response, 400, { error: 'active must be a boolean' })
-              return
-            }
-            active = parsed.active
-          } catch (error) {
-            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
-            return
-          }
-          // 运行中允许切换：语义是下一次请求生效，正在执行的请求不受影响。
-          try {
-            const plan = await harness.setPlanning(active)
-            json(response, 200, { sessionId: harness.sessionId, plan })
-          } catch (error) {
-            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
-          }
           return
         }
         if (request.method === 'POST' && url.pathname === '/api/session/model') {
@@ -1883,6 +1994,11 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
               routedHarness.sessionId,
               async () => await options.routeMode!(routedHarness.sessionId, message, context),
             )
+            if (routed === undefined) {
+              // 固定了方式就没有判定；当前方式由 `/api/session` 说，不在这里重复。
+              json(response, 409, { error: 'session mode is pinned; this message was not routed' })
+              return
+            }
             if (typeof routed.mode !== 'string' || routed.mode.trim() === '') {
               json(response, 500, { error: 'mode router returned an empty mode' })
               return
@@ -1958,8 +2074,15 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             json(response, 400, { error: 'message must be a non-empty string' })
             return
           }
+          let text: string
           try {
-            json(response, 200, { queued: harness.queueMessage(parsed.message) })
+            text = await expandUserText(parsed.message)
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          try {
+            json(response, 200, { queued: harness.queueMessage(text) })
           } catch (error) {
             json(response, 500, { error: error instanceof Error ? error.message : String(error) })
           }
@@ -2000,8 +2123,15 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             json(response, 400, { error: 'message must be a non-empty string' })
             return
           }
+          let text: string
           try {
-            const injected = await harness.steerMessage(parsed.message)
+            text = await expandUserText(parsed.message)
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          try {
+            const injected = await harness.steerMessage(text)
             if (!injected) {
               json(response, 409, { error: 'session has no running turn; steer only injects into the current turn, use the queue for a new turn' })
               return
@@ -2305,6 +2435,10 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         }
         if (request.method === 'GET' && url.pathname === '/api/usage' && options.usage !== undefined) {
           json(response, 200, options.usage())
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/commands' && options.commands !== undefined) {
+          json(response, 200, await options.commands())
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/history') {

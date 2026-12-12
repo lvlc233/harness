@@ -6,13 +6,14 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import type { ChatRequest, LlmContent, ProviderFactory } from '@new-harness/llm'
 import { DEFAULT_BUNDLE_NAMES } from '@new-harness/profile'
 import { startWebHost } from '../src/server.ts'
 import { makeDistFixture } from './dist-fixture.ts'
+import { withJudgeStub } from './judge-stub.ts'
 
 // 测试不构建 studio 壳：用夹具产物让 host 有页面可服务。
 process.env.HARNESS_DIST = await makeDistFixture()
@@ -188,7 +189,7 @@ async function nextRevision(response: Response, timeoutMs: number): Promise<stri
 test('1) 首页与 SSE 对话', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const page = await fetch(host.url)
     assert.equal(page.status, 200)
@@ -216,7 +217,7 @@ test('1) 首页与 SSE 对话', async () => {
 test('2) 空消息返回 400', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const response = await fetch(`${host.url}/api/chat`, {
       method: 'POST',
@@ -232,7 +233,7 @@ test('2) 空消息返回 400', async () => {
 test('3) 旧 /api/attach 已移除', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const response = await fetch(`${host.url}/api/attach?name=note.txt`, { method: 'POST', body: 'hello' })
     assert.equal(response.status, 404)
@@ -243,7 +244,7 @@ test('3) 旧 /api/attach 已移除', async () => {
 test('4) token 保护页面与 API', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory, token: 'secret' })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory), token: 'secret' })
   try {
     assert.equal((await fetch(host.url)).status, 401)
     assert.equal((await fetch(`${host.url}/?token=secret`)).status, 200)
@@ -267,7 +268,7 @@ test('4) token 保护页面与 API', async () => {
 test('5) 列出会话并切换当前会话', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const listed = await (await fetch(`${host.url}/api/sessions`)).json() as { sessions: Array<{ id: string }> }
     assert.ok(listed.sessions.some((session) => session.id === host.sessionId))
@@ -309,7 +310,7 @@ test('6) 按模式新建会话', async () => {
       yield { type: 'done', finishReason: 'stop' }
     },
   })
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: capture })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(capture) })
   try {
     const modes = await (await fetch(`${host.url}/api/modes`)).json() as {
       modes: Array<{ id: string; builtin: boolean }>
@@ -347,7 +348,7 @@ test('7) 列出插件加载错误', async () => {
     permissions: { tools: [] },
   }), 'utf8')
   await writeFile(join(home, 'plugins', 'bad', 'index.mjs'), 'export function apply() { throw new Error("boom") }\n', 'utf8')
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const data = await (await fetch(`${host.url}/api/plugins`)).json() as {
       plugins: Array<{ name: string; error?: string }>
@@ -360,7 +361,7 @@ test('7) 列出插件加载错误', async () => {
 test('8) x-session-id 路由到对应会话', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     for (const sessionId of ['a', 'b']) {
       const switched = await fetch(`${host.url}/api/session`, {
@@ -402,7 +403,7 @@ test('9) 插件重载与状态', async () => {
     permissions: { tools: [] },
   }), 'utf8')
   await writeFile(join(home, 'plugins', 'life', 'index.mjs'), 'export function apply() { return () => {} }\n', 'utf8')
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const reloaded = await fetch(`${host.url}/api/plugins/reload`, {
       method: 'POST',
@@ -456,7 +457,7 @@ test('10) 模式编辑 API 与新建会话', async () => {
       yield { type: 'done', finishReason: 'stop' }
     },
   })
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: capture })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(capture) })
   try {
     const saved = await fetch(`${host.url}/api/modes`, {
       method: 'POST',
@@ -499,7 +500,7 @@ test('10) 模式编辑 API 与新建会话', async () => {
 test('11) 前端产物：入口、静态资源与 SPA 回落', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const page = await fetch(host.url)
     assert.equal(page.status, 200)
@@ -532,7 +533,7 @@ test('12) 产物缺失时启动报错，不回落到旧内联页', async () => {
   process.env.HARNESS_DIST = join(cwd, 'missing-dist')
   try {
     await assert.rejects(
-      () => startWebHost({ port: 0, cwd, home, llmFactory: factory }),
+      () => startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) }),
       /shell build not found/,
     )
   } finally {
@@ -543,7 +544,7 @@ test('12) 产物缺失时启动报错，不回落到旧内联页', async () => {
 test('13) 状态、模型与历史端点', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const status = await (await fetch(`${host.url}/api/status`)).json() as {
       schemaVersion: number
@@ -564,7 +565,6 @@ test('13) 状态、模型与历史端点', async () => {
       provider: 'deepseek',
       accepting: true,
       closing: false,
-      plan: false,
     })
 
     const models = await (await fetch(`${host.url}/api/models`)).json() as {
@@ -606,9 +606,10 @@ test('13) 状态、模型与历史端点', async () => {
     assert.equal(after.turns[0]?.reply, 'hello web')
     assert.equal(after.turns[0]?.outcome, 'completed')
     // 历史带整轮事件切片：页面重连后能重放文本，而不是只有 input/reply 摘要。
+    // `mode/decided` 紧跟在 `turn/start` 后面：判定不论成败都记在这条 record 上。
     const historyTypes = (after.turns[0]?.events ?? []).map((event) => event.type)
-    assert.deepEqual(historyTypes, ['turn/start', 'user/message', 'step/start', 'request/header',
-      'assistant/attempt', 'assistant/message', 'step/end', 'turn/end'])
+    assert.deepEqual(historyTypes, ['turn/start', 'mode/decided', 'user/message', 'step/start',
+      'request/header', 'assistant/attempt', 'assistant/message', 'step/end', 'turn/end'])
   } finally {
     await host.close()
   }
@@ -622,7 +623,7 @@ test('14) tree/file 相对 cwd 并拒绝逃逸', async () => {
   const outside = `${basename(cwd)}-outside.txt`
   await writeFile(join(cwd, '..', outside), 'outside', 'utf8')
   await writeFile(join(cwd, 'big.txt'), 'a'.repeat(1024 * 1024 + 1), 'utf8')
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const root = await (await fetch(`${host.url}/api/tree`)).json() as {
       entries: Array<{ name: string; path: string; directory: boolean; link: boolean }>
@@ -688,7 +689,7 @@ test('15) UI 插件启动图：release、拓扑顺序、条目字段与 revision
     rows: [{ id: 'b-overlay', slot: 'overlay', order: 2 }],
     external: ['react', 'react-dom'],
   })
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const response = await fetch(`${host.url}/ui-plugins/boot.json`)
     assert.equal(response.status, 200)
@@ -768,7 +769,7 @@ test('16) UI 插件行校验与平台过滤', async () => {
     name: '@local/ui-bare',
     newHarness: { client: { platform: 'web' } },
   }), 'utf8')
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const boot = await (await fetch(`${host.url}/ui-plugins/boot.json`)).json() as BootBody
     assert.deepEqual(boot.entries.map((entry) => entry.id), ['@local/ui-rows'])
@@ -792,7 +793,7 @@ test('17) UI 插件依赖：缺失、被禁用与成环只影响相关条目', a
   await writePlugin(home, 'cycle-b', { name: '@local/ui-cycle-b', inject: ['@local/ui-cycle-a'] })
   await writePlugin(home, 'alone', { name: '@local/ui-alone' })
   await writeFile(join(home, 'ui-plugins', 'config.json'), JSON.stringify({ disabled: ['@local/ui-off'] }), 'utf8')
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const boot = await (await fetch(`${host.url}/ui-plugins/boot.json`)).json() as BootBody
     // 被禁用的插件本身静默剔除；依赖它的、依赖缺失的、成环的都不进图；单独的不受影响。
@@ -811,7 +812,7 @@ test('17b) 坏 config.json 失败关闭，不当成没有禁用', async () => {
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
   await writePlugin(home, 'alpha', { name: '@local/ui-alpha' })
   await writeFile(join(home, 'ui-plugins', 'config.json'), '{ bad json', 'utf8')
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const response = await fetch(`${host.url}/ui-plugins/boot.json`)
     assert.equal(response.status, 500)
@@ -820,7 +821,7 @@ test('17b) 坏 config.json 失败关闭，不当成没有禁用', async () => {
   }
 })
 
-test('17c) 模式路由不按回复里的关键词猜模式', async () => {
+test('17c) 判定只认工具调用：正文里的模式名不会被当成结论', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
   const prose: ProviderFactory = () => ({
@@ -829,7 +830,7 @@ test('17c) 模式路由不按回复里的关键词猜模式', async () => {
       yield { type: 'done', finishReason: 'stop' }
     },
   })
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: prose })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(prose) })
   try {
     const response = await fetch(`${host.url}/api/session/route`, {
       method: 'POST',
@@ -838,9 +839,9 @@ test('17c) 模式路由不按回复里的关键词猜模式', async () => {
     })
     assert.equal(response.status, 500)
     const body = await response.json() as { error?: string }
-    // 回复不是约定的 JSON 就报错：不从正文里挑模式名。
-    assert.match(String(body.error), /没有返回 JSON/)
-    assert.match(String(body.error), /react/)
+    // 没有按模板调工具就是失败：不从正文里挑模式名，也不把“react”当成结论。
+    assert.match(String(body.error), /没有按模板回答/)
+    assert.match(String(body.error), /stop/)
   } finally {
     await host.close()
   }
@@ -853,7 +854,7 @@ test('17d) 坏 package.json 留下 warning，不静默消失', async () => {
   await mkdir(broken, { recursive: true })
   await writeFile(join(broken, 'package.json'), '{ bad json', 'utf8')
   await writeFile(join(broken, 'client.js'), 'export default {}\n', 'utf8')
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const boot = await (await fetch(`${host.url}/ui-plugins/boot.json`)).json() as BootBody
     assert.ok(boot.warnings.some((warning) => warning.includes('broken') && warning.includes('JSON')))
@@ -879,7 +880,7 @@ test('18) UI 插件静态服务路径安全', async () => {
     // Windows 上创建符号链接可能要额外权限；建不出来就跳过这一条断言。
     linked = false
   }
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const js = await fetch(`${host.url}/ui-plugins/alpha/client.js`)
     assert.equal(js.status, 200)
@@ -930,7 +931,7 @@ test('19) UI 插件 SSE 推送 revision 变化', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
   await writePlugin(home, 'alpha', { name: '@local/ui-a', rows: [{ id: 'a', slot: 'stage' }] })
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   const controller = new AbortController()
   try {
     const before = await (await fetch(`${host.url}/ui-plugins/boot.json`)).json() as BootBody
@@ -962,7 +963,7 @@ test('19) UI 插件 SSE 推送 revision 变化', async (t) => {
 test('20) 没有 ui-plugins 目录时启动图为空且不要求 token', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory, token: 'secret' })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory), token: 'secret' })
   try {
     assert.equal((await fetch(host.url)).status, 401)
     const boot = await (await fetch(`${host.url}/ui-plugins/boot.json`)).json() as BootBody
@@ -985,7 +986,7 @@ test('21) 插件 rev 只随自身制品变，顶层 revision 随任一插件变'
   })
   await writePlugin(home, 'beta', { name: '@local/ui-b', rows: [{ id: 'b', slot: 'overlay' }] })
   await writeFile(join(alphaRoot, 'theme.css'), 'body { color: red }\n', 'utf8')
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   const boot = async (): Promise<BootBody> => (await (await fetch(`${host.url}/ui-plugins/boot.json`)).json()) as BootBody
   const revOf = (body: BootBody, id: string): string | undefined => body.entries.find((entry) => entry.id === id)?.rev
   try {
@@ -1027,7 +1028,7 @@ test('22) 非默认 profile 的会话落在自己的数据根', async () => {
   const profileDir = join(home, 'profiles', 'demo')
   await mkdir(profileDir, { recursive: true })
   await writeFile(join(profileDir, 'profile.json'), JSON.stringify({ name: 'demo' }, null, 2), 'utf8')
-  const host = await startWebHost({ port: 0, cwd, home, profile: 'demo', llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, profile: 'demo', llmFactory: withJudgeStub(factory) })
   try {
     const chat = await fetch(`${host.url}/api/chat`, {
       method: 'POST',
@@ -1058,7 +1059,7 @@ test('23) /api/profile 暴露 profile 名、revision、bundle 与组合行', asy
   await mkdir(profileDir, { recursive: true })
   const content = JSON.stringify({ name: 'demo', compose: [{ id: 'web', disabled: true }] }, null, 2)
   await writeFile(join(profileDir, 'profile.json'), content, 'utf8')
-  const host = await startWebHost({ port: 0, cwd, home, profile: 'demo', llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, profile: 'demo', llmFactory: withJudgeStub(factory) })
   try {
     const response = await fetch(`${host.url}/api/profile`)
     assert.equal(response.status, 200)
@@ -1090,7 +1091,7 @@ test('23b) /api/profile 与运行期同真：rows[] 的 disabled 在快照里也
     JSON.stringify({ name: 'demo', rows: [{ id: 'memory', disabled: true }] }, null, 2),
     'utf8',
   )
-  const host = await startWebHost({ port: 0, cwd, home, profile: 'demo', llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, profile: 'demo', llmFactory: withJudgeStub(factory) })
   try {
     const body = await profileOf(host.url)
     // rows[] 的 disabled 与 compose 走同一条覆盖链，快照不能只反映 compose。
@@ -1109,7 +1110,7 @@ test('24) 改 profile.json 后 /api/profile 热重载，不崩进程且保持 se
   await mkdir(profileDir, { recursive: true })
   const file = join(profileDir, 'profile.json')
   await writeFile(file, JSON.stringify({ name: 'demo' }, null, 2), 'utf8')
-  const host = await startWebHost({ port: 0, cwd, home, profile: 'demo', llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, profile: 'demo', llmFactory: withJudgeStub(factory) })
   try {
     const first = await profileOf(host.url)
     assert.ok(first.rows.includes('tool-fs'))
@@ -1157,7 +1158,7 @@ test('25b) 图片附件上传/读取与 chat blocks 透传', async () => {
       yield { type: 'done', finishReason: 'stop' }
     },
   })
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: capture })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(capture) })
   try {
     const bytes = Buffer.from('fake-png-bytes')
     const data = bytes.toString('base64')
@@ -1240,7 +1241,7 @@ test('25c) 文件附件上传/下载与 chat file 块到模型占位', async () 
       yield { type: 'done', finishReason: 'stop' }
     },
   })
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: capture })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(capture) })
   try {
     const bytes = Buffer.from('hello, file')
     const data = bytes.toString('base64')
@@ -1252,12 +1253,15 @@ test('25c) 文件附件上传/下载与 chat file 块到模型占位', async () 
     })
     assert.equal(upload.status, 200)
     const { ref } = await upload.json() as {
-      ref: { id: string; mediaType: string; size: number; sha256: string; name?: string }
+      ref: { id: string; mediaType: string; size: number; sha256: string; name?: string; path: string }
     }
     assert.equal(ref.mediaType, 'text/plain')
     assert.equal(ref.size, bytes.byteLength)
     assert.equal(ref.name, 'notes.txt')
     assert.equal(ref.sha256, createHash('sha256').update(bytes).digest('hex'))
+    // 引用带绝对位置，字节就在那里：模型要读内容时按它读，不靠读方自己拼路径。
+    assert.equal(ref.path, join(home, 'attachments', `${ref.sha256}.txt`))
+    assert.deepEqual(await readFile(ref.path), bytes)
 
     // 按 ref.mediaType 读回文件字节。
     const download = await fetch(
@@ -1303,7 +1307,7 @@ test('25c) 文件附件上传/下载与 chat file 块到模型占位', async () 
     assert.ok(Array.isArray(userRequest.content))
     assert.deepEqual(userRequest.content, [
       { type: 'text', text: '看文件' },
-      { type: 'text', text: '[file notes.txt]' },
+      { type: 'text', text: `[file notes.txt at ${ref.path}]` },
     ])
 
     // 历史回放保留文件块引用，页面据此渲染可下载的文件 chip。
@@ -1328,7 +1332,7 @@ test('25d) 助手回复图片：SSE assistant-blocks 与历史 assistant/message
       yield { type: 'done', finishReason: 'stop' }
     },
   })
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: drawing })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(drawing) })
   try {
     const chat = await fetch(`${host.url}/api/chat`, {
       method: 'POST',
@@ -1370,7 +1374,7 @@ test('25d) 助手回复图片：SSE assistant-blocks 与历史 assistant/message
 test('25) 默认 profile 无文件时不监听，/api/profile 保持不变', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     const before = await profileOf(host.url)
     assert.equal(before.name, 'default')

@@ -90,7 +90,7 @@ detach（自己的 preview 结算为 `holder-detached`），再关闭 host。
 | `--cwd <dir>` | 工具的工作目录 |
 | `--profile <name>` | 能力 profile，来自 `<home>/profiles/<name>/profile.json`，默认 `default` |
 | `--session <id>` | 打开或创建该会话 |
-| `--mode <id>` | 新会话的 Agent 模式 id：内置 `chat` / `react` / `plan-execute` 或 `<home>/modes/<id>.md`；省略时先用 `modes use` 记下的缺省，最后回落到内置 `react` |
+| `--mode <id>` | 新会话的 Agent 模式 id：内置 `chat` / `react` 或 `<home>/modes/<id>.md`；省略时先用 `modes use` 记下的缺省，最后回落到内置 `react` |
 | `--resume` | 恢复最近更新的会话 |
 | `--yes` | 自动放行 shell 审批（不提示） |
 | `--help`, `-h` | 打印用法并退出 0 |

@@ -6,7 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -121,4 +121,47 @@ test('5) 父目录缺失时在操作前失败；锁内抛错仍释放锁', async
     /inside/,
   )
   await assert.rejects(() => readFile(`${lock}.lock`, 'utf8'))
+})
+
+/**
+ * 制造一次 `unlink` 失败。
+ *
+ * POSIX 上把父目录改成不可写就够了（非 root 下删除返回 EACCES）。Windows 上
+ * 没有等价做法：Node 的 `unlink` 会先清掉只读属性再删，实测照样成功；真正会
+ * 失败的是「文件被一个不含 FILE_SHARE_DELETE 的句柄打开」，Node 没有暴露
+ * share mode，只能靠 .NET 句柄，那样这条用例就变成平台专属且依赖子进程。
+ * 所以这两条在 Windows 上如实跳过，不在本机伪造一个永远绿的版本。
+ */
+const UNLINK_FAILURE_SKIP = process.platform === 'win32'
+  ? 'Windows 上 Node 能删除只读文件，没有稳定的 unlink 失败可制造'
+  : false
+
+test('6) 释放锁失败时报错，不静默留下活锁', { skip: UNLINK_FAILURE_SKIP }, async () => {
+  const dir = await tempDir()
+  const lock = join(dir, 'release-fails')
+  await assert.rejects(
+    () => withFileLock(lock, { waitMs: 1_000 }, async () => {
+      await chmod(dir, 0o555)
+    }),
+    /file lock release failed/,
+  )
+  await chmod(dir, 0o755).catch(() => {})
+  await rm(`${lock}.lock`, { force: true })
+})
+
+test('7) 操作与释放同时失败：两个原因都留下，不互相覆盖', { skip: UNLINK_FAILURE_SKIP }, async () => {
+  const dir = await tempDir()
+  const lock = join(dir, 'both-fail')
+  await assert.rejects(
+    () => withFileLock(lock, { waitMs: 1_000 }, async () => {
+      await chmod(dir, 0o555)
+      throw new Error('inside')
+    }),
+    (error: unknown) => error instanceof AggregateError
+      && error.errors.length === 2
+      && String(error.errors[0]).includes('inside')
+      && String(error.errors[1]).includes('file lock release failed'),
+  )
+  await chmod(dir, 0o755).catch(() => {})
+  await rm(`${lock}.lock`, { force: true })
 })

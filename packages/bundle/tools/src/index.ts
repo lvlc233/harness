@@ -219,7 +219,13 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   {
     id: 'fs-provider',
     mount: (ctx, input) => {
-      new LocalFsProvider(ctx, { root: input.cwd })
+      // 附件落在 home 下：文件附件的内容只能按引用里的路径读，home 不在工作区
+      // 内时这里把它放进只读根，写仍然只在工作区内。
+      const attachments = ctx.get('attachments')
+      new LocalFsProvider(ctx, {
+        root: input.cwd,
+        ...(attachments === undefined ? {} : { extraReadRoots: [attachments.fileDirectory] }),
+      })
     },
   },
   {
@@ -240,7 +246,13 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   },
   {
     id: 'tool-fs',
-    mount: (ctx, input) => mountFsTools(ctx, { cwd: input.cwd }),
+    mount: (ctx, input) => {
+      const attachments = ctx.get('attachments')
+      return mountFsTools(ctx, {
+        cwd: input.cwd,
+        ...(attachments === undefined ? {} : { readRoots: [attachments.fileDirectory] }),
+      })
+    },
   },
   {
     id: 'tool-search',

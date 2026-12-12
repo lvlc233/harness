@@ -12,6 +12,8 @@
 import { join, resolve } from 'node:path'
 import { ensureHomeIdentity, resolveHarnessHome } from '@new-harness/home-paths'
 import { bootstrapSupervisor, startSupervisor, SupervisorError } from './supervisor.ts'
+import { buildFirstWorldArtifact } from './build.ts'
+import { headCommit, worktreeChanges } from './gitrepo.ts'
 import { DEFAULT_CONTROL_PORT } from './supervisor.ts'
 import type { Supervisor } from './supervisor.ts'
 
@@ -186,6 +188,7 @@ async function main(): Promise<void> {
   serve      --home <dir> --release-root <dir> [--repo <live-repo>] [--port 4175] [--candidate-port 4176]
              [--preview-port 4177] [--candidate-root <dir>] [--control-port 4178] [--boot-timeout 30000]
   bootstrap  --home <dir> --from <artifact-dir> [--release-root <dir>]
+             --home <dir> --from-repo [--repo <dir>] [--release-root <dir>]
   candidate  --from <artifact-dir> --commit <sha> | --from-worktree <id> [--control-port 4178]
   candidate-shell --from <artifact-dir> --commit <sha> | --from-worktree <id> [--control-port 4178]
   build --from-worktree <id> [--kind shell|world|full] [--control-port 4178]
@@ -290,7 +293,7 @@ async function main(): Promise<void> {
       if (error instanceof SupervisorError && (error.code === 'state-missing' || error.code === 'no-current')) {
         throw new SupervisorError(
           error.code,
-          `${error.message}; install the first release artifact with "bootstrap --home ${home} --from <artifact-dir> --release-root ${releaseRoot}" — "up" only boots the current release artifact and never builds the first artifact from source`,
+          `${error.message}; install the first world with "bootstrap --home ${home} --from-repo --repo ${repo} --release-root ${releaseRoot}" — "up" only boots the current release artifact; building the first one is bootstrap's job`,
         )
       }
       throw error
@@ -302,9 +305,41 @@ async function main(): Promise<void> {
   if (home === undefined) throw new Error(`${command} needs --home <dir>`)
   if (command === 'bootstrap') {
     const from = valueOf(args, '--from')
-    if (from === undefined) throw new Error('bootstrap needs --from <artifact-dir>')
-    const releaseRoot = valueOf(args, '--release-root')
-    print(await bootstrapSupervisor({ home, from, ...(releaseRoot === undefined ? {} : { releaseRoot }) }))
+    const fromRepo = args.includes('--from-repo')
+    const releaseRoot = valueOf(args, '--release-root') ?? join(resolve(home), 'releases')
+    if (fromRepo && from !== undefined) {
+      throw new Error('bootstrap takes either --from <artifact-dir> or --from-repo, not both')
+    }
+    if (fromRepo) {
+      // 首装从源码构建。干净工作区时 world 就是 HEAD 那份内容，记下这个提交：
+      // self_modify 与 rollback 靠它判断 live 源码是不是还在这个 world 上。
+      // 脏工作区没有能描述这份内容的提交，就不写 sourceCommit——不拿 HEAD 冒充。
+      const repo = resolve(valueOf(args, '--repo') ?? process.cwd())
+      const dirty = (await worktreeChanges(repo)).length > 0
+      const commit = dirty ? undefined : await headCommit(repo)
+      if (dirty) {
+        process.stderr.write(
+          `the working tree of ${repo} has uncommitted changes; this world records no source commit, `
+          + 'so rollback has no commit to revert and self-modify will not require the source to match\n',
+        )
+      }
+      const built = await buildFirstWorldArtifact({
+        repo,
+        artifactsRoot: releaseRoot,
+        shellDist: join(repo, 'apps', 'studio', 'dist'),
+        nodeModulesSource: join(repo, 'node_modules'),
+      })
+      process.stderr.write(`built first world ${built.artifactDir}\n`)
+      print(await bootstrapSupervisor({
+        home,
+        from: built.artifactDir,
+        releaseRoot,
+        ...(commit === undefined ? {} : { sourceCommit: commit }),
+      }))
+      return
+    }
+    if (from === undefined) throw new Error('bootstrap needs --from <artifact-dir> or --from-repo')
+    print(await bootstrapSupervisor({ home, from, releaseRoot }))
     return
   }
   if (command === 'serve') {

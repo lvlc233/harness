@@ -17,6 +17,7 @@
     "@new-harness/base": "*",
     "@new-harness/bundle-core": "*",
     "@new-harness/capability-runtime": "*",
+    "@new-harness/command": "*",
     "@new-harness/host-api": "*",
     "@new-harness/host-sessions": "*",
     "@new-harness/llm": "*",

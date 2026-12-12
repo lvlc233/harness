@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import type { ModelRoute, ProviderFactory } from '@new-harness/llm'
 import { startWebHost } from '../src/server.ts'
 import { makeDistFixture } from './dist-fixture.ts'
+import { withJudgeStub } from './judge-stub.ts'
 
 // 测试不构建 studio 壳：用夹具产物让 host 有页面可服务。
 process.env.HARNESS_DIST = await makeDistFixture()
@@ -238,7 +239,7 @@ async function sessionMeta(home: string, sessionId: string): Promise<Record<stri
 test('1) 切换模型后下一次请求生效，状态/目录/会话列表都报告当前选择', async () => {
   const { cwd, home } = await makeDirs()
   const provider = recordingProvider()
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: provider.factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(provider.factory) })
   try {
     const switched = await selectModel(host.url, host.sessionId, {
       provider: 'deepseek',
@@ -318,7 +319,7 @@ test('1) 切换模型后下一次请求生效，状态/目录/会话列表都报
 test('2) 正在流式执行的请求保持启动时的选择，切换从不影响它', async () => {
   const { cwd, home } = await makeDirs()
   const provider = gatedProvider()
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: provider.factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(provider.factory) })
   try {
     const responsePromise = fetch(`${host.url}/api/chat`, {
       method: 'POST',
@@ -356,7 +357,7 @@ test('2) 正在流式执行的请求保持启动时的选择，切换从不影�
 test('3) 重开 host 后恢复切换过的模型与推理力度', async () => {
   const { cwd, home } = await makeDirs()
   const first = recordingProvider()
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: first.factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(first.factory) })
   const sessionId = host.sessionId
   try {
     await chat(host.url, sessionId, '先跑一轮')
@@ -375,7 +376,7 @@ test('3) 重开 host 后恢复切换过的模型与推理力度', async () => {
   }
 
   const second = recordingProvider()
-  const reopened = await startWebHost({ port: 0, cwd, home, llmFactory: second.factory })
+  const reopened = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(second.factory) })
   try {
     // 恢复会话：把服务端当前会话切回那个已有的会话。
     const opened = await fetch(`${reopened.url}/api/session`, {
@@ -411,7 +412,7 @@ test('3) 重开 host 后恢复切换过的模型与推理力度', async () => {
 test('4) 非法切换被拒绝：缺字段 400、未知会话 404、选择保持不变', async () => {
   const { cwd, home } = await makeDirs()
   const provider = recordingProvider()
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: provider.factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(provider.factory) })
   try {
     const missingProvider = await selectModel(host.url, host.sessionId, { model: 'x' })
     assert.equal(missingProvider.status, 400)

@@ -514,6 +514,10 @@ export class AnthropicProvider implements LlmProvider {
           ...(request.tools === undefined || request.tools.length === 0
             ? {}
             : { tools: request.tools.map(toWireTool) }),
+          // 强制调用：Messages API 用 `tool_choice` 表达，模型没有“不调”这一项。
+          ...(request.toolChoice === undefined
+            ? {}
+            : { tool_choice: { type: 'tool', name: request.toolChoice.name } }),
           // 开启 thinking 时 API 只接受 temperature=1；省略该字段等于默认值 1，
           // 因此这时不发送调用方的 temperature，其余情况照常透传。
           ...(request.temperature === undefined || thinking !== undefined

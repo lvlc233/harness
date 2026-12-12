@@ -21,6 +21,7 @@ import type {
   LlmProviderDescriptor,
   LlmRole,
   LlmUsage,
+  ResolvedChatRequest,
   StreamEvent,
   ToolSchema,
 } from '@new-harness/llm'
@@ -456,6 +457,25 @@ function toWireTool(tool: ToolSchema): {
 }
 
 /**
+ * 把“必须调用指定工具”译成 wire 上的 `tool_choice`。
+ *
+ * 语义上只有一种：这次调用不许不调工具。但 OpenAI 协议的两种写法覆盖面不同——
+ * 具名写法（`{type:'function', function:{name}}`）是后加的，不少网关与
+ * 兼容层只认字符串形式，会以“Invalid value for 'tool_choice'”整个请求拒掉。
+ * 只带一个工具时，`required` 与具名写法完全等价（清单里就它一个，必须调它），
+ * 所以单工具一律用 `required`：同一件事里挑覆盖面最广的编码，而不是加一层
+ * 探测或降级。
+ * @param request - 本次调用。
+ * @returns 要并进请求体的字段；不需要时为空对象。
+ */
+function toolChoiceOf(request: ResolvedChatRequest): Record<string, unknown> {
+  if (request.toolChoice === undefined) return {}
+  const single = request.tools?.length === 1 && request.tools[0]?.name === request.toolChoice.name
+  if (single) return { tool_choice: 'required' }
+  return { tool_choice: { type: 'function', function: { name: request.toolChoice.name } } }
+}
+
+/**
  * 归一 finish_reason。
  * @param reason - provider 原因。
  * @returns 本地原因。
@@ -553,6 +573,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
           ...(request.tools === undefined || request.tools.length === 0
             ? {}
             : { tools: request.tools.map(toWireTool) }),
+          ...toolChoiceOf(request),
           ...(request.maxTokens === undefined ? {} : { max_tokens: request.maxTokens }),
           ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
           // 推理力度只在调用方给出时才出现在 wire 上；语义由端点解释。

@@ -209,24 +209,24 @@ async function setup(options: {
   }
   const config = options.config ?? TEST_CONFIG
   const service = new Compaction(ctx, config, DEPS)
-  const record = ctx.records.create('compaction-test' as RecordId)
+  const record = ctx.records.create({ kind: 'memory' }, 'compaction-test' as RecordId)
   return { ctx, llm, service, record }
 }
 
 /** 写入一轮已闭合、超过预算的历史。 */
-function seedLongTurn(record: ReturnType<Context['records']['create']>): void {
-  record.append('turn/start', { input: 'go' })
-  record.append('step/start', { index: 1 })
-  record.append('user/message', { content: 'u'.repeat(12_000) })
-  record.append('assistant/message', { content: 'a'.repeat(12_000) })
-  record.append('user/message', { content: 'tail' })
-  record.append('turn/end', { steps: 1, outcome: 'completed' })
+async function seedLongTurn(record: ReturnType<Context['records']['create']>): Promise<void> {
+  await record.append('turn/start', { input: 'go' })
+  await record.append('step/start', { index: 1 })
+  await record.append('user/message', { content: 'u'.repeat(12_000) })
+  await record.append('assistant/message', { content: 'a'.repeat(12_000) })
+  await record.append('user/message', { content: 'tail' })
+  await record.append('turn/end', { steps: 1, outcome: 'completed' })
 }
 
 test('手动压缩成功：写检查点、跨度从 0 开始、尾部仍是真实消息', async () => {
   let flushed = 0
   const { service, record, llm } = await setup({ flush: async () => { flushed += 1 } })
-  seedLongTurn(record)
+  await seedLongTurn(record)
 
   const outcome = await service.compactNow(record, { route: ROUTE })
   assert.equal(outcome.outcome, 'applied')
@@ -271,7 +271,7 @@ test('manual 不看阈值：历史低于阈值也 applied', async () => {
       summary: { maxTokens: 64, contextWindow: 20_000 },
     },
   })
-  seedLongTurn(record)
+  await seedLongTurn(record)
 
   const outcome = await service.compactNow(record, { route: ROUTE })
   assert.equal(outcome.outcome, 'applied')
@@ -281,7 +281,7 @@ test('manual 不看阈值：历史低于阈值也 applied', async () => {
 
 test('manual 没有可压跨度：nothing-to-compact，不调模型', async () => {
   const { service, record, llm } = await setup()
-  record.append('user/message', { content: 'only one message' })
+  await record.append('user/message', { content: 'only one message' })
 
   const outcome = await service.compactNow(record, { route: ROUTE })
   assert.deepEqual(outcome, { outcome: 'nothing', reason: 'nothing-to-compact' })
@@ -291,7 +291,7 @@ test('manual 没有可压跨度：nothing-to-compact，不调模型', async () =
 
 test('C20 自动压力触发写检查点，派生历史价下降', async () => {
   const { service, record, llm } = await setup()
-  seedLongTurn(record)
+  await seedLongTurn(record)
   const priceOf = (): number => estimateMessagesTokens(
     fold(record.events()).map((entry) => render(entry.message)),
   ).total
@@ -308,11 +308,11 @@ test('C20 自动压力触发写检查点，派生历史价下降', async () => {
 
 test('C34 当前轮较早部分可压：跨度覆盖当前轮，尾部仍是真实消息', async () => {
   const { service, record } = await setup()
-  record.append('turn/start', { input: 'current' })
-  record.append('step/start', { index: 1 })
-  record.append('user/message', { content: 'u'.repeat(12_000) })
-  record.append('assistant/message', { content: 'a'.repeat(12_000) })
-  record.append('user/message', { content: 'tail-current' })
+  await record.append('turn/start', { input: 'current' })
+  await record.append('step/start', { index: 1 })
+  await record.append('user/message', { content: 'u'.repeat(12_000) })
+  await record.append('assistant/message', { content: 'a'.repeat(12_000) })
+  await record.append('user/message', { content: 'tail-current' })
 
   const outcome = await service.compact(record, { trigger: 'pressure', route: ROUTE })
   assert.equal(outcome.outcome, 'applied')
@@ -328,7 +328,7 @@ test('C34 当前轮较早部分可压：跨度覆盖当前轮，尾部仍是真�
 
 test('C35 resume：已压区间不重算，派生视图不变', async () => {
   const first = await setup()
-  seedLongTurn(first.record)
+  await seedLongTurn(first.record)
   const applied = await first.service.compact(first.record, { trigger: 'pressure', route: ROUTE })
   assert.equal(applied.outcome, 'applied')
   const events = first.record.events()
@@ -339,7 +339,7 @@ test('C35 resume：已压区间不重算，派生视图不变', async () => {
   const llm = fakeLlm()
   ctx.provide('llm', llm as never)
   const service = new Compaction(ctx, TEST_CONFIG, DEPS)
-  const resumed = ctx.records.restore('resumed' as RecordId, events)
+  const resumed = ctx.records.restore('resumed' as RecordId, events, { kind: 'memory' })
 
   const outcome = await service.compact(resumed, { trigger: 'pressure', route: ROUTE })
   assert.deepEqual(outcome, { outcome: 'nothing', reason: 'below-threshold' })
@@ -351,18 +351,18 @@ test('C26 子 agent 形态：单 prompt + 多步工具历史可压，末条不�
   const { service, record } = await setup({
     config: { historyBudgetTokens: 5_000, retainTokens: 1, pruneTokens: 0, summary: { maxTokens: 64 } },
   })
-  record.append('user/message', { content: 'subagent task prompt'.repeat(300) })
-  record.append('request/snapshot', {
+  await record.append('user/message', { content: 'subagent task prompt'.repeat(300) })
+  await record.append('request/snapshot', {
     step: 1,
     hash: 'tools-known',
     snapshot: { system: 's', injected: [], tools: [], context: { sections: [], variables: {} } },
   } as never)
-  record.append('assistant/message', {
+  await record.append('assistant/message', {
     content: '',
     toolCalls: [{ callId: cid('c1'), name: 'read', arguments: '{}' }],
   })
-  record.append('tool/result', { callId: cid('c1'), content: 'r'.repeat(16_000) })
-  record.append('assistant/message', { content: 'final answer' })
+  await record.append('tool/result', { callId: cid('c1'), content: 'r'.repeat(16_000) })
+  await record.append('assistant/message', { content: 'final answer' })
 
   const outcome = await service.compact(record, { trigger: 'pressure', route: ROUTE })
   assert.equal(outcome.outcome, 'applied', JSON.stringify(outcome))
@@ -378,7 +378,7 @@ test('checkpoint 记录摘要实际落到的 provider/model（fallback 后）', 
   const { service, record } = await setup({
     llm: fakeLlm({ attemptProvider: 'fallback-p', attemptModel: 'fallback-m' }),
   })
-  seedLongTurn(record)
+  await seedLongTurn(record)
 
   const outcome = await service.compactNow(record, { route: ROUTE })
   assert.equal(outcome.outcome, 'applied')
@@ -391,9 +391,9 @@ test('checkpoint 记录摘要实际落到的 provider/model（fallback 后）', 
 
 test('C17 轮次进行中手动压缩 → busy，日志无压缩事件', async () => {
   const { service, record, llm } = await setup()
-  record.append('turn/start', { input: 'go' })
-  record.append('step/start', { index: 1 })
-  record.append('user/message', { content: 'u'.repeat(12_000) })
+  await record.append('turn/start', { input: 'go' })
+  await record.append('step/start', { index: 1 })
+  await record.append('user/message', { content: 'u'.repeat(12_000) })
 
   const outcome = await service.compactNow(record, { route: ROUTE })
   assert.deepEqual(outcome, { outcome: 'busy', reason: 'turn-open' })
@@ -405,7 +405,7 @@ test('C17 两个手动调用并发：第二个 busy', async () => {
   let release!: () => void
   const gate = new Promise<void>((resolve) => { release = resolve })
   const { service, record, llm } = await setup({ llm: fakeLlm({ gate }) })
-  seedLongTurn(record)
+  await seedLongTurn(record)
 
   const first = service.compactNow(record, { route: ROUTE })
   await new Promise((resolve) => setImmediate(resolve))
@@ -419,9 +419,9 @@ test('C17 两个手动调用并发：第二个 busy', async () => {
 
 test('C30 摘要 await 期间出现新轮：写前再验失败 → busy，无检查点', async () => {
   const { service, record, llm } = await setup({
-    llm: fakeLlm({ duringCall: () => record.append('turn/start', { input: 'late' }) }),
+    llm: fakeLlm({ duringCall: async () => { await record.append('turn/start', { input: 'late' }) } }),
   })
-  seedLongTurn(record)
+  await seedLongTurn(record)
 
   const outcome = await service.compactNow(record, { route: ROUTE })
   assert.deepEqual(outcome, { outcome: 'busy', reason: 'turn-open' })
@@ -433,7 +433,7 @@ test('C43 检查点已 append 但 flush 失败 → FLUSH_FAILED，不返回 appl
   const { service, record } = await setup({
     flush: async () => { throw new Error('disk full') },
   })
-  seedLongTurn(record)
+  await seedLongTurn(record)
 
   await assert.rejects(
     service.compactNow(record, { route: ROUTE }),
@@ -451,7 +451,7 @@ test('C38 无容量时手动压缩抛 NO_CAPACITY 并写失败事件', async () 
     config: {},
     llm: fakeLlm({ modelWindow: undefined }),
   })
-  seedLongTurn(record)
+  await seedLongTurn(record)
 
   await assert.rejects(
     service.compactNow(record, { route: ROUTE }),
@@ -468,7 +468,7 @@ test('C38 无容量时手动压缩抛 NO_CAPACITY 并写失败事件', async () 
 
 test('C38 无容量时压力触发不主动压缩、不写事件', async () => {
   const { service, record, llm } = await setup({ config: {}, llm: fakeLlm() })
-  seedLongTurn(record)
+  await seedLongTurn(record)
 
   const outcome = await service.compact(record, {
     trigger: 'pressure',
@@ -485,7 +485,7 @@ test('C14 摘要失败：自动路径记事件并继续，手动路径抛', asyn
     message: 'provider raw 400',
   })
   const { service, record } = await setup({ llm: fakeLlm({ error }) })
-  seedLongTurn(record)
+  await seedLongTurn(record)
 
   const outcome = await service.compact(record, {
     trigger: 'pressure',
@@ -497,7 +497,7 @@ test('C14 摘要失败：自动路径记事件并继续，手动路径抛', asyn
   assert.equal((failed.data as { error?: string }).error, 'provider raw 400')
 
   const manual = await setup({ llm: fakeLlm({ error }) })
-  seedLongTurn(manual.record)
+  await seedLongTurn(manual.record)
   await assert.rejects(
     manual.service.compactNow(manual.record, { route: ROUTE }),
     (error: unknown) => {
@@ -514,7 +514,7 @@ test('C18 摘要失败后同一 turn 不再自动压缩；新 turn 恢复', asyn
     message: 'provider raw',
   })
   const { service, record, llm } = await setup({ llm: fakeLlm({ error }) })
-  seedLongTurn(record)
+  await seedLongTurn(record)
 
   const first = await service.compact(record, { trigger: 'pressure', route: ROUTE })
   assert.deepEqual(first, { outcome: 'nothing', reason: 'SUMMARY_FAILED' })
@@ -524,8 +524,8 @@ test('C18 摘要失败后同一 turn 不再自动压缩；新 turn 恢复', asyn
   assert.deepEqual(sameTurn, { outcome: 'nothing', reason: 'suppressed' })
   assert.equal(llm.calls.length, 1)
 
-  record.append('turn/start', { input: 'next' })
-  record.append('turn/end', { steps: 1, outcome: 'completed' })
+  await record.append('turn/start', { input: 'next' })
+  await record.append('turn/end', { steps: 1, outcome: 'completed' })
   const nextTurn = await service.compact(record, { trigger: 'pressure', route: ROUTE })
   assert.deepEqual(nextTurn, { outcome: 'nothing', reason: 'SUMMARY_FAILED' })
   assert.equal(llm.calls.length, 2)
@@ -535,14 +535,14 @@ test('C9/C10 修剪后压力回落：只写 prune，不调模型', async () => {
   const { service, record, llm } = await setup({
     config: { historyBudgetTokens: 1_200, retainTokens: 100, pruneTokens: 100, summary: { maxTokens: 64 } },
   })
-  record.append('turn/start', { input: 'go' })
-  record.append('step/start', { index: 1 })
-  record.append('user/message', { content: 'u'.repeat(4_000) })
-  record.append('assistant/message', {
+  await record.append('turn/start', { input: 'go' })
+  await record.append('step/start', { index: 1 })
+  await record.append('user/message', { content: 'u'.repeat(4_000) })
+  await record.append('assistant/message', {
     content: '',
     toolCalls: [{ callId: cid('c1'), name: 'read', arguments: '{}' }],
   })
-  record.append('tool/result', { callId: cid('c1'), content: 'r'.repeat(2_000) })
+  await record.append('tool/result', { callId: cid('c1'), content: 'r'.repeat(2_000) })
 
   const outcome = await service.compact(record, {
     trigger: 'pressure',
@@ -561,10 +561,10 @@ test('C9/C10 修剪后压力回落：只写 prune，不调模型', async () => {
 
 test('C45 大注入/大固定开销：本步跳过主动压缩，不抛配置错误、不写事件', async () => {
   const { service, record, llm } = await setup()
-  record.append('turn/start', { input: 'go' })
-  record.append('step/start', { index: 1 })
-  record.append('user/message', { content: 'u'.repeat(12_000) })
-  record.append('request/header', {
+  await record.append('turn/start', { input: 'go' })
+  await record.append('step/start', { index: 1 })
+  await record.append('user/message', { content: 'u'.repeat(12_000) })
+  await record.append('request/header', {
     step: 1,
     provider: 'p',
     model: 'm',
@@ -586,14 +586,14 @@ test('C32 当前轮的 1 MiB 工具结果：修剪到 pruneTokens 内，原始�
     config: { historyBudgetTokens: 2_000, retainTokens: 100, pruneTokens: 100, summary: { maxTokens: 64 } },
   })
   const big = 'x'.repeat(1_048_576)
-  record.append('turn/start', { input: 'read the file' })
-  record.append('step/start', { index: 1 })
-  record.append('user/message', { content: 'read the file' })
-  record.append('assistant/message', {
+  await record.append('turn/start', { input: 'read the file' })
+  await record.append('step/start', { index: 1 })
+  await record.append('user/message', { content: 'read the file' })
+  await record.append('assistant/message', {
     content: '',
     toolCalls: [{ callId: cid('c1'), name: 'read_file', arguments: '{}' }],
   })
-  const original = record.append('tool/result', { callId: cid('c1'), content: big })
+  const original = await record.append('tool/result', { callId: cid('c1'), content: big })
 
   const outcome = await service.compact(record, { trigger: 'pressure', route: ROUTE })
   assert.equal(outcome.outcome, 'nothing')
@@ -614,7 +614,7 @@ test('auto:false 关闭压力触发，只保留手动入口', async () => {
   const { service, record, llm } = await setup({
     config: { historyBudgetTokens: 5_000, auto: false },
   })
-  seedLongTurn(record)
+  await seedLongTurn(record)
   const outcome = await service.compact(record, {
     trigger: 'pressure',
     route: ROUTE,
@@ -625,16 +625,16 @@ test('auto:false 关闭压力触发，只保留手动入口', async () => {
 
 test('C44 跨度有工具调用但没有工具声明：SUMMARY_TOOLS_UNKNOWN，不猜 schema', async () => {
   const { service, record, llm } = await setup()
-  record.append('turn/start', { input: 'go' })
-  record.append('step/start', { index: 1 })
-  record.append('user/message', { content: 'u'.repeat(12_000) })
-  record.append('assistant/message', {
+  await record.append('turn/start', { input: 'go' })
+  await record.append('step/start', { index: 1 })
+  await record.append('user/message', { content: 'u'.repeat(12_000) })
+  await record.append('assistant/message', {
     content: '',
     toolCalls: [{ callId: cid('c1'), name: 'read', arguments: '{}' }],
   })
-  record.append('tool/result', { callId: cid('c1'), content: 'r'.repeat(12_000) })
-  record.append('assistant/message', { content: 'a'.repeat(12_000) })
-  record.append('user/message', { content: 'tail' })
+  await record.append('tool/result', { callId: cid('c1'), content: 'r'.repeat(12_000) })
+  await record.append('assistant/message', { content: 'a'.repeat(12_000) })
+  await record.append('user/message', { content: 'tail' })
 
   const outcome = await service.compact(record, { trigger: 'pressure', route: ROUTE })
   assert.deepEqual(outcome, { outcome: 'nothing', reason: 'SUMMARY_TOOLS_UNKNOWN' })
@@ -647,7 +647,7 @@ test('C27 缩到最早安全边界仍装不下：SUMMARY_INPUT_OVER_BUDGET，不
   const { service, record } = await setup({
     config: { historyBudgetTokens: 5_000, retainTokens: 100, summary: { maxTokens: 4_000 } },
   })
-  seedLongTurn(record)
+  await seedLongTurn(record)
 
   const outcome = await service.compact(record, { trigger: 'pressure', route: ROUTE })
   assert.deepEqual(outcome, { outcome: 'nothing', reason: 'SUMMARY_INPUT_OVER_BUDGET' })
@@ -662,16 +662,16 @@ test('C19 连续压缩吸收旧检查点：日志里只有一条可见检查点�
       summary: { maxTokens: 64, contextWindow: 20_000 },
     },
   })
-  seedLongTurn(record)
+  await seedLongTurn(record)
   const first = await service.compactNow(record, { route: ROUTE })
   assert.equal(first.outcome, 'applied')
   if (first.outcome !== 'applied') return
 
-  record.append('turn/start', { input: 'more' })
-  record.append('step/start', { index: 1 })
-  record.append('user/message', { content: 'u2'.repeat(6_000) })
-  record.append('assistant/message', { content: 'a2'.repeat(6_000) })
-  record.append('turn/end', { steps: 1, outcome: 'completed' })
+  await record.append('turn/start', { input: 'more' })
+  await record.append('step/start', { index: 1 })
+  await record.append('user/message', { content: 'u2'.repeat(6_000) })
+  await record.append('assistant/message', { content: 'a2'.repeat(6_000) })
+  await record.append('turn/end', { steps: 1, outcome: 'completed' })
 
   const second = await service.compactNow(record, { route: ROUTE })
   assert.equal(second.outcome, 'applied')
@@ -710,8 +710,8 @@ test('C31 连续 3 次压缩后，最终检查点仍保留文件路径、未完�
   ]
   const outcomes = []
   for (const fact of facts) {
-    record.append('user/message', { content: `${fact}\n${'x'.repeat(12_000)}` })
-    record.append('assistant/message', { content: 'y'.repeat(12_000) })
+    await record.append('user/message', { content: `${fact}\n${'x'.repeat(12_000)}` })
+    await record.append('assistant/message', { content: 'y'.repeat(12_000) })
     outcomes.push(await service.compact(record, { trigger: 'pressure', route: ROUTE }))
   }
 

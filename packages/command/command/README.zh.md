@@ -42,11 +42,13 @@ const command = findCommand(commands, 'review')
 if (command !== undefined) console.log(expandCommand(command, 'src/a.ts'))
 ```
 
-CLI：`/review src/a.ts`，`/commands` 列出全部。
+两侧各有一个不碰模板正文的入口：`listCommandSummaries(home)` 给出 `{ name, description }` 行给菜单用（`GET /api/commands`），`expandSlashText(home, text)` 从一条原始消息里认出 `/name args` 并给出 prompt——名字不是已定义命令时原样返回，因为 `/usr/bin` 是普通消息。
+
+CLI：`/review src/a.ts`，`/commands` 列出全部；宿主在每条用户消息进轮之前调一次 `expandSlashText`。
 
 ## Understand the implementation
 
-`loadCommands` 读 `.md` 文件，按安全规则校验名字，解析可选 `---` front matter，跳过空正文，按名字排序。`expandCommand` 替换所有 `$ARGUMENTS`；没有占位符时把非空参数追加到空行之后。`findCommand` 是线性查找。
+`loadCommands` 读 `.md` 文件，按安全规则校验名字，解析可选 `---` front matter，跳过空正文，按名字排序。`expandCommand` 替换所有 `$ARGUMENTS`；没有占位符时把非空参数追加到空行之后。`findCommand` 是线性查找。`listCommandSummaries` 就是 `loadCommands` 去掉 `template` 的投影；`expandSlashText` 每次调用都重读命令目录，所以放进去一个 `.md` 下一条消息就生效，不用重启。
 
 ## Further Exploration
 

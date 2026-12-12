@@ -11,7 +11,7 @@ import RecordStore from '@new-harness/record'
 import LlmRegistry from '@new-harness/llm'
 import ContextRegistry from '@new-harness/context'
 import ToolRegistry from '@new-harness/tools'
-import { CHAT_MODE, PLAN_EXECUTE_MODE, normalizeMode } from '@new-harness/mode'
+import { CHAT_MODE, normalizeMode } from '@new-harness/mode'
 import type { AgentMode } from '@new-harness/mode'
 import type { ChatRequest, StreamEvent } from '@new-harness/llm'
 import type { RecordId } from '@new-harness/record'
@@ -94,7 +94,7 @@ async function boot(scripts: readonly Script[]): Promise<Booted> {
     },
   })
   await ctx.use(AgentLoop)
-  const record = ctx.records.create()
+  const record = ctx.records.create({ kind: 'memory' })
   return { ctx, recordId: record.id, requests, toolCalls }
 }
 
@@ -184,18 +184,30 @@ test('4) 必需能力在运行时缺席时失败关闭（附件）', async () =>
   await handle.dispose()
 })
 
-test('5) sequence：先单次推理产出计划，再进入工具循环执行', async () => {
+test('5) sequence：先走一次不带工具的推理，再进入工具循环执行', async () => {
   const app = await boot([
-    say('PLAN: echo x'),
+    say('THINK: echo x'),
     callTool('echo', { text: 'x' }),
     say('DONE'),
   ])
-  const handle = await app.ctx.agents.create({ driver: binding(app, PLAN_EXECUTE_MODE) })
+  const sequence = normalizeMode({
+    id: 'staged',
+    capabilities: { model: { required: true }, tools: { required: false } },
+    organization: {
+      kind: 'sequence',
+      phases: [
+        { id: 'think', organization: { kind: 'single' } },
+        { id: 'work', organization: { kind: 'tool-loop' } },
+      ],
+    },
+    prompt: 'Walk the phases in order.',
+  })
+  const handle = await app.ctx.agents.create({ driver: binding(app, sequence) })
   handle.send({ content: 'do it' })
   await handle.whenIdle()
 
   assert.equal(app.requests.length, 3)
-  // 计划阶段没有工具面；执行阶段才有。
+  // 第一阶段没有工具面；工具循环阶段才有。
   assert.equal(app.requests[0]?.tools, undefined)
   assert.deepEqual(app.requests[1]?.tools?.map((tool) => tool.name), ['echo'])
   assert.equal(app.toolCalls.count, 1)

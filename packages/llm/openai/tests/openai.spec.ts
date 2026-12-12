@@ -542,7 +542,7 @@ test('18) 空块数组与未知块类型按 INVALID_REQUEST 拒绝；tool/assist
   ])
 })
 
-test('19) 文件块在任何角色上都映射成 [file <name>] 文本占位，不报错也不带字节', async () => {
+test('19) 文件块在任何角色上都映射成 [file <name> at <path>] 文本占位，不报错也不带字节', async () => {
   const captured: Captured = {}
   const provider = createOpenAICompatibleProvider({
     apiKey: 'k',
@@ -555,6 +555,7 @@ test('19) 文件块在任何角色上都映射成 [file <name>] 文本占位，�
     size: 5,
     sha256: 'b'.repeat(64),
     name: 'notes.txt',
+    path: `/home/attachments/${'b'.repeat(64)}.txt`,
   }
   await drain(provider, {
     messages: [
@@ -568,11 +569,11 @@ test('19) 文件块在任何角色上都映射成 [file <name>] 文本占位，�
       role: 'user',
       content: [
         { type: 'text', text: '看文件' },
-        { type: 'text', text: '[file notes.txt]' },
+        { type: 'text', text: `[file notes.txt at /home/attachments/${'b'.repeat(64)}.txt]` },
       ],
     },
-    { role: 'assistant', content: '[file notes.txt]' },
-    { role: 'tool', content: '[file notes.txt]', tool_call_id: 'c1' },
+    { role: 'assistant', content: `[file notes.txt at /home/attachments/${'b'.repeat(64)}.txt]` },
+    { role: 'tool', content: `[file notes.txt at /home/attachments/${'b'.repeat(64)}.txt]`, tool_call_id: 'c1' },
   ])
 })
 

@@ -67,7 +67,7 @@ export interface ResolvedImageBlock {
  * 一份非图片文件块：只带附件引用，字节留在 `ctx.attachments` 里。
  *
  * 请求组装层不解析文件字节，也不把它换成图片式的 data URL：`buildRequest()`
- * 与适配器都把它映射成确定性文本占位 `[file <name|id>]`。
+ * 与适配器都把它映射成确定性文本占位 `[file <name|id> at <path>]`。
  */
 export interface FileBlock {
   /** 块类型判别字段。 */
@@ -162,6 +162,13 @@ export interface ChatRequest {
   readonly messages: readonly LlmMessage[]
   /** 可供模型调用的工具；省略表示纯文本调用。 */
   readonly tools?: readonly ToolSchema[]
+  /**
+   * 强制调用的工具名；省略表示由模型自行决定。
+   *
+   * 给出时必须是 `tools` 里存在的名字。它不是“建议”——协议层用强制选择表达，
+   * 模型没有“不调”这个选项。需要一次结构化答复又不想依赖自由文本解析时用它。
+   */
+  readonly toolChoice?: { readonly name: string }
   /** 输出 token 上限；给出时必须是正整数。 */
   readonly maxTokens?: number
   /** 采样温度；给出时必须在 [0,2] 内。 */
@@ -181,8 +188,7 @@ export interface ChatRequest {
 }
 
 /** provider 边界的完整请求：图片已解析，调用方不得直接构造。 */
-export interface ResolvedChatRequest extends Omit<ChatRequest, 'messages'> {
-  /** 对话消息；图片已由组装层解析成内联字节。 */
+export interface ResolvedChatRequest extends Omit<ChatRequest, 'messages'> {  /** 对话消息；图片已由组装层解析成内联字节。 */
   readonly messages: readonly ResolvedLlmMessage[]
 }
 
@@ -298,7 +304,8 @@ export interface LlmAttemptReport {
  * 一次调用的控制选项。
  *
  * `signal` 取消整次逻辑调用（包括排队、退避等待与 provider 调用）；
- * `onAttempt` 在每次尝试结束时同步收到报告，回调抛出的异常被忽略，不影响调用。
+ * `onAttempt` 在每次尝试结束时收到报告，调用方等它完成；它抛出的异常会让这次
+ * 逻辑调用失败——调用方用它写已提交事件，写不进去就是失败，不能被吞掉。
  */
 export interface LlmCallOptions {
   /** 取消信号；已中止时不再发起新的尝试。 */
@@ -306,10 +313,10 @@ export interface LlmCallOptions {
   /**
    * 每次尝试结束时的报告回调。
    *
-   * 回调同步执行；它抛出的异常被捕获并忽略，调用结果不受影响。
+   * 调用方等它完成；它抛出的异常让这次逻辑调用失败。
    * @param report - 本次尝试的结局与计量。
    */
-  readonly onAttempt?: (report: LlmAttemptReport) => void
+  readonly onAttempt?: (report: LlmAttemptReport) => void | Promise<void>
 }
 
 /** 把一条流聚合出来的完整回复。 */

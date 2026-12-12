@@ -42,11 +42,13 @@ const command = findCommand(commands, 'review')
 if (command !== undefined) console.log(expandCommand(command, 'src/a.ts'))
 ```
 
-CLI: `/review src/a.ts`, `/commands` lists them.
+Two shortcuts exist for the two sides that need them without the template body: `listCommandSummaries(home)` returns `{ name, description }` rows for a menu (`GET /api/commands`), and `expandSlashText(home, text)` parses `/name args` out of a raw message and returns the prompt — the text comes back unchanged when the name is not a defined command, because `/usr/bin` is a normal message.
+
+CLI: `/review src/a.ts`, `/commands` lists them; the host daemon expands every user message through `expandSlashText` once, on the way into a turn.
 
 ## Understand the implementation
 
-`loadCommands` reads `.md` files, validates names against a safe pattern, parses optional `---` front matter, skips empty bodies, and sorts by name. `expandCommand` replaces every `$ARGUMENTS`; without the placeholder it appends non-empty arguments after a blank line. `findCommand` is a linear lookup.
+`loadCommands` reads `.md` files, validates names against a safe pattern, parses optional `---` front matter, skips empty bodies, and sorts by name. `expandCommand` replaces every `$ARGUMENTS`; without the placeholder it appends non-empty arguments after a blank line. `findCommand` is a linear lookup. `listCommandSummaries` is `loadCommands` plus a projection that drops `template`; `expandSlashText` re-reads the command directory on every call, so adding a `.md` takes effect on the next message without a restart.
 
 ## Further Exploration
 

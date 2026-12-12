@@ -38,8 +38,8 @@ import type { RecordId } from './src/index.ts'
 const ctx = new Context()
 await ctx.use(RecordStore) // provides ctx.records
 
-const record = ctx.records.create(brandString<RecordId>('r1'))
-// create() with no argument allocates record-<n>
+const record = ctx.records.create({ kind: 'memory' }, brandString<RecordId>('r1'))
+// create() with no id allocates record-<n>; durability is mandatory and has no default
 ```
 
 ### 追加事件
@@ -49,25 +49,27 @@ import type { CallId } from '@new-harness/record'
 
 const cid = (raw: string): CallId => brandString<CallId>(raw)
 
-record.append('user/message', { content: 'hello' })
-record.append('assistant/message', {
+await record.append('user/message', { content: 'hello' })
+await record.append('assistant/message', {
   content: '',
   toolCalls: [{ callId: cid('call-1'), name: 'read', arguments: '{"path":"a.txt"}' }],
 })
-record.append('tool/result', { callId: cid('call-1'), content: 'ok', isError: false })
+await record.append('tool/result', { callId: cid('call-1'), content: 'ok', isError: false })
 
 record.seq          // 3
 record.eventAt(1)   // the assistant event, or undefined
 record.events()     // readonly RecordEvent[], frozen, in seq order
 ```
 
-`append()` 返回已提交的 `RecordEvent`，`seq` 从 0 开始连续分配，另外打一个 `time` epoch 毫秒时间戳。负载必须能无损往返 JSON：`bigint`、函数、symbol、值为 `undefined` 的字段、非有限数、环、稀疏数组空洞，以及非普通对象（`Date`、`Map`、类实例）都会以 `record event data is not lossless JSON at <path>: <reason>` 被拒绝，而被拒绝的负载什么也不会提交。
+`append()` 是 `Promise<RecordEvent>`，**必须 `await`**：提交点只有一个——`Durability` 端口写入成功之后 event 才进入日志、才对 `events()` / `eventAt()` / `seq` 可见。写入失败时日志、`seq` 与文件都没有变：这条事件从未存在过，下一条 append 复用同一个 `seq`。提交在 record 内部串行执行，并发调用按到达顺序排队。`seq` 从 0 开始连续分配，另外打一个 `time` epoch 毫秒时间戳。负载必须能无损往返 JSON：`bigint`、函数、symbol、值为 `undefined` 的字段、非有限数、环、稀疏数组空洞，以及非普通对象（`Date`、`Map`、类实例）都会以 `record event data is not lossless JSON at <path>: <reason>` 被拒绝，而被拒绝的负载什么也不会提交。
 
-除了三种消息事件，loop 还会写持久化生命周期事件：`turn/start { input, source? }`、`turn/end { steps, outcome }`、`step/start { index }`、`step/end { index, toolCalls }`、`tool/call { callId, name }`、`request/header { step, provider, model, tools?, estimatedInputTokens?, contextWindow?, estimate? }` 与 `assistant/attempt { step, attempt, provider, model, outcome, error?, errorDetail?, usage?, firstTokenMs?, durationMs? }`。一次**真实 provider 调用**写一条 `assistant/attempt`（成功的调用也写），`provider` / `model` 是这次尝试真正落到的路由，fallback 后与这一步的 `request/header` 不同；`attempt` 是整条调用链里从 1 开始的序号，`outcome` 是 `completed` / `failed` / `cancelled`，`usage` 是 provider 报告的计量，`error` 是失败或取消时的单行 `<CODE>: <message>`，`errorDetail` 是 provider 的原文。`errorDetail` 只进日志：不投影、不参与估算，客户端只读 `error`，所以终止性的 `CONTEXT_WINDOW` 失败在 `error` 里保持稳定的 `CODE: TEXT`，原文留在 `errorDetail`。`durationMs` 是从那次尝试开始到终止事件的毫秒整数；`firstTokenMs` 是从开始到第一个非终止事件的毫秒整数，attempt 全程没有产出事件时省略。provider 根本没被构建出来的尝试不写这条事件。token 用量只记在 attempt 上：`assistant/message` 只有正文、工具调用与块，没有 `usage`。`request/header.tools` 按 schema 顺序列出这一步发给模型的工具名，这一步没有工具时省略该字段。header 也带这一步的输入估算：`estimatedInputTokens` 是总量，`estimate` 把它拆成 `text` / `files` / `tools` / `images` / `unknownImages` / `total`（四项已计数的分项之和等于 `total`，`unknownImages` 是没有图片估算口径覆盖的图片张数），`contextWindow` 是这份估算的分母——只有模型能力声明了窗口时才写。三个字段都是可选的，record 只把它们当普通数字存：不带它们追加的 header 保持旧形状，它们也都不改变模型看到的内容。生命周期事件只记步号，不再带构成模式的 `phase` / `node`；旧日志里多出来的这些字段不被读取。这些事件只进日志，不投影进模型历史，所以重放能重建 turn/step 边界，以及每一步的模型路由与工具面，而模型看到的内容不变。
+除了三种消息事件，loop 还会写持久化生命周期事件：`turn/start { input, source? }`、`turn/end { steps, outcome }`、`step/start { index }`、`step/end { index, toolCalls }`、`tool/call { callId, name }`、`request/header { step, provider, model, tools?, estimatedInputTokens?, contextWindow?, estimate? }` 与 `assistant/attempt { step, attempt, provider, model, outcome, error?, errorDetail?, usage?, firstTokenMs?, durationMs? }`，以及调用方随消息带了判定时的 `mode/decided`。一次**真实 provider 调用**写一条 `assistant/attempt`（成功的调用也写），`provider` / `model` 是这次尝试真正落到的路由，fallback 后与这一步的 `request/header` 不同；`attempt` 是整条调用链里从 1 开始的序号，`outcome` 是 `completed` / `failed` / `cancelled`，`usage` 是 provider 报告的计量，`error` 是失败或取消时的单行 `<CODE>: <message>`，`errorDetail` 是 provider 的原文。`errorDetail` 只进日志：不投影、不参与估算，客户端只读 `error`，所以终止性的 `CONTEXT_WINDOW` 失败在 `error` 里保持稳定的 `CODE: TEXT`，原文留在 `errorDetail`。`durationMs` 是从那次尝试开始到终止事件的毫秒整数；`firstTokenMs` 是从开始到第一个非终止事件的毫秒整数，attempt 全程没有产出事件时省略。provider 根本没被构建出来的尝试不写这条事件。token 用量只记在 attempt 上：`assistant/message` 只有正文、工具调用与块，没有 `usage`。`request/header.tools` 按 schema 顺序列出这一步发给模型的工具名，这一步没有工具时省略该字段。header 也带这一步的输入估算：`estimatedInputTokens` 是总量，`estimate` 把它拆成 `text` / `files` / `tools` / `images` / `unknownImages` / `total`（四项已计数的分项之和等于 `total`，`unknownImages` 是没有图片估算口径覆盖的图片张数），`contextWindow` 是这份估算的分母——只有模型能力声明了窗口时才写。三个字段都是可选的，record 只把它们当普通数字存：不带它们追加的 header 保持旧形状，它们也都不改变模型看到的内容。生命周期事件只记步号，不再带构成模式的 `phase` / `node`；旧日志里多出来的这些字段不被读取。这些事件只进日志，不投影进模型历史，所以重放能重建 turn/step 边界，以及每一步的模型路由与工具面，而模型看到的内容不变。
+
+`mode/decided` 记录这一轮为什么这样接：`{ mode?, active, switchedFrom?, provider?, model?, reason?, ms?, usage?, error? }`，写在 `turn/start` 之后、`user/message` 之前。`mode` 是判定给的方式，判定失败时省略；`active` 是这一轮实际开工的方式；`switchedFrom` 只在实际换过时出现，值是换之前的方式——「换没换」读这个字段，不比较 `mode` 与 `active`：换成判定的那个方式后两者相等，判定当前这种方式时两者也相等。`provider` / `model` 是判定那次调用落到的路由，判定在发出请求前就失败时省略；`ms` 与 `usage` 描述判定那次调用本身，不是这一轮模型的调用。`error` 表示这一轮没按判定开工：判定失败（`mode` 省略），或换方式失败（`mode` 保留、`active` 是留下的那个方式）。只有调用方把判定放进 `AgentInput.metadata` 的 `MODE_DECISION_KEY` 键时才有这条事件；排队执行、steering 注入与子代理都没有。读日志做界面回放的一方拿到的就是实时流里那份数据。
 
 任务注册表还写两条后台任务生命周期事件：`job/start { id, kind, label, startedAt, tool? }` 与 `job/end { id, status, exitCode?, endedAt, detail? }`；`status` 是 `completed`、`killed` 或 `failed`。同一 id 只有 start、没有 end 表示结算没有被记录（进程在任务结束前退出）：读日志的一方必须把它保留为**不完整历史**，不能推断完成或失败，也不能重放。逐条输出不进 record——输出环只在宿主进程内存里。
 
-检查点失败会写一条 `checkpoint/failed { barrier, error }`（`barrier` 是 `step` / `request` / `tool`）；它只用于恢复现场与断言，不投影进模型历史。`tool/call { callId, name }` 在工具真正开始执行前写入：调用通过参数解析、scope 校验与 guards 之后由 tools 注册表追加，loop 在执行 `execute()` 之前把它 flush 到盘。它不投影进模型历史；恢复时靠它区分两种悬空调用。修复悬空工具调用时补的 `tool/result` 是普通结果事件（`isError: true`），因此派生历史、replay 与 UI 都按普通工具结果处理，不会自行重试调用：内容以 `TOOL_OUTCOME_UNKNOWN:` 开头表示调用有 `tool/call`（可能执行过，重试前要核实副作用），以 `TOOL_NOT_STARTED:` 开头表示调用从未开始（可以安全重试）。
+检查点屏障失败**不再写事件**：提交点已经在 `append()` 上，失败当场抛出、堆栈就是现场，为一个不可能落盘的失败留痕没有意义。`checkpoint/failed` 的类型仍然导出（标了 `@deprecated`），旧日志照常可读。`tool/call { callId, name }` 在工具真正开始执行前写入：调用通过参数解析、scope 校验与 guards 之后由 tools 注册表追加，loop 在执行 `execute()` 之前把它 flush 到盘。它不投影进模型历史；恢复时靠它区分两种悬空调用。修复悬空工具调用时补的 `tool/result` 是普通结果事件（`isError: true`），因此派生历史、replay 与 UI 都按普通工具结果处理，不会自行重试调用：内容以 `TOOL_OUTCOME_UNKNOWN:` 开头表示调用有 `tool/call`（可能执行过，重试前要核实副作用），以 `TOOL_NOT_STARTED:` 开头表示调用从未开始（可以安全重试）。
 
 ### 派生模型历史
 
@@ -163,15 +165,15 @@ record.eventAt(5)                         // 被替换的 event 仍在日志里
 ### fork 一条 record
 
 ```text
-const child = record.fork()      // copy every committed event
-const partial = record.fork(0)   // copy seq 0 only; the boundary is inclusive
+const child = record.fork({ kind: 'memory' })      // copy every committed event
+const partial = record.fork({ kind: 'memory' }, 0)   // copy seq 0 only; the boundary is inclusive
 
 child.id                        // a fresh record-<n>
 child.meta                      // { forkedFrom: 'r1', inheritedEventCount: n }
 child.append('user/message', { content: 'child-only' }) // parent.seq unchanged
 ```
 
-`fork()` 把前缀复制进一条新的独立 record，并把 `forkedFrom` 与 `inheritedEventCount` 记进它冻结的 `meta`。边界默认是最新一条 event，必须是已提交日志内的整数；空 record 在边界为 `-1` 或 `0` 时 fork 出空子 record。子 record 与父 record 不共享任何数组：fork 复制日志，往任何一边追加都碰不到另一边。
+`fork(durability, boundary?)` 的第一个参数是新 record 的持久化契约，必填：父 record 的提交端口绑的是父 record 的存储位置，不能被新 record 继承。`fork()` 把前缀复制进一条新的独立 record，并把 `forkedFrom` 与 `inheritedEventCount` 记进它冻结的 `meta`。边界默认是最新一条 event，必须是已提交日志内的整数；空 record 在边界为 `-1` 或 `0` 时 fork 出空子 record。子 record 与父 record 不共享任何数组：fork 复制日志，往任何一边追加都碰不到另一边。
 
 ### 查找、列出与遗忘 record
 
@@ -179,6 +181,8 @@ child.append('user/message', { content: 'child-only' }) // parent.seq unchanged
 ctx.records.get(record.id)    // Record | undefined
 ctx.records.list()            // readonly Record[], frozen, in creation order
 ctx.records.remove(record.id) // drops the registry entry and detaches it; reads still work
+ctx.records.adopt(record)     // register an existing record (write-ownership handover)
+ctx.records.forget(record)    // drop the registry entry WITHOUT detaching
 ```
 
 ### 观察追加
@@ -208,16 +212,24 @@ event 进入日志之后，store 在自己的 context 上发布 `record/append`�
 ### 提交路径
 
 ```text
-append(type, data)
+append(type, data): Promise<RecordEvent>      // queued on the record's serial chain
   -> snapshot(data): deep copy + freeze + reject anything JSON cannot round-trip
   -> assertMessageEventData(type, data): the three message events' current shape
   -> replacementOf(type, data, log.length): whitelist + span bounds + message shape
-  -> push Object.freeze({ seq: log.length, time: Date.now(), type, data })
-  -> store.publishAppend(record, event)  ->  ctx.emit('record/append', record, event)
+  -> event = Object.freeze({ seq: log.length, time: Date.now(), type, data })
+  -> await durability.commit(event)            // the one and only commit point
+  -> push event
+  -> await store.publishAppend(record, event)  -> ctx.parallel('record/append', ...)
   -> return the frozen event
 ```
 
-所有拒绝都发生在 push 之前，所以一次失败的 append 不动 `seq`，也不发布任何东西。snapshot 是复制而不是信任调用方的对象：数组与普通对象逐层重建并冻结，这就是为什么调用方改自己传进来的对象改不动历史。
+所有拒绝都发生在提交之前，所以一次失败的 append 不动 `seq`，也不发布任何东西。snapshot 是复制而不是信任调用方的对象：数组与普通对象逐层重建并冻结，这就是为什么调用方改自己传进来的对象改不动历史。
+
+`Durability` 构造时必须显式给出，没有缺省：`{ kind: 'durable', commit }` 或 `{ kind: 'memory' }`。「忘了注册端口」不能被当成「纯内存」而静默丢掉持久化。提交端口连回滚都失败时抛 `RecordPoisonedError`，record 进入 poisoned 终态、拒绝继续追加——那是唯一的停止条件，且只在字节状态未知时触发。
+
+通知不是提交：`publishAppend` 逐个监听者隔离派发（`ctx.emit` 会在第一个抛错的监听者处中断，后面的收不到），失败只发 `record/append-listener-failed` 并计入 `appendListenerFailures`，不让 `append` 拒绝——事件此时已经在文件与内存里。
+
+`settled()` 等串行队列排空：旁路写入（任务生命周期、agent 间消息）允许不 await 自己的提交，但读方要按 `record.seq` 切「本轮新增了什么」时必须先等它，否则在飞的提交会让切点偏小。`rebind(store, durability)` 换归属与提交端口（写权交接），排在队列里：换之前入队的提交仍走旧端口。
 
 ### 派生历史
 
@@ -238,6 +250,7 @@ deriveMessages()
 
 ### 不变量
 
+- 提交即写入：event 进入日志之前已经写成功，文件里没有「已提交但未落盘」的状态；去掉末尾半行后 `seq` 恰是 `0..n-1` 密排，洞构造不出来。
 - `seq` 连续：event 编号 `0..n-1` 无空洞，且 `record.seq === record.events().length`。
 - 已提交 event 与调用方脱离并冻结；`append()` 之后改原负载，读者看到的东西不变。
 - 被拒绝的负载既不提交，也不发布。
@@ -308,7 +321,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 
 这些是当前约定本身的约束，不是任务积压。
 
-- **只在内存里。** 没有持久化、没有文件、重启后无法回放：record 的寿命等于 store 和进程的寿命。
+- **本包不碰文件。** 持久化由构造时给的 `Durability` 端口提供（JSONL 后端在 `session-persistence-jsonl`）；`{ kind: 'memory' }` 的 record 寿命等于 store 和进程的寿命，重启后无法回放。
 - **校验是结构性的，不是语义性的。** 任何带声明键的普通对象都会被接受；`tool/result` 指名一个不存在的 `callId` 照样提交成功，折叠也从不把调用与结果配对。配对是写入端的不变量。
 - **没有删除。** 只追加：event 留在日志里、留在 `events()` 里，日志永不缩短。替换只是让它的跨度从派生历史里消失。
 - **替换跨度在折叠时校验。** `append()` 拒绝坏跨度与坏消息形状，但两条各自诚实的替换仍可能相交；折叠此时抛错并点名两个事件的 seq，而不是挑一个前缀。

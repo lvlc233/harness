@@ -428,7 +428,7 @@ Commands:
 Chat options:
   --resume [id]       resume the latest session, or the given one
   --session <id>      open or create the given session
-  --mode <id>         agent mode id (builtin chat/react/plan-execute or <home>/modes/<id>.md)
+  --mode <id>         agent mode id (builtin chat/react or <home>/modes/<id>.md)
   --provider <name>   model provider (default: deepseek)
   --model <name>      model name (default: deepseek-chat)
   --reasoning-effort <id>  reasoning effort for this run (overrides profile and llm.json defaults)

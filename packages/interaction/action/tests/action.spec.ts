@@ -90,7 +90,7 @@ async function boot(executed: Executed[]): Promise<{ ctx: Context; recordId: Rec
     },
   }
   mountAction(ctx, { host })
-  const record = ctx.records.create(brandString<RecordId>('session-1'))
+  const record = ctx.records.create({ kind: 'memory' }, brandString<RecordId>('session-1'))
   return { ctx, recordId: record.id }
 }
 
@@ -142,9 +142,10 @@ test('4) 成功执行写 action/result：标题、回执与结果都在事件里
   })
   assert.deepEqual(executed, [{ recordId, actionId: SEARCH.id, args: { query: '设计稿' } }])
   const events = record.events().filter((event) => event.type.startsWith('action/'))
-  assert.equal(events.length, 1)
-  assert.equal(events[0]!.type, 'action/result')
-  const data = events[0]!.data as {
+  // 执行前先提交 action/started：副作用不可回滚，日志必须先承认它开始过。
+  assert.deepEqual(events.map((event) => event.type), ['action/started', 'action/result'])
+  assert.equal((events[0]!.data as { action: string }).action, SEARCH.id)
+  const data = events[1]!.data as {
     action: string
     title: string
     receipt: string
@@ -190,7 +191,7 @@ test('6) 执行器抛错写成可见失败，不静默、不吞', async () => {
       },
     },
   })
-  const record = ctx.records.create(brandString<RecordId>('session-2'))
+  const record = ctx.records.create({ kind: 'memory' }, brandString<RecordId>('session-2'))
   await ctx.action.accept(record, { ok: true, action: { action: SEARCH.id, args: { query: 'x' } } })
   const failed = record.events().find((event) => event.type === 'action/failed')
   assert.match((failed?.data as { error: string }).error, /隔离执行失败/)

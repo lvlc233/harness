@@ -58,8 +58,6 @@ export interface ModeDraft {
   readonly capabilities: Readonly<Record<ModeCapabilityId, ModeCapabilityDemand>>
   /** 组织方式。 */
   readonly organization: ModeOrganizationDraft
-  /** 新会话默认是否进入计划。 */
-  readonly planning: boolean
 }
 
 /** 本地形状检查的结果。 */
@@ -92,7 +90,6 @@ export function blankModeDraft(id = ''): ModeDraft {
     prompt: '',
     capabilities,
     organization: { kind: 'single', phases: [] },
-    planning: false,
   }
 }
 
@@ -125,7 +122,6 @@ export function draftFromContract(mode: ModeContract): ModeDraft {
     prompt: mode.prompt ?? '',
     capabilities,
     organization,
-    planning: mode.policies?.planning === true,
   }
 }
 
@@ -164,7 +160,6 @@ export function serializeModeDraft(draft: ModeDraft): string {
     ...(draft.description.trim() === '' ? {} : { description: draft.description }),
     capabilities,
     organization: contractOrganization(draft.organization),
-    ...(draft.planning ? { policies: { planning: true } } : {}),
   }
   const header = stringifyYaml(front, { lineWidth: 0 }).trimEnd()
   const prompt = draft.prompt.trim()
@@ -373,16 +368,6 @@ export function updatePhaseOrganization(
         at === index ? { ...phase, organization } : phase),
     },
   }
-}
-
-/**
- * 改 planning 策略。
- * @param draft - 草稿。
- * @param planning - 新值。
- * @returns 新草稿。
- */
-export function setModePlanning(draft: ModeDraft, planning: boolean): ModeDraft {
-  return { ...draft, planning }
 }
 
 /**

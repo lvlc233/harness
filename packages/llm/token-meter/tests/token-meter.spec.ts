@@ -22,13 +22,24 @@ import type { ResolvedChatRequest, ToolSchema } from '@new-harness/llm'
 import type { RecordEvent } from '@new-harness/record'
 
 /** 一份文件附件引用：只带 id 与展示名，不含字节。 */
-const fileRef = { id: 'doc-1', mediaType: 'text/plain', size: 8, sha256: 'f'.repeat(64), name: 'notes.md' } as const
+/** 文件字节的绝对位置；引用带它，占位文本也带它。 */
+const FILE_PATH = `/home/attachments/${'f'.repeat(64)}.md`
+
+/** 一份文件引用；估算只看占位文本长度，不看字节。 */
+const fileRef = {
+  id: 'doc-1',
+  mediaType: 'text/plain',
+  size: 8,
+  sha256: 'f'.repeat(64),
+  name: 'notes.md',
+  path: FILE_PATH,
+} as const
 
 /** 一张图片附件引用：估算时只看张数，不看尺寸与字节。 */
 const imageRef = { id: 'img-1', mediaType: 'image/png', size: 8, sha256: 'i'.repeat(64) } as const
 
-/** `[file notes.md]` 的 ASCII 字符数。 */
-const FILE_PLACEHOLDER = '[file notes.md]'
+/** 文件块换成的占位文本：`[file notes.md at <path>]`。 */
+const FILE_PLACEHOLDER = `[file notes.md at ${FILE_PATH}]`
 
 /** 构造一条 `request/header` 事件；`extra` 用来加本包读取的可选估计字段。 */
 function header(seq: number, extra: Record<string, unknown>): RecordEvent<'request/header'> {

@@ -38,8 +38,8 @@ import type { RecordId } from './src/index.ts'
 const ctx = new Context()
 await ctx.use(RecordStore) // provides ctx.records
 
-const record = ctx.records.create(brandString<RecordId>('r1'))
-// create() with no argument allocates record-<n>
+const record = ctx.records.create({ kind: 'memory' }, brandString<RecordId>('r1'))
+// create() with no id allocates record-<n>; durability is mandatory and has no default
 ```
 
 ### Append events
@@ -49,25 +49,27 @@ import type { CallId } from '@new-harness/record'
 
 const cid = (raw: string): CallId => brandString<CallId>(raw)
 
-record.append('user/message', { content: 'hello' })
-record.append('assistant/message', {
+await record.append('user/message', { content: 'hello' })
+await record.append('assistant/message', {
   content: '',
   toolCalls: [{ callId: cid('call-1'), name: 'read', arguments: '{"path":"a.txt"}' }],
 })
-record.append('tool/result', { callId: cid('call-1'), content: 'ok', isError: false })
+await record.append('tool/result', { callId: cid('call-1'), content: 'ok', isError: false })
 
 record.seq          // 3
 record.eventAt(1)   // the assistant event, or undefined
 record.events()     // readonly RecordEvent[], frozen, in seq order
 ```
 
-`append()` returns the committed `RecordEvent` and assigns `seq` densely from 0, plus one `time` epoch-millisecond timestamp. The payload must round-trip through JSON losslessly: `bigint`, functions, symbols, `undefined` values, non-finite numbers, cycles, sparse array holes, and non-plain objects (`Date`, `Map`, class instances) are rejected with `record event data is not lossless JSON at <path>: <reason>`, and a rejected payload commits nothing.
+`append()` returns `Promise<RecordEvent>` and **must be awaited**: there is exactly one commit point — the event enters the log and becomes visible to `events()` / `eventAt()` / `seq` only after the `Durability` port wrote it. When the write fails the log, `seq` and the file are all unchanged: the event never existed, and the next append reuses the same `seq`. Commits run on a serial chain inside the record, so concurrent calls queue in arrival order. `seq` is assigned densely from 0, plus one `time` epoch-millisecond timestamp. The payload must round-trip through JSON losslessly: `bigint`, functions, symbols, `undefined` values, non-finite numbers, cycles, sparse array holes, and non-plain objects (`Date`, `Map`, class instances) are rejected with `record event data is not lossless JSON at <path>: <reason>`, and a rejected payload commits nothing.
 
-Besides the three message events, the loop writes durable lifecycle events: `turn/start { input, source? }`, `turn/end { steps, outcome }`, `step/start { index }`, `step/end { index, toolCalls }`, `tool/call { callId, name }`, `request/header { step, provider, model, tools?, estimatedInputTokens?, contextWindow?, estimate? }`, and `assistant/attempt { step, attempt, provider, model, outcome, error?, errorDetail?, usage?, firstTokenMs?, durationMs? }`. One `assistant/attempt` event is written per **real provider call** — successes included — and `provider` / `model` are the route that attempt actually hit, so after a fallback they differ from the step's `request/header`; `attempt` is the 1-based position in the whole call chain, `outcome` is `completed` / `failed` / `cancelled`, `usage` is what the provider reported, `error` is the flat `<CODE>: <message>` text for failed or cancelled attempts, and `errorDetail` is the provider's original text. `errorDetail` is log-only: it is not projected, not estimated, and a client reads `error` only, so a terminal `CONTEXT_WINDOW` failure keeps the stable `CODE: TEXT` in `error` and the raw provider text in `errorDetail`. `durationMs` is the integer number of milliseconds from the start of that attempt to its terminal event; `firstTokenMs` is the integer number of milliseconds from that start to the first non-terminal event and is omitted when the attempt produced no event at all. An attempt whose provider was never built writes no event. That attempt event is the only place token usage is recorded: `assistant/message` carries content, tool calls and blocks, never `usage`. `request/header.tools` lists the tool names that step advertised to the model, in schema order, and is omitted when the step sent no tools. The header also carries that step's input estimate: `estimatedInputTokens` is its total, `estimate` splits it into `text` / `files` / `tools` / `images` / `unknownImages` / `total` (the four counted parts sum to `total`, and `unknownImages` counts images no image estimate covered), and `contextWindow` is the window the estimate is measured against — written only when the model capability declares one. All three are optional and the record stores them as plain numbers: a header appended without them keeps its old shape, and none of them change what the model sees. Lifecycle events carry the step index only — there is no composition `phase` or `node` field; extra fields in an old log are not read. These events are logged but not projected into model history, so replay can reconstruct turn/step boundaries and each step's model route and tool surface without changing what the model sees.
+Besides the three message events, the loop writes durable lifecycle events: `turn/start { input, source? }`, `turn/end { steps, outcome }`, `step/start { index }`, `step/end { index, toolCalls }`, `tool/call { callId, name }`, `request/header { step, provider, model, tools?, estimatedInputTokens?, contextWindow?, estimate? }`, `assistant/attempt { step, attempt, provider, model, outcome, error?, errorDetail?, usage?, firstTokenMs?, durationMs? }`, and — when the caller attached a decision to the message — `mode/decided`. One `assistant/attempt` event is written per **real provider call** — successes included — and `provider` / `model` are the route that attempt actually hit, so after a fallback they differ from the step's `request/header`; `attempt` is the 1-based position in the whole call chain, `outcome` is `completed` / `failed` / `cancelled`, `usage` is what the provider reported, `error` is the flat `<CODE>: <message>` text for failed or cancelled attempts, and `errorDetail` is the provider's original text. `errorDetail` is log-only: it is not projected, not estimated, and a client reads `error` only, so a terminal `CONTEXT_WINDOW` failure keeps the stable `CODE: TEXT` in `error` and the raw provider text in `errorDetail`. `durationMs` is the integer number of milliseconds from the start of that attempt to its terminal event; `firstTokenMs` is the integer number of milliseconds from that start to the first non-terminal event and is omitted when the attempt produced no event at all. An attempt whose provider was never built writes no event. That attempt event is the only place token usage is recorded: `assistant/message` carries content, tool calls and blocks, never `usage`. `request/header.tools` lists the tool names that step advertised to the model, in schema order, and is omitted when the step sent no tools. The header also carries that step's input estimate: `estimatedInputTokens` is its total, `estimate` splits it into `text` / `files` / `tools` / `images` / `unknownImages` / `total` (the four counted parts sum to `total`, and `unknownImages` counts images no image estimate covered), and `contextWindow` is the window the estimate is measured against — written only when the model capability declares one. All three are optional and the record stores them as plain numbers: a header appended without them keeps its old shape, and none of them change what the model sees. Lifecycle events carry the step index only — there is no composition `phase` or `node` field; extra fields in an old log are not read. These events are logged but not projected into model history, so replay can reconstruct turn/step boundaries and each step's model route and tool surface without changing what the model sees.
+
+`mode/decided` records why a turn runs the way it does: `{ mode?, active, switchedFrom?, provider?, model?, reason?, ms?, usage?, error? }`, written right after `turn/start` and before `user/message`. `mode` is the mode the judge picked and is omitted when judging failed; `active` is the mode the turn actually started in; `switchedFrom` is the mode it replaced and is present only when the switch really happened — "did it switch" is read from that field, not from comparing `mode` with `active`, because a switch to the judged mode leaves them equal while judging the current mode leaves them equal too. `provider` / `model` are where that judge call landed and are omitted when the judge failed before sending a request; `ms` and `usage` describe the judge call itself, not the turn's model calls. `error` means the turn did not start in the judged mode: either judging failed (`mode` omitted) or the switch failed (`mode` kept, `active` is the mode that stayed). The event only exists when the caller put a decision under `AgentInput.metadata` under the `MODE_DECISION_KEY` key; queued runs, steering injections and subagents carry none. Callers that read the log for UI replay get the same data the live stream carried.
 
 The job registry writes two background-task lifecycle events: `job/start { id, kind, label, startedAt, tool? }` and `job/end { id, status, exitCode?, endedAt, detail? }`, where `status` is `completed`, `killed` or `failed`. A start without a matching end means the settlement was never recorded (the process exited before the job finished): readers must keep that interval as **incomplete history**, not infer completion or failure and never replay it. Per-chunk output never enters the record — the output ring lives only in the host process.
 
-A failed checkpoint writes `checkpoint/failed { barrier, error }` (`barrier` is `step` / `request` / `tool`); it exists for recovery context and assertions only and is not projected into model history. `tool/call { callId, name }` is written right before a tool actually starts: the tools registry appends it once the call passed argument parsing, scope checks and guards, and the loop flushes it before `execute()` runs. It is not projected into model history; recovery reads it to tell the two dangling-call cases apart. A `tool/result` appended while repairing a dangling tool call is an ordinary result event with `isError: true`, so derived history, replay and the UI treat it as a normal tool result and never retry the call on their own: content starting with `TOOL_OUTCOME_UNKNOWN:` means the call had a `tool/call` (it may have run, so verify side effects before retrying), and content starting with `TOOL_NOT_STARTED:` means it never started (retrying is safe).
+A failed checkpoint barrier **writes no event**: the commit point already sits on `append()`, so the failure is thrown on the spot and the stack is the context. The `checkpoint/failed` type is still exported (marked `@deprecated`) so old logs stay readable. `tool/call { callId, name }` is written right before a tool actually starts: the tools registry appends it once the call passed argument parsing, scope checks and guards, and the loop flushes it before `execute()` runs. It is not projected into model history; recovery reads it to tell the two dangling-call cases apart. A `tool/result` appended while repairing a dangling tool call is an ordinary result event with `isError: true`, so derived history, replay and the UI treat it as a normal tool result and never retry the call on their own: content starting with `TOOL_OUTCOME_UNKNOWN:` means the call had a `tool/call` (it may have run, so verify side effects before retrying), and content starting with `TOOL_NOT_STARTED:` means it never started (retrying is safe).
 
 ### Derive model history
 
@@ -163,15 +165,15 @@ Derivation recomputes the visible history from the whole log on every call, so a
 ### Fork a record
 
 ```text
-const child = record.fork()      // copy every committed event
-const partial = record.fork(0)   // copy seq 0 only; the boundary is inclusive
+const child = record.fork({ kind: 'memory' })      // copy every committed event
+const partial = record.fork({ kind: 'memory' }, 0)   // copy seq 0 only; the boundary is inclusive
 
 child.id                        // a fresh record-<n>
 child.meta                      // { forkedFrom: 'r1', inheritedEventCount: n }
 child.append('user/message', { content: 'child-only' }) // parent.seq unchanged
 ```
 
-`fork()` copies the prefix into a new independent record and records `forkedFrom` and `inheritedEventCount` in its frozen `meta`. The boundary defaults to the newest event and must be an integer inside the committed log; an empty record forks into an empty child when the boundary is `-1` or `0`. The child shares nothing with the parent: a fork copies the log array, so appending to either side never reaches the other.
+The first argument of `fork(durability, boundary?)` is the new record's durability contract and is mandatory: the parent's commit port is bound to the parent's storage location and must not be inherited. `fork()` copies the prefix into a new independent record and records `forkedFrom` and `inheritedEventCount` in its frozen `meta`. The boundary defaults to the newest event and must be an integer inside the committed log; an empty record forks into an empty child when the boundary is `-1` or `0`. The child shares nothing with the parent: a fork copies the log array, so appending to either side never reaches the other.
 
 ### Find, list, and forget records
 
@@ -179,6 +181,8 @@ child.append('user/message', { content: 'child-only' }) // parent.seq unchanged
 ctx.records.get(record.id)    // Record | undefined
 ctx.records.list()            // readonly Record[], frozen, in creation order
 ctx.records.remove(record.id) // drops the registry entry and detaches it; reads still work
+ctx.records.adopt(record)     // register an existing record (write-ownership handover)
+ctx.records.forget(record)    // drop the registry entry WITHOUT detaching
 ```
 
 ### Observe appends
@@ -208,16 +212,24 @@ Three files, three jobs: the store owns the registry, a record owns one append-o
 ### Commit path
 
 ```text
-append(type, data)
+append(type, data): Promise<RecordEvent>      // queued on the record's serial chain
   -> snapshot(data): deep copy + freeze + reject anything JSON cannot round-trip
   -> assertMessageEventData(type, data): the three message events' current shape
   -> replacementOf(type, data, log.length): whitelist + span bounds + message shape
-  -> push Object.freeze({ seq: log.length, time: Date.now(), type, data })
-  -> store.publishAppend(record, event)  ->  ctx.emit('record/append', record, event)
+  -> event = Object.freeze({ seq: log.length, time: Date.now(), type, data })
+  -> await durability.commit(event)            // the one and only commit point
+  -> push event
+  -> await store.publishAppend(record, event)  -> ctx.parallel('record/append', ...)
   -> return the frozen event
 ```
 
-Every rejection happens before the push, so a failed append leaves `seq` untouched and publishes nothing. The snapshot copies rather than trusting the caller's object: arrays and plain objects are rebuilt level by level and frozen, which is why a caller cannot rewrite history by mutating the object it passed.
+Every rejection happens before the commit, so a failed append leaves `seq` untouched and publishes nothing.
+
+`Durability` must be given explicitly at construction and has no default: `{ kind: 'durable', commit }` or `{ kind: 'memory' }`. "Forgot to register the port" must not silently become "memory only". When the commit port fails even at rolling back it throws `RecordPoisonedError` and the record enters a poisoned terminal state that refuses further appends — the only stop condition, and it triggers only when the byte state is unknown.
+
+Notification is not commit: `publishAppend` dispatches to listeners one by one (`ctx.emit` stops at the first throwing listener, so later ones never see the event); a failure only emits `record/append-listener-failed` and counts into `appendListenerFailures`, and never rejects `append` — the event is already in the file and in memory.
+
+`settled()` drains the serial chain: side-channel writes (job lifecycle, agent-to-agent messages) may skip awaiting their own commit, but a reader that slices "what this turn added" by `record.seq` must await it first, otherwise an in-flight commit makes the cut point too small. `rebind(store, durability)` swaps ownership and the commit port (write-ownership handover) and runs on the chain: commits queued before it still go through the old port. The snapshot copies rather than trusting the caller's object: arrays and plain objects are rebuilt level by level and frozen, which is why a caller cannot rewrite history by mutating the object it passed.
 
 ### Derived history
 
@@ -239,6 +251,7 @@ The fold is the only derivation path: `Record.deriveMessages()`, `deriveMessages
 ### Invariants
 
 - `seq` is dense: events are numbered `0..n-1` with no gaps, and `record.seq === record.events().length`.
+- Commit means written: an event is already durable before it enters the log, so there is no state in which an event is committed but not on disk; after dropping a trailing partial line the `seq` values are exactly `0..n-1` with no hole.
 - Committed events are detached and frozen; mutating the caller's payload after `append()` cannot change what a reader sees.
 - A rejected payload never commits and never publishes.
 - Every returned collection is a fresh frozen array; an earlier `events()` or `deriveMessages()` snapshot does not change when the log grows.
@@ -308,7 +321,7 @@ Indirect. `deriveMessages()` recomputes from the log on every call and returns t
 
 These are current constraints of the contract, not a task backlog.
 
-- **In memory only.** No persistence, no file, no replay after a restart: a record lives as long as the store and the process.
+- **This package touches no files.** No persistence, no file, no replay after a restart: a record lives as long as the store and the process.
 - **Validation is structural, not semantic.** Any plain object with the declared keys is accepted; a `tool/result` naming an unknown `callId` commits fine, and the fold never pairs calls with results. Pairing is a writer invariant.
 - **No deletion.** Append-only: events stay in the log and in `events()`, and the log never shrinks. A replacement only hides its span from derived history.
 - **A replacement span is checked when it folds.** `append()` rejects a bad span or message shape, but two honest replacements can still intersect; the fold then throws and names both event seqs instead of choosing a prefix.

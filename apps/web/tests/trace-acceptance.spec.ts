@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { startWebHost } from '@new-harness/web'
 import type { StreamEvent } from '@new-harness/llm'
 import { SESSION_FORMAT_VERSION } from '@new-harness/session-persistence-jsonl'
+import { withJudgeStub } from './judge-stub.ts'
 
 const MESSAGE = 'read a.txt'
 
@@ -26,6 +27,26 @@ async function createFixture(): Promise<Fixture> {
   await mkdir(dist, { recursive: true })
   await writeFile(join(cwd, 'a.txt'), 'hello trace\n')
   await writeFile(join(dist, 'index.html'), '<!doctype html><html><body>fixture</body></html>')
+  // 顺序组织的模式只能来自 <home>/modes：内置只有 chat / react，计划是会话策略。
+  await mkdir(join(home, 'modes'), { recursive: true })
+  await writeFile(join(home, 'modes', 'staged.md'), `---
+id: staged
+description: "Sequence: one step without tools, then the tool loop."
+capabilities:
+  model:
+    required: true
+  tools:
+    required: false
+organization:
+  kind: sequence
+  phases:
+    - id: head
+      organization: single
+    - id: work
+      organization: tool-loop
+---
+Walk the phases in order.
+`)
   return { root, home, cwd, dist }
 }
 
@@ -133,7 +154,7 @@ function scriptedThinkGate(slow?: Promise<void>, onSlowStart?: () => void): () =
 
 const previousDist = process.env.HARNESS_DIST
 
-test('plan-execute 运行产生 turn → step → model/tool 树，step 只带步号不带 phase/node', async () => {
+test('顺序模式的运行产生 turn → step → model/tool 树，step 只带步号不带 phase/node', async () => {
   const fixture = await createFixture()
   process.env.HARNESS_DIST = fixture.dist
   let host: Awaited<ReturnType<typeof startWebHost>> | undefined
@@ -142,9 +163,9 @@ test('plan-execute 运行产生 turn → step → model/tool 树，step 只带�
       port: 0,
       home: fixture.home,
       cwd: fixture.cwd,
-      mode: 'plan-execute',
+      mode: 'staged',
       route: { provider: 'scripted', model: 'model-1' },
-      llmFactory: scriptedThinkGate(),
+      llmFactory: withJudgeStub(scriptedThinkGate()),
     })
 
     const session = await getJson(`${host.url}/api/session`)
@@ -262,7 +283,7 @@ test('缺 sessionId 走当前会话；空 sessionId 400；未知会话 404', asy
       port: 0,
       home: fixture.home,
       cwd: fixture.cwd,
-      llmFactory: scriptedThinkGate(),
+      llmFactory: withJudgeStub(scriptedThinkGate()),
     })
 
     const current = await getJson(`${host.url}/api/session`)
@@ -332,7 +353,7 @@ test('旧日志没有完整生命周期事件时报错，不合成 implicit/synt
 
   let host: Awaited<ReturnType<typeof startWebHost>> | undefined
   try {
-    host = await startWebHost({ port: 0, home: fixture.home, cwd: fixture.cwd, llmFactory: scriptedThinkGate() })
+    host = await startWebHost({ port: 0, home: fixture.home, cwd: fixture.cwd, llmFactory: withJudgeStub(scriptedThinkGate()) })
 
     const implicit = await getJson(`${host.url}/api/trace?sessionId=legacy-implicit`)
     assert.equal(implicit.status, 500)
@@ -363,9 +384,9 @@ test('进行中的 turn/step/model span 状态为 running 且没有结束 seq', 
       port: 0,
       home: fixture.home,
       cwd: fixture.cwd,
-      mode: 'plan-execute',
+      mode: 'staged',
       route: { provider: 'scripted', model: 'model-1' },
-      llmFactory: scriptedThinkGate(gate, reachedSlowPoint),
+      llmFactory: withJudgeStub(scriptedThinkGate(gate, reachedSlowPoint)),
     })
 
     const session = await getJson(`${host.url}/api/session`)

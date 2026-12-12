@@ -44,6 +44,15 @@ export interface AutoTitleOptions {
    * 宿主用它确定异步写入已经结束，不需要轮询侧车文件。
    */
   readonly onSettled?: (title: string | undefined) => void
+  /**
+   * 标题写入失败时的去处；必填。
+   *
+   * 写标题是一次没人 await 的旁路写入：失败不能变成无人处理的拒绝把宿主带走，
+   * 也不能悄悄吞掉。调用方必须给出这个回调——读失败、写失败、会话写权已经交到
+   * 别的实例手里，都从这里出去。
+   * @param error - 失败原因。
+   */
+  readonly onError: (error: unknown) => void
 }
 
 /**
@@ -76,6 +85,8 @@ export function watchAutoTitle(ctx: Context, options: AutoTitleOptions): () => v
         if (meta.title !== undefined) return
         await options.persistence.setTitle(String(record.id), title)
         written = title
+      } catch (error) {
+        options.onError(error)
       } finally {
         // 无论写入、跳过还是失败都通知一次：调用方据此等待，而不是轮询。
         options.onSettled?.(written)

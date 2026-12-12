@@ -14,6 +14,7 @@ import { useUIStore } from '@new-harness/client-ui-core/store'
 import type { Effort } from '@new-harness/client-ui-core/types'
 import { useSurfaces } from '../runtime/surfaces'
 import { Icon } from '../ui/icons'
+import { panelBoxOf, type PanelBox } from '../ui/panel-box'
 
 /**
  * 模型选择器：说清楚"这一轮由哪个端点上的哪个模型来跑"，并且当场就能换。
@@ -37,14 +38,6 @@ const PANEL_GAP = 8
 const PANEL_MIN_HEIGHT = 180
 const PANEL_MAX_HEIGHT = 460
 
-/** 浮层的位置，按触发器矩形算出来。 */
-interface PanelBox {
-  readonly left: number
-  readonly top: number
-  readonly width: number
-  readonly maxHeight: number
-}
-
 /**
  * 按锚点位置算浮层位置。
  *
@@ -54,23 +47,15 @@ interface PanelBox {
  * @param variant - 摆放位置。
  * @returns 固定定位用的坐标与尺寸。
  */
-function panelBoxOf(rect: DOMRect, variant: ModelPickerVariant): PanelBox {
-  const width = Math.min(PANEL_WIDTH, window.innerWidth - VIEWPORT_MARGIN * 2)
-  const left = Math.min(
-    Math.max(VIEWPORT_MARGIN, rect.left),
-    window.innerWidth - width - VIEWPORT_MARGIN,
-  )
-  const above = rect.top - VIEWPORT_MARGIN - PANEL_GAP
-  const below = window.innerHeight - rect.bottom - VIEWPORT_MARGIN - PANEL_GAP
-  const preferUp = variant === 'composer'
-  const roomPreferred = preferUp ? above : below
-  const roomFallback = preferUp ? below : above
-  const usePreferred = roomPreferred >= PANEL_MIN_HEIGHT || roomPreferred >= roomFallback
-  const openUp = usePreferred ? preferUp : !preferUp
-  const room = usePreferred ? roomPreferred : roomFallback
-  const maxHeight = Math.min(PANEL_MAX_HEIGHT, Math.max(PANEL_MIN_HEIGHT, room))
-  const top = openUp ? rect.top - PANEL_GAP - maxHeight : rect.bottom + PANEL_GAP
-  return { left, top: Math.max(VIEWPORT_MARGIN, top), width, maxHeight }
+function boxOf(rect: DOMRect, variant: ModelPickerVariant): PanelBox {
+  return panelBoxOf(rect, {
+    width: PANEL_WIDTH,
+    minHeight: PANEL_MIN_HEIGHT,
+    maxHeight: PANEL_MAX_HEIGHT,
+    preferUp: variant === 'composer',
+    margin: VIEWPORT_MARGIN,
+    gap: PANEL_GAP,
+  })
 }
 
 /**
@@ -211,7 +196,7 @@ export function ModelPicker({ variant }: { variant: ModelPickerVariant }) {
     // 锚点是整张输入卡：chip 在卡片底行、空态入口在卡片下方，浮层始终停在卡片外。
     const card = trigger.closest('.composer')
     const anchor = card === null ? trigger.getBoundingClientRect() : card.getBoundingClientRect()
-    setBox(panelBoxOf(anchor, variant))
+    setBox(boxOf(anchor, variant))
   }, [variant])
 
   useEffect(() => {

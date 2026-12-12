@@ -202,14 +202,14 @@ test('5) 会话创建带 mode，会话列表读回 mode', async () => {
   const listed = intercept(() => ({
     body: {
       sessions: [
-        { id: 'session-1', title: '带模式', updatedAt: Date.now(), mode: 'plan-execute' },
+        { id: 'session-1', title: '带模式', updatedAt: Date.now(), mode: 'staged' },
         { id: 'session-2', title: '默认会话', updatedAt: Date.now() },
       ],
     },
   }))
   try {
     const sessions = await runtime.listHarnessSessions('workspace-1')
-    assert.equal(sessions[0]?.mode, 'plan-execute')
+    assert.equal(sessions[0]?.mode, 'staged')
     assert.equal('mode' in (sessions[1] ?? {}), false)
   } finally {
     listed.restore()

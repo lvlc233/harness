@@ -26,6 +26,14 @@ export interface SessionTarget {
    * 普通会话创建不能设置它：模式头是会话事实，不是 staging 的中间状态。
    */
   readonly deferModeMeta?: boolean
+  /**
+   * 从这个 harness 接管会话的写权。
+   *
+   * 一个会话文件同一时刻只有一个写者：新建的 harness 要接同一个已打开的会话时
+   * 必须显式交接，否则第二个写者会各自编号。交接后旧 harness 的 record 改绑到新
+   * context；交接失败（staging 建不起来）时旧会话完全不受影响。
+   */
+  readonly takeOverFrom?: Harness
 }
 
 /** `SessionHost` 的选项。 */
@@ -169,11 +177,24 @@ export class SessionHost {
       return existing
     }
     // 阶段 1：只建 staging，不进入 sessions、不成为 active；staging 不写 mode 头。
-    const next = await this.create({ sessionId, mode, deferModeMeta: true })
+    // staging 接管写权：同一个会话文件不能有两个写者，所以新建的 harness 必须从
+    // existing 手里把 record 与写权一起接过来，而不是自己再 open 一次。
+    const next = await this.create({ sessionId, mode, deferModeMeta: true, takeOverFrom: existing })
     try {
       // 阶段 2：原子写模式/pin 元数据；失败释放 staging，旧会话仍可用。
       await options.commit?.(next)
     } catch (error) {
+      // 回滚必须先把写权交回旧 harness：dispose 不会释放一条已经交出去的会话，
+      // 但旧 harness 少了写权就再也写不进这个会话，等于把「可用」变成「只读」。
+      try {
+        await next.ctx.sessionPersistence.handOver(sessionId, existing.ctx.sessionPersistence)
+      } catch (handBackError) {
+        throw new Error(
+          `mode switch metadata commit failed (${error instanceof Error ? error.message : String(error)}); `
+          + `handing the session back to the previous harness also failed: `
+          + `${handBackError instanceof Error ? handBackError.message : String(handBackError)}`,
+        )
+      }
       await next.dispose().catch((disposeError: unknown) => {
         throw new Error(
           `mode switch metadata commit failed (${error instanceof Error ? error.message : String(error)}); `

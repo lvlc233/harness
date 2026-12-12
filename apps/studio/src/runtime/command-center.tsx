@@ -1,27 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
-import type { Session } from '@new-harness/client-ui-core/types'
+import { filterCommands, useStudioCommands, type StudioCommand } from './commands'
 import { useSurfaces, type SurfaceDef } from './surfaces'
-import { useStudioAppearance } from './appearance'
 import { Icon, type IconName } from '../ui/icons'
 
-/** 命令中心里的一条可执行项。 */
-interface CommandResult {
-  /** 稳定键。 */
-  readonly key: string
-  /** 分组标题。 */
-  readonly group: string
-  /** 主标签。 */
-  readonly label: string
-  /** 右侧提示（模式、时间、快捷键）。 */
-  readonly hint?: string
-  /** 图标。 */
-  readonly icon: IconName
-  /** 参与匹配的额外文本。 */
-  readonly keywords?: string
-  /** 执行。 */
-  readonly run: () => void
-}
+/** 命令中心里的一条可执行项：与 `/` 菜单同一份命令，外加会话行。 */
+type CommandResult = StudioCommand
 
 /**
  * 相对时间：只给人类读的一个短标签，不参与任何事实判断。
@@ -45,160 +29,35 @@ function timeAgo(value: number): string {
 function CommandCenter({ close }: { close: () => void }) {
   const surfaces = useSurfaces()
   const sessions = useUIStore((state) => state.sessions)
-  const activeSessionId = useUIStore((state) => state.activeSessionId)
-  const appearance = useStudioAppearance()
+  const commands = useStudioCommands()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
 
-  const results = useMemo<CommandResult[]>(() => {
-    const store = useUIStore.getState()
-    const list: CommandResult[] = []
-
-    list.push({
-      key: 'action:new',
-      group: '操作',
-      label: '新建会话',
-      hint: '空白对话',
-      icon: 'plus',
-      keywords: 'new session 新会话 创建',
-      run: () => {
-        close()
-        store.createSession()
-        window.dispatchEvent(new CustomEvent('studio:focus-composer'))
-      },
-    })
-
-    list.push({
-      key: 'action:theme',
-      group: '操作',
-      label: appearance.theme === 'dark' ? '切换到纸白外观' : '切换到暗色外观',
-      hint: appearance.theme === 'dark' ? 'Paper' : 'Dark',
-      icon: appearance.theme === 'dark' ? 'sun' : 'moon',
-      keywords: 'theme appearance 主题 外观 颜色 纸白 暗色',
-      run: () => {
-        close()
-        appearance.setTheme(appearance.theme === 'dark' ? 'light' : 'dark')
-      },
-    })
-
-    list.push({
-      key: 'action:motion',
-      group: '操作',
-      label: appearance.motion ? '减少动态效果' : '恢复动态效果',
-      hint: appearance.motion ? '开' : '关',
-      icon: 'bolt',
-      keywords: 'motion animation 动效 动态',
-      run: () => {
-        close()
-        appearance.toggleMotion()
-      },
-    })
-
-    list.push({
-      key: 'action:mode-info',
-      group: '操作',
-      label: '查看当前方式',
-      hint: '⌘I',
-      icon: 'info',
-      keywords: 'mode 模式 方式 当前 运行 inspect',
-      run: () => {
-        surfaces.open('mode-info')
-      },
-    })
-
-    list.push({
-      key: 'action:settings',
-      group: '操作',
-      label: '设置',
-      hint: '外观与宿主信息',
-      icon: 'settings',
-      keywords: 'settings preferences 设置 偏好',
-      run: () => {
-        surfaces.open('settings')
-      },
-    })
-
-    list.push({
-      key: 'action:clear-sessions',
-      group: '操作',
-      label: '清空全部会话',
-      hint: '需要确认',
-      icon: 'trash',
-      keywords: 'clear delete remove 清空 删除 全部 会话',
-      run: () => {
-        // 破坏性动作只发确认请求：输入区出确认条，确认后才真的删。
-        close()
-        window.dispatchEvent(new CustomEvent('studio:clear-sessions'))
-      },
-    })
-
-    const current = sessions.find((session) => session.id === activeSessionId)
-    if (current?.status === 'running') {
-      list.push({
-        key: 'action:stop',
-        group: '操作',
-        label: '停止当前运行',
-        hint: 'Esc Esc',
-        icon: 'stop',
-        keywords: 'stop cancel 停止 取消',
-        run: () => {
-          close()
-          store.stopRun(current.id)
-        },
-      })
-    }
-
-    // 全量列出，不截断：命令中心是人的入口，少列一条就等于替人藏了一个会话。
+  // 会话是数据，不是命令：它们只在这里并入列表，`/` 菜单不列它们。
+  const results = useMemo<readonly CommandResult[]>(() => {
     const ordered = [...sessions].sort((left, right) => right.updatedAt - left.updatedAt)
-    for (const session of ordered) {
-      list.push({
+    return [
+      ...commands,
+      ...ordered.map((session): CommandResult => ({
         key: `session:${session.id}`,
         group: '会话',
         label: session.title === '' ? '未命名会话' : session.title,
         hint: timeAgo(session.updatedAt),
-        icon: 'sessions',
+        icon: 'sessions' as IconName,
         keywords: `session 会话 ${session.id}`,
         run: () => {
-          close()
           useUIStore.getState().setActiveSession(session.id)
         },
-      })
-    }
-
-    for (const def of surfaces.defs) {
-      if (def.id === 'command-center' || def.hidden === true) continue
-      list.push({
-        key: `surface:${def.id}`,
-        group: '打开',
-        label: def.title,
-        hint: def.group,
-        icon: def.icon ?? 'expand',
-        keywords: `surface open 打开 ${def.id} ${(def.keywords ?? []).join(' ')}`,
-        run: () => {
-          // 面板是加进 dock 的：命令中心先退出，不然浮层会挡住刚打开的面板。
-          close()
-          surfaces.open(def.id)
-        },
-      })
-    }
-
-    return list
-  }, [sessions, activeSessionId, appearance, surfaces, close])
+      })),
+    ]
+  }, [commands, sessions])
 
   const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase()
     // 空查询只列动作：命令中心是操作入口，会话是数据列表，浏览它属于会话表面；
     // 一旦开始输入就搜全部，不再替人隐藏任何会话。
-    if (needle === '') return results.filter((result) => result.group !== '会话')
-    return results.filter((result) => {
-      const haystack = `${result.label} ${result.hint ?? ''} ${result.keywords ?? ''} ${result.group}`.toLowerCase()
-      return haystack.includes(needle)
-    }).sort((left, right) => {
-      const leftStarts = left.label.toLowerCase().startsWith(needle) ? 0 : 1
-      const rightStarts = right.label.toLowerCase().startsWith(needle) ? 0 : 1
-      return leftStarts - rightStarts
-    })
+    if (query.trim() === '') return results.filter((result) => result.group !== '会话')
+    return filterCommands(results, query)
   }, [results, query])
 
   useEffect(() => {
@@ -222,6 +81,8 @@ function CommandCenter({ close }: { close: () => void }) {
 
   const pick = (result: CommandResult | undefined) => {
     if (result === undefined) return
+    // 打开另一个表面的命令自己会替换浮层；先关一次会把刚打开的那个撤回去。
+    if (result.opensSurface !== true) close()
     result.run()
   }
 

@@ -260,7 +260,17 @@ export const sessionRows: readonly RowMount<SessionComposeInput>[] = Object.free
         await persistence.setTitle(input.opened.sessionId, input.options.title)
         return
       }
-      return watchAutoTitle(ctx, { home: input.home, record: input.opened.record, persistence })
+      return watchAutoTitle(ctx, {
+        home: input.home,
+        record: input.opened.record,
+        persistence,
+        // 旁路写入的失败要有去处：写到 stderr，宿主与 CLI 都看得到。
+        onError: (error) => {
+          process.stderr.write(
+            `session title: ${input.opened.sessionId}: ${error instanceof Error ? error.message : String(error)}\n`,
+          )
+        },
+      })
     },
   },
   {

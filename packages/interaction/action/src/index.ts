@@ -120,6 +120,18 @@ declare module '@new-harness/record/types' {
       readonly stateVersion?: number
     }
     /**
+     * 一次动作即将执行：它在执行器被调用**之前**提交。
+     *
+     * 外部副作用不可回滚，所以触发它的那条事件必须先成立。恢复时看到
+     * `action/started` 却没有 `action/result` 也没有 `action/failed`，就知道这次
+     * 执行的结果未知——与工具的 `TOOL_OUTCOME_UNKNOWN` 同一个问题。
+     */
+    'action/started': {
+      readonly action: string
+      readonly title: string
+      readonly args: Readonly<Record<string, unknown>>
+    }
+    /**
      * 一次没执行的动作：协议不合法、动作不存在、不能由模型发起、需要用户确认、
      * 参数不对，或执行器失败。失败是系统的一等事实，同样进日志与对话。
      */
@@ -228,13 +240,13 @@ export class ActionService extends Service {
    */
   async accept(record: RecordLog, payload: ActionPayload): Promise<void> {
     if (!payload.ok) {
-      record.append('action/failed', { error: payload.error })
+      await record.append('action/failed', { error: payload.error })
       return
     }
     const { action: actionId, args } = payload.action
     const action = this.host.actions().find((entry) => entry.id === actionId)
     if (action === undefined) {
-      record.append('action/failed', {
+      await record.append('action/failed', {
         action: actionId,
         args,
         error: `没有「${actionId}」这个动作；现在能发起的是 ${this.catalog().map((entry) => entry.id).join('、')}`,
@@ -242,7 +254,7 @@ export class ActionService extends Service {
       return
     }
     if (!action.authority.includes('model')) {
-      record.append('action/failed', {
+      await record.append('action/failed', {
         action: actionId,
         title: action.title,
         args,
@@ -251,7 +263,7 @@ export class ActionService extends Service {
       return
     }
     if (action.confirmation !== 'none') {
-      record.append('action/failed', {
+      await record.append('action/failed', {
         action: actionId,
         title: action.title,
         args,
@@ -261,7 +273,7 @@ export class ActionService extends Service {
     }
     const invalid = this.host.validateArgs(action.input, args)
     if (invalid !== undefined) {
-      record.append('action/failed', {
+      await record.append('action/failed', {
         action: actionId,
         title: action.title,
         args,
@@ -269,11 +281,14 @@ export class ActionService extends Service {
       })
       return
     }
+    // 执行之前先提交：动作一旦执行就不可回滚，日志必须先承认它开始过。这条提交
+    // 失败时动作不执行，直接上抛——不能把它当成执行失败写进 action/failed。
+    await record.append('action/started', { action: actionId, title: action.title, args })
     let execution: ActionExecution
     try {
       execution = await this.host.execute(record.id, actionId, args)
     } catch (error) {
-      record.append('action/failed', {
+      await record.append('action/failed', {
         action: actionId,
         title: action.title,
         args,
@@ -281,7 +296,7 @@ export class ActionService extends Service {
       })
       return
     }
-    record.append('action/result', {
+    await record.append('action/result', {
       action: actionId,
       title: action.title,
       args,

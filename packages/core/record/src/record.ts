@@ -25,6 +25,41 @@ import type {
   UserMessageInput,
 } from './types.ts'
 
+/**
+ * 一条 record 的持久化契约。
+ *
+ * 提交点只有一个：事件写入成功之后才进入日志。`durable` 的端口必须让这一行
+ * 要么完整可见、要么完全不可见（失败时截回已提交长度）；`memory` 的事件不落盘。
+ *
+ * 构造时必须显式给出，没有缺省：「忘了注册端口」不能被当成「纯内存」而静默
+ * 丢掉持久化。
+ */
+export type Durability =
+  | { readonly kind: 'durable'; readonly commit: (event: RecordEvent) => Promise<void> }
+  | { readonly kind: 'memory' }
+
+/**
+ * 提交端口连回滚都失败时抛出：文件里可能留着这条 record 不承认的字节。
+ *
+ * 收到它之后 record 进入 poisoned 终态，不再尝试追加——继续写只会造出重复 seq
+ * 或粘行。这是唯一的停止条件，且只在「字节状态未知」时触发；普通的写入失败
+ * （端口已截回已提交长度）不会走到这里。
+ */
+export class RecordPoisonedError extends Error {
+  /**
+   * @param recordId - 进入 poisoned 终态的 record。
+   * @param options - 原始失败原因。
+   */
+  constructor(readonly recordId: RecordId, options?: { cause?: unknown }) {
+    super(
+      `record "${recordId}" is poisoned: a failed commit could not be rolled back, so the log file `
+        + 'may hold bytes this record never accepted; refusing further appends',
+      options,
+    )
+    this.name = 'RecordPoisonedError'
+  }
+}
+
 /** 同步 `append()` 禁止写入的图片形状：还没归一成引用。 */
 interface InlineImageCarrier {
   readonly type: 'image'
@@ -210,10 +245,11 @@ function normalizeFileRef(ref: FileAttachmentRef): FileAttachmentRef {
     || typeof ref.size !== 'number' || !Number.isInteger(ref.size) || ref.size < 0
     || typeof ref.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(ref.sha256)
     || typeof ref.name !== 'string' || ref.name === ''
+    || typeof ref.path !== 'string' || ref.path === ''
   ) {
     throw new Error(
       'user message file block needs a complete file attachment reference from ctx.attachments.putFile(); '
-        + 'the log only stores references with id, mediaType, size, sha256 and name',
+        + 'the log stores id, mediaType, size, sha256, name and the readable path',
     )
   }
   return Object.freeze({
@@ -222,6 +258,7 @@ function normalizeFileRef(ref: FileAttachmentRef): FileAttachmentRef {
     size: ref.size,
     sha256: ref.sha256,
     name: ref.name,
+    path: ref.path,
   })
 }
 
@@ -234,6 +271,14 @@ declare module 'cordis' {
      * @param event - 已提交的 event。
      */
     'record/append'(record: Record, event: RecordEvent): void
+    /**
+     * 一个 `record/append` 监听者抛错。事件已经提交，这只是通知失败。
+     * @direction emit
+     * @param record - event 所属的 record。
+     * @param event - 已提交的 event。
+     * @param error - 监听者抛出的错误。
+     */
+    'record/append-listener-failed'(record: Record, event: RecordEvent, error: unknown): void
   }
 }
 
@@ -570,27 +615,44 @@ export class Record {
   /** 供 fork 使用的来源信息。 */
   readonly meta: RecordMeta
 
-  private readonly store: RecordStore
+  private store: RecordStore
+  private durability: Durability
   private readonly log: RecordEvent[] = []
   private detached = false
+  private poisoned = false
+  /** 串行化提交：保证 seq 分配、写入与入日志三步不交错。 */
+  private tail: Promise<unknown> = Promise.resolve()
 
   /**
    * 用一段种子前缀构建 record。
    * @param store - 拥有该 record 的 store。
    * @param id - 稳定标识。
+   * @param durability - 持久化契约；必填，没有缺省。
    * @param seed - 待接管的、已校验的 event，按 seq 顺序。
    * @param meta - record 来自 fork 时的来源信息。
    */
   constructor(
     store: RecordStore,
     id: RecordId,
+    durability: Durability,
     seed: readonly RecordEvent[] = [],
     meta: RecordMeta = {},
   ) {
     this.store = store
     this.id = id
+    this.durability = durability
     this.meta = Object.freeze({ ...meta })
     for (const event of seed) this.log.push(event)
+  }
+
+  /** 该 record 是否已因回滚失败而停止接受追加。 */
+  get isPoisoned(): boolean {
+    return this.poisoned
+  }
+
+  /** 该 record 的事件是否落盘；`false` 表示它是显式声明的纯内存 record。 */
+  get isDurable(): boolean {
+    return this.durability.kind === 'durable'
   }
 
   /** 已提交 event 的数量，同时也是下一个 seq。 */
@@ -617,14 +679,69 @@ export class Record {
 
   /**
    * 校验负载后提交一个 event。
+   *
+   * 提交点只有一个：这一行写入成功之后，event 才进入日志、才对 `events()` /
+   * `eventAt()` / `seq` 可见。写入失败时日志、seq 与文件都没有变——这条事件
+   * 从未存在过，下一条 append 复用同一个 seq。调用方因此必须 `await`。
+   *
+   * 提交在 record 内部串行执行：并发调用按到达顺序排队，seq 分配与写入不会交错。
    * @param type - 声明的 event 类型。
    * @param data - 负载，必须可无损往返 JSON。
    * @returns 已提交的 event。
    */
-  append<T extends RecordEventType>(type: T, data: RecordEventMap[T]): RecordEvent<T> {
+  append<T extends RecordEventType>(type: T, data: RecordEventMap[T]): Promise<RecordEvent<T>> {
+    const run = this.tail.then(() => this.commitEvent(type, data))
+    // 队列只负责顺序：失败照常拒绝调用方，不留在队列上阻断后续提交。
+    this.tail = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  /**
+   * 等当前已入队的提交全部完成。
+   *
+   * 旁路写入（任务生命周期、agent 间消息）允许不 await 自己的提交，但读方要按
+   * `record.seq` 切「本轮新增了什么」时必须先等队列排空，否则在飞的提交会让切点
+   * 偏小，把上一轮的事件当成本轮的。
+   * @returns 队列排空时 resolve；某次提交失败不改变这里的结果（失败属于那次提交）。
+   */
+  async settled(): Promise<void> {
+    await this.tail
+  }
+
+  /**
+   * 把这条 record 的归属与提交端口交给另一个 store。
+   *
+   * 一个文件同一时刻只有一个写者（编号权唯一），所以写权交接时 record 本身不必
+   * 重建：它带着已提交的日志与 seq 过去，新持有者从当前长度接着编号。交接排在
+   * 串行队列里——换之前入队的提交仍走旧端口，换之后走新端口，中间不会有一条提交
+   * 落在旧端口上却被新持有者当成自己的。
+   * @param store - 新的注册表。
+   * @param durability - 新的持久化契约。
+   * @returns 交接完成（此前入队的提交全部走完）时 resolve。
+   */
+  rebind(store: RecordStore, durability: Durability): Promise<void> {
+    const run = this.tail.then(() => {
+      this.store = store
+      this.durability = durability
+    })
+    this.tail = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  /**
+   * 一次提交的全部步骤；必须在串行队列里跑，中间不得有别的提交插入。
+   * @param type - 声明的 event 类型。
+   * @param data - 负载。
+   * @returns 已提交的 event。
+   */
+  private async commitEvent<T extends RecordEventType>(
+    type: T,
+    data: RecordEventMap[T],
+  ): Promise<RecordEvent<T>> {
     if (this.detached) {
       throw new Error(`record "${this.id}" has been removed from its store`)
     }
+    if (this.poisoned) throw new RecordPoisonedError(this.id)
     if (
       (type === 'user/message' || type === 'tool/result' || type === 'assistant/message')
       && hasInlineImage((data as { blocks?: unknown }).blocks)
@@ -640,7 +757,8 @@ export class Record {
     const payload = snapshot(data, 'data', new Set()) as RecordEventMap[T]
     assertMessageEventData(type, payload)
     // 替换事件只能出现在白名单里；跨度与消息形状在这里一次校验，非法跨度不写进
-    // 日志。生效区间是否相交属于折叠契约，写入端不预判。
+    // 日志。生效区间是否相交属于折叠契约，写入端不预判。跨度对着队列内的长度
+    // 校验：await 期间不会有别的提交插进来。
     replacementOf(type, payload, this.log.length)
     const event = Object.freeze({
       seq: this.log.length,
@@ -648,8 +766,16 @@ export class Record {
       type,
       data: payload,
     }) as RecordEvent<T>
+    if (this.durability.kind === 'durable') {
+      try {
+        await this.durability.commit(event)
+      } catch (error) {
+        if (error instanceof RecordPoisonedError) this.poisoned = true
+        throw error
+      }
+    }
     this.log.push(event)
-    this.store.publishAppend(this, event)
+    await this.store.publishAppend(this, event)
     return event
   }
 
@@ -665,7 +791,7 @@ export class Record {
     input: UserMessageInput,
   ): Promise<RecordEvent<'user/message'>> {
     const blocks = this.normalizeBlocks(input.blocks)
-    return this.append('user/message', {
+    return await this.append('user/message', {
       content: input.content,
       ...(blocks === undefined ? {} : { blocks }),
       ...(input.source === undefined ? {} : { source: input.source }),
@@ -716,21 +842,25 @@ export class Record {
 
   /**
    * 在（含端点的）边界处 fork 这个 record。
+   *
+   * 新 record 的持久化契约必须显式给出：父 record 的提交端口绑的是父 record 的
+   * 存储位置，不能被新 record 继承。
+   * @param durability - 新 record 的持久化契约。
    * @param boundary - 最后一个继承的 seq；默认为最新 event。
    * @returns 复制了前缀的独立 record。
    */
-  fork(boundary: RecordSeq = this.log.length - 1): Record {
+  fork(durability: Durability, boundary: RecordSeq = this.log.length - 1): Record {
     if (this.log.length === 0) {
       if (boundary !== -1 && boundary !== 0) {
         throw new Error(`fork boundary ${boundary} is outside the committed log`)
       }
-      return this.store.spawn([], { forkedFrom: this.id, inheritedEventCount: 0 })
+      return this.store.spawn([], { forkedFrom: this.id, inheritedEventCount: 0 }, durability)
     }
     if (!Number.isInteger(boundary) || boundary < 0 || boundary >= this.log.length) {
       throw new Error(`fork boundary ${boundary} is outside the committed log`)
     }
     const prefix = this.log.slice(0, boundary + 1)
-    return this.store.spawn(prefix, { forkedFrom: this.id, inheritedEventCount: prefix.length })
+    return this.store.spawn(prefix, { forkedFrom: this.id, inheritedEventCount: prefix.length }, durability)
   }
 
   /**
@@ -756,10 +886,15 @@ export class Record {
  *   `TOOL_NOT_STARTED:` 开头的 `isError` 结果。
  *
  * 已有结果的调用不动；重复调用是幂等的（修复后的结果会被下一次扫描看到）。
+ *
+ * 先算出全部待补项再逐条提交：中途失败时抛出并点名 callId，已补的那几条是已
+ * 提交事实，不回滚；没补的仍然是悬空调用，下一次扫描会再看到。
  * @param record - 要修复的 record。
  * @returns 本次追加的修复记录；没有悬空调用时为空数组。
  */
-export function repairDanglingToolCalls(record: Record): readonly RepairedToolCall[] {
+export async function repairDanglingToolCalls(
+  record: Record,
+): Promise<readonly RepairedToolCall[]> {
   const events = record.events()
   const withResults = new Set<string>()
   for (const event of events) {
@@ -787,16 +922,24 @@ export function repairDanglingToolCalls(record: Record): readonly RepairedToolCa
     if (withResults.has(callId)) continue
     withResults.add(callId)
     const status = started.has(callId) ? 'outcome-unknown' : 'not-started'
-    record.append('tool/result', {
-      callId: callId as CallId,
-      isError: true,
-      content: status === 'outcome-unknown'
-        ? `TOOL_OUTCOME_UNKNOWN: the tool call "${toolName}" started but no result was persisted `
-          + '(the process may have crashed or been interrupted). Do not treat it as success, '
-          + 'and verify the side effects before retrying.'
-        : `TOOL_NOT_STARTED: the tool call "${toolName}" was requested but never started, `
-          + 'so it had no side effects. Retrying it is safe.',
-    })
+    try {
+      await record.append('tool/result', {
+        callId: callId as CallId,
+        isError: true,
+        content: status === 'outcome-unknown'
+          ? `TOOL_OUTCOME_UNKNOWN: the tool call "${toolName}" started but no result was persisted `
+            + '(the process may have crashed or been interrupted). Do not treat it as success, '
+            + 'and verify the side effects before retrying.'
+          : `TOOL_NOT_STARTED: the tool call "${toolName}" was requested but never started, `
+            + 'so it had no side effects. Retrying it is safe.',
+      })
+    } catch (error) {
+      throw new Error(
+        `repairing dangling tool call "${callId}" (${toolName}) failed: `
+          + (error instanceof Error ? error.message : String(error)),
+        { cause: error },
+      )
+    }
     repaired.push({ callId, toolName, status })
   }
   return repaired

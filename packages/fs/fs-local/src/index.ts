@@ -19,6 +19,13 @@ export interface LocalFsOptions {
   readonly root: string
   /** 只读；默认 false。 */
   readonly readOnly?: boolean
+  /**
+   * 根目录之外仍可读的目录（绝对路径）。
+   *
+   * 附件落在工作区外的 home 下时，模型按引用里的路径读它；写入仍然只在根目录内，
+   * 所以这些目录只放宽 `read` 与 `stat`。
+   */
+  readonly extraReadRoots?: readonly string[]
 }
 
 /**
@@ -27,11 +34,14 @@ export interface LocalFsOptions {
  * @param path - 绝对或相对路径。
  * @returns 绝对路径。
  */
-function insideRoot(root: string, path: string): string {
+function insideRoot(root: string, path: string, extraRoots: readonly string[] = []): string {
   const target = resolve(path)
-  if (target !== root && !target.startsWith(root + sep)) {
-    throw new Error(`path "${path}" escapes the filesystem root`)
-  }
+  if (target === root || target.startsWith(root + sep)) return target
+  const readable = extraRoots.some((extra) => {
+    const allowed = resolve(extra)
+    return target === allowed || target.startsWith(allowed + sep)
+  })
+  if (!readable) throw new Error(`path "${path}" escapes the filesystem root`)
   return target
 }
 
@@ -39,6 +49,7 @@ function insideRoot(root: string, path: string): string {
 export class LocalFsProvider extends FsService {
   private readonly rootPath: string
   private readonly readOnly: boolean
+  private readonly extraReadRoots: readonly string[]
   /** 工作区根；让 consumer 能用同一套根语义约束模型给的路径。 */
   readonly root = (): string => this.rootPath
 
@@ -50,6 +61,7 @@ export class LocalFsProvider extends FsService {
     super(ctx)
     this.rootPath = resolve(options.root)
     this.readOnly = options.readOnly === true
+    this.extraReadRoots = Object.freeze((options.extraReadRoots ?? []).map((path) => resolve(path)))
   }
 
   /**
@@ -59,7 +71,7 @@ export class LocalFsProvider extends FsService {
    * @returns 内容。
    */
   async read(path: string, maxBytes: number): Promise<Uint8Array> {
-    const target = insideRoot(this.rootPath, path)
+    const target = insideRoot(this.rootPath, path, this.extraReadRoots)
     const info = await stat(target)
     if (!info.isFile()) throw new Error(`"${path}" is not a file`)
     if (info.size > maxBytes) throw new Error(`"${path}" is ${info.size} bytes; limit is ${maxBytes}`)
@@ -97,7 +109,7 @@ export class LocalFsProvider extends FsService {
    * @returns 文件状态。
    */
   async stat(path: string): Promise<FsStat> {
-    const target = insideRoot(this.rootPath, path)
+    const target = insideRoot(this.rootPath, path, this.extraReadRoots)
     const info = await stat(target)
     return { isFile: info.isFile(), isDirectory: info.isDirectory(), size: info.size, mtimeMs: info.mtimeMs }
   }

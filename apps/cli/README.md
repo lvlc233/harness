@@ -127,14 +127,9 @@ Inside the REPL:
 - `/job <id>` — read output added after the model cursor (advancing it) and print the settlement detail;
 - `/job kill <id>` — stop the job and await settlement (reason `cancelled by the user`);
 - `/help` — list commands;
-- `/plan` — enter planning (session-level state written into the session header; the next request's system prompt gains a plan policy section and the tool catalog is unchanged);
-- `/plan off` — leave planning;
-- `/plan <message>` — enter planning and send `<message>` as an ordinary message;
 - `Ctrl-C` — cancel the running turn; at the prompt, exit.
 
-While planning is active the model may call `exit_plan` to submit a plan: the CLI prints the plan text, then asks `approve plan? [y/N]`. `y` leaves planning and returns `{"approved":true}`; any other answer triggers one more optional feedback line, planning stays, and the tool result carries the feedback. A rejection or missing interactive input makes `exit_plan` fail closed. `/plan`, `/plan off` and the review prompts themselves never enter the model history.
-
-The REPL reads input through a line queue instead of nested `rl.question` calls, so a pipe or script that writes several lines at once (`/plan`, the message, `y`) has them consumed in order. That is what makes scripted end-to-end smoke runs possible. Input keeps being read while a turn runs: `/queue`, `/steer`, `/jobs`, `/job` and friends are handled immediately, plain text is queued automatically, and only commands that would start a turn (custom commands, `/plan <message>`) ask you to use `/queue` instead.
+The REPL reads input through a line queue instead of nested `rl.question` calls, so a pipe or script that writes several lines at once (a command, the message, `y`) has them consumed in order. That is what makes scripted end-to-end smoke runs possible. Input keeps being read while a turn runs: `/queue`, `/steer`, `/jobs`, `/job` and friends are handled immediately, plain text is queued automatically, and only commands that would start a turn (custom commands) ask you to use `/queue` instead.
 
 ### Jobs
 
@@ -159,7 +154,7 @@ The REPL reads input through a line queue instead of nested `rl.question` calls,
 | `--session <id>` | open or create that session |
 | `--provider <name>` | model provider, default `deepseek` |
 | `--model <name>` | model name, default `deepseek-chat` |
-| `--mode <id>` | Agent mode id for new sessions: built-in `chat` / `react` / `plan-execute`, or a file at `<home>/modes/<id>.md`. Without it the `modes use` default applies, then the built-in `react` |
+| `--mode <id>` | Agent mode id for new sessions: built-in `chat` / `react`, or a file at `<home>/modes/<id>.md`. Without it the `modes use` default applies, then the built-in `react` |
 | `--cwd <dir>` | working directory for file tools |
 | `--home <dir>` | base harness home, default `.harness` |
 | `--title <text>` | display title for the new or resumed session |
@@ -231,7 +226,5 @@ Configuration precedence, including the row-mount exception, is defined once in 
 - `rpc` has no interactive approval or `ask_user`: shell commands are denied unless `--yes` is passed, there is no protocol channel to answer an approval prompt, and a changed `profile.json` is not hot-reloaded (restart the server).
 - `browser open` / `browser shot` need Edge or Chrome installed (`BROWSER_PATH` overrides the path), are read-only (no click/type), and wait on `--virtual-time-budget` rather than real network quiescence, so a page that loads late can be captured early.
 - One session per process; no session picker.
-- Planning needs interactive review: the one-shot `run` entrance and non-TTY `rpc` have no review channel, so `exit_plan` fails closed there (planning stays). The `chat` review uses a terminal prompt.
-- `/plan` and `/plan off` accept no attachments (the CLI has no attachment input); `/plan <message>` sends text only.
 - Jobs are controllable only inside the chat process: `/jobs`, `/job` and `/job kill` exist only in the chat REPL; `new-harness jobs` reads history, while `jobs output|kill` report honestly that a standalone process has no registry. Jobs still running when the process exits are cancelled, but the teardown `job/end` may miss the disk (history stays `unknown`).
 - `plugins` really assembles and executes enabled plugins (just like the Web plugin page), so broken plugins and plugin side effects happen inside the command; `reload` rebuilds every plugin instead of a single hot swap; `install` only copies a local directory and downloads nothing.

@@ -94,6 +94,19 @@ export interface LlmDeploymentDefault {
   readonly model: string
 }
 
+/**
+ * 判定者使用的模型：`llm.json` 顶层 `judge` 的已校验值。
+ *
+ * 形状与部署默认模型相同：provider 加 model。没写时判定复用会话当前模型；
+ * 写了就用这条路由判，与会话主模型无关。
+ */
+export interface LlmJudgeRoute {
+  /** provider id；必须是调用方给出的已知 provider。 */
+  readonly provider: string
+  /** 模型 id；非空字符串。 */
+  readonly model: string
+}
+
 /** `loadProviderConfig()` 的结果。 */
 export interface LoadedProviderConfig {
   /** 按 provider id 索引的配置；文件里没出现的 provider 不在这里。 */
@@ -102,6 +115,8 @@ export interface LoadedProviderConfig {
   readonly endpoints: Readonly<Record<string, LlmEndpointDeclaration>>
   /** 顶层 `default`：入口没有显式 route 时的部署默认模型；没写或写坏时不出现。 */
   readonly default?: LlmDeploymentDefault
+  /** 顶层 `judge`：判定者专用的模型路由；没写或写坏时不出现。 */
+  readonly judge?: LlmJudgeRoute
   /** 解析过程中的诊断；每条都带文件名与字段路径。 */
   readonly warnings: readonly string[]
 }
@@ -511,11 +526,49 @@ function parsePolicy(raw: unknown, path: string, state: ParseState): LlmProvider
 }
 
 /**
- * 校验顶层 `default`（部署默认模型）。
+ * 校验一条 `{ provider, model }` 路由。
  *
- * 形状是 `{ provider, model }` 两个非空字符串；未知字段只丢该字段。给了
- * `knownProviders` 时 provider 必须命中，否则整条 `default` 丢弃并留 warning——
- * 一个当前部署没有挂载的 provider 不能成为 route。
+ * 形状是两个非空字符串；未知字段只丢该字段。给了 `knownProviders` 时 provider
+ * 必须命中，否则整条路由丢弃并留 warning——一个当前部署没有挂载的 provider
+ * 不能成为 route。
+ * @param raw - 待校验的原始值。
+ * @param path - 该字段在文件里的路径，用于 warning 文案。
+ * @param state - warning 收集器。
+ * @param known - 已知 provider id；undefined 表示调用方只做结构校验。
+ * @returns 通过校验的路由；写坏时为 undefined。
+ */
+function parseRoute(
+  raw: unknown,
+  path: string,
+  state: ParseState,
+  known: ReadonlySet<string> | undefined,
+): LlmDeploymentDefault | undefined {
+  if (!isRecord(raw)) {
+    warnAt(state, path, 'must be an object')
+    return undefined
+  }
+  for (const key of Object.keys(raw)) {
+    if (key !== 'provider' && key !== 'model') {
+      warnAt(state, `${path}.${key}`, 'is an unknown field and was ignored')
+    }
+  }
+  if (!isNonEmptyString(raw.provider)) {
+    warnAt(state, `${path}.provider`, 'must be a non-empty string')
+    return undefined
+  }
+  if (known !== undefined && !known.has(raw.provider)) {
+    warnAt(state, `${path}.provider`, `"${raw.provider}" is not a mounted provider and was ignored`)
+    return undefined
+  }
+  if (!isNonEmptyString(raw.model)) {
+    warnAt(state, `${path}.model`, 'must be a non-empty string')
+    return undefined
+  }
+  return Object.freeze({ provider: raw.provider, model: raw.model })
+}
+
+/**
+ * 校验顶层 `default`（部署默认模型）。
  * @param raw - 待校验的原始值。
  * @param state - warning 收集器。
  * @param known - 已知 provider id；undefined 表示调用方只做结构校验。
@@ -526,35 +579,16 @@ function parseDefault(
   state: ParseState,
   known: ReadonlySet<string> | undefined,
 ): LlmDeploymentDefault | undefined {
-  if (!isRecord(raw)) {
-    warnAt(state, 'default', 'must be an object')
-    return undefined
-  }
-  for (const key of Object.keys(raw)) {
-    if (key !== 'provider' && key !== 'model') {
-      warnAt(state, `default.${key}`, 'is an unknown field and was ignored')
-    }
-  }
-  if (!isNonEmptyString(raw.provider)) {
-    warnAt(state, 'default.provider', 'must be a non-empty string')
-    return undefined
-  }
-  if (known !== undefined && !known.has(raw.provider)) {
-    warnAt(state, 'default.provider', `"${raw.provider}" is not a mounted provider and was ignored`)
-    return undefined
-  }
-  if (!isNonEmptyString(raw.model)) {
-    warnAt(state, 'default.model', 'must be a non-empty string')
-    return undefined
-  }
-  return Object.freeze({ provider: raw.provider, model: raw.model })
+  return parseRoute(raw, 'default', state, known)
 }
 
 /**
  * 冻结并返回加载结果。
  * @param providers - 已解析的 provider 配置。
+ * @param endpoints - 声明了 protocol 的端点实例。
  * @param warnings - 已收集的 warning。
  * @param dflt - 已解析的部署默认模型；没写时为 undefined。
+ * @param judge - 已解析的判定者路由；没写时为 undefined。
  * @returns 冻结后的结果。
  */
 function result(
@@ -562,11 +596,13 @@ function result(
   endpoints: Record<string, LlmEndpointDeclaration>,
   warnings: readonly string[],
   dflt?: LlmDeploymentDefault,
+  judge?: LlmJudgeRoute,
 ): LoadedProviderConfig {
   return Object.freeze({
     providers: Object.freeze({ ...providers }),
     endpoints: Object.freeze({ ...endpoints }),
     ...(dflt === undefined ? {} : { default: dflt }),
+    ...(judge === undefined ? {} : { judge }),
     warnings: Object.freeze([...warnings]),
   })
 }
@@ -618,7 +654,7 @@ export async function loadProviderConfig(
     )
   }
   for (const key of Object.keys(parsed)) {
-    if (key !== 'schemaVersion' && key !== 'providers' && key !== 'default') {
+    if (key !== 'schemaVersion' && key !== 'providers' && key !== 'default' && key !== 'judge') {
       warnAt(state, key, 'is an unknown top-level key and was ignored')
     }
   }
@@ -649,5 +685,6 @@ export async function loadProviderConfig(
     ? undefined
     : new Set([...known, ...Object.keys(endpoints)])
   const dflt = parsed.default === undefined ? undefined : parseDefault(parsed.default, state, reachable)
-  return result(providers, endpoints, state.warnings, dflt)
+  const judge = parsed.judge === undefined ? undefined : parseRoute(parsed.judge, 'judge', state, reachable)
+  return result(providers, endpoints, state.warnings, dflt, judge)
 }

@@ -1371,7 +1371,7 @@ test('31) 重试只针对 RATE_LIMIT 与 PROVIDER_ERROR；不可重试失败不�
   })
   ctx.llm.configure('stub', { policy: { retry: { attempts: 4, baseDelayMs: 0 } } })
 
-  const reply = await ctx.llm.call(chatRequest(), { onAttempt: (report) => reports.push(report) })
+  const reply = await ctx.llm.call(chatRequest(), { onAttempt: (report) => { reports.push(report) } })
   assert.equal(reply.text, 'ok')
   assert.equal(calls, 3)
   assert.deepEqual(reports.map((report) => [report.attempt, report.outcome]), [
@@ -1445,7 +1445,7 @@ test('33) fallback 链：失败切到目标、attempt 连续编号、全失败�
   ctx.llm.configure('stub', { policy: { fallback: [{ provider: 'backup' }] } })
 
   const reports: LlmAttemptReport[] = []
-  const reply = await ctx.llm.call(chatRequest(), { onAttempt: (report) => reports.push(report) })
+  const reply = await ctx.llm.call(chatRequest(), { onAttempt: (report) => { reports.push(report) } })
   assert.equal(reply.text, 'via stub-1', 'fallback 未给 model 时沿用请求里的模型')
   assert.deepEqual(seenRoutes, [{ provider: 'backup', model: 'stub-1' }])
   assert.deepEqual(
@@ -1472,7 +1472,7 @@ test('33) fallback 链：失败切到目标、attempt 连续编号、全失败�
   })
   const explicitReports: LlmAttemptReport[] = []
   await explicit.llm.call(chatRequest(), {
-    onAttempt: (report) => explicitReports.push(report),
+    onAttempt: (report) => { explicitReports.push(report) },
   })
   assert.deepEqual(routes, [{ provider: 'backup', model: 'backup-2' }])
   assert.deepEqual(
@@ -1609,7 +1609,7 @@ test('37) abort 不重试不 fallback，report outcome=cancelled', async () => {
 
   const events = await collect(ctx.llm.stream(chatRequest(), {
     signal: controller.signal,
-    onAttempt: (report) => reports.push(report),
+    onAttempt: (report) => { reports.push(report) },
   }))
   assert.deepEqual(events.map((event) => event.type), ['text-delta', 'aborted'])
   assert.equal(reports.length, 1)
@@ -1623,7 +1623,7 @@ test('37) abort 不重试不 fallback，report outcome=cancelled', async () => {
   assert.deepEqual(ctx.llm.waits, [], '取消不进入退避')
 })
 
-test('38) onAttempt 抛错不影响调用；成功 attempt 报告带 usage 与计时', async () => {
+test('38) 成功 attempt 报告带 usage 与计时', async () => {
   const ctx = await bootClocked()
   ctx.llm.register('stub', () => scripted([
     text('ok'),
@@ -1633,7 +1633,6 @@ test('38) onAttempt 抛错不影响调用；成功 attempt 报告带 usage 与�
   const reply = await ctx.llm.call(chatRequest(), {
     onAttempt: (report) => {
       reports.push(report)
-      throw new Error('observer exploded')
     },
   })
   assert.equal(reply.text, 'ok')
@@ -1649,6 +1648,22 @@ test('38) onAttempt 抛错不影响调用；成功 attempt 报告带 usage 与�
     durationMs: 0,
     firstTokenMs: 0,
   })
+})
+
+test('38b) onAttempt 抛错让调用失败：观察者不能替调用方吞掉失败', async () => {
+  const ctx = await bootClocked()
+  ctx.llm.register('stub', () => scripted([
+    text('ok'),
+    done('stop', { inputTokens: 4, outputTokens: 6 }),
+  ]))
+  await assert.rejects(
+    ctx.llm.call(chatRequest(), {
+      onAttempt: () => {
+        throw new Error('observer exploded')
+      },
+    }),
+    /observer exploded/,
+  )
 })
 
 test('39) policy 配置校验：非法策略记为配置失败并点名字段；视图带上 policy', async () => {
@@ -1741,7 +1756,7 @@ test('40) 已经产出事件的失败不重试、不切换 fallback', async () =
 
   const reports: LlmAttemptReport[] = []
   const events = await collect(ctx.llm.stream(chatRequest(), {
-    onAttempt: (report) => reports.push(report),
+    onAttempt: (report) => { reports.push(report) },
   }))
   assert.deepEqual(events, [
     text('partial'),
@@ -1775,7 +1790,7 @@ test('41) streamResolved 转发图片已解析的请求并支持 onAttempt', asy
   const reports: LlmAttemptReport[] = []
   assert.deepEqual(
     await collect(ctx.llm.streamResolved(resolved, {
-      onAttempt: (report) => reports.push(report),
+      onAttempt: (report) => { reports.push(report) },
     })),
     [text('ok'), done('stop', { inputTokens: 2, outputTokens: 3 })],
   )
@@ -1805,7 +1820,7 @@ test('42) attempt 计时：firstTokenMs 取首个非终止事件，durationMs �
       yield done('stop')
     },
   }))
-  await ctx.llm.call(chatRequest(), { onAttempt: (report) => reports.push(report) })
+  await ctx.llm.call(chatRequest(), { onAttempt: (report) => { reports.push(report) } })
   assert.equal(reports.length, 1)
   assert.equal(reports[0]?.firstTokenMs, 30)
   assert.equal(reports[0]?.durationMs, 75)
@@ -1823,7 +1838,7 @@ test('42) attempt 计时：firstTokenMs 取首个非终止事件，durationMs �
     },
   }))
   await assert.rejects(
-    failing.llm.call(chatRequest(), { onAttempt: (report) => failedReports.push(report) }),
+    failing.llm.call(chatRequest(), { onAttempt: (report) => { failedReports.push(report) } }),
     /boom/,
   )
   assert.equal(failedReports.length, 1)

@@ -638,7 +638,7 @@ test('21) 空块数组与未知块类型按 INVALID_REQUEST 拒绝；tool/assist
   ])
 })
 
-test('22) 文件块在任何角色上都映射成 [file <name>] 文本占位，不报错也不带字节', async () => {
+test('22) 文件块在任何角色上都映射成 [file <name> at <path>] 文本占位，不报错也不带字节', async () => {
   const captured: Captured = {}
   const provider = createAnthropicProvider({ apiKey: 'k', fetch: capturingFetch(captured) })
   const attachment = {
@@ -647,6 +647,7 @@ test('22) 文件块在任何角色上都映射成 [file <name>] 文本占位，�
     size: 5,
     sha256: 'b'.repeat(64),
     name: 'notes.txt',
+    path: `/home/attachments/${'b'.repeat(64)}.txt`,
   }
   await drain(provider, {
     messages: [
@@ -660,16 +661,16 @@ test('22) 文件块在任何角色上都映射成 [file <name>] 文本占位，�
       role: 'user',
       content: [
         { type: 'text', text: '看文件' },
-        { type: 'text', text: '[file notes.txt]' },
+        { type: 'text', text: `[file notes.txt at /home/attachments/${'b'.repeat(64)}.txt]` },
       ],
     },
     {
       role: 'assistant',
-      content: [{ type: 'text', text: '[file notes.txt]' }],
+      content: [{ type: 'text', text: `[file notes.txt at /home/attachments/${'b'.repeat(64)}.txt]` }],
     },
     {
       role: 'user',
-      content: [{ type: 'tool_result', tool_use_id: 'c1', content: '[file notes.txt]' }],
+      content: [{ type: 'tool_result', tool_use_id: 'c1', content: `[file notes.txt at /home/attachments/${'b'.repeat(64)}.txt]` }],
     },
   ])
 })

@@ -118,7 +118,9 @@ test('job/start 与 job/end 写进 owner 会话记录，结算后投影与输出
     assert.equal(waited.job.status, 'completed')
     assert.equal(waited.job.exitCode, 0)
 
-    // 记录里先有 start，结算后补上 end；两者都落在 owner 会话里。
+    // 记录里先有 start，结算后补上 end；两者都落在 owner 会话里。job/end 是
+    // fire-and-forget 提交的，读之前先等串行队列排空。
+    await harness.record.settled()
     const events = harness.record.events()
     const startEvents = recordEvents<JobStartData>(events, 'job/start')
     const endEvents = recordEvents<JobEndData>(events, 'job/end')

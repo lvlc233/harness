@@ -88,6 +88,13 @@ export type RunView = {
   usage?: { input: number; output: number }
   /** 该轮输入 token 数，作为上下文占用。 */
   contextUsed?: number
+  /**
+   * 这一轮实际在用的方式。
+   *
+   * 判定会自动换做法，会话头之外没有第二个地方能告诉页面"现在跑的是谁"；这条
+   * 只在真有判定帧时写入，历史里由 `mode/decided` 折叠出来，没有判定的轮次省略。
+   */
+  mode?: string
 }
 
 /**
@@ -97,6 +104,13 @@ export type RunView = {
  * 时间）。形状与实时是同一套，区别只在时间来源。
  */
 export type PageEvent = { at?: number } & (
+  /**
+   * 这一轮的用户正文，来自 `/api/chat` 的 `input` 帧。
+   *
+   * 斜杠命令在进会话时已经被宿主展开，所以它不是 composer 里的原文：气泡显示的
+   * 与记录里留下的是同一份文本，刷新前后才对得上。
+   */
+  | { type: 'input'; text: string }
   | { type: 'text-delta'; text: string }
   | { type: 'tool-start'; callId: string; name: string; arguments?: string }
   | {
@@ -128,6 +142,19 @@ export type PageEvent = { at?: number } & (
     title?: string
     args?: Record<string, unknown>
     error: string
+  }
+  | {
+    type: 'judge'
+    /** 判定给的方式；判定失败时省略。 */
+    mode?: string
+    /** 这一轮实际开工的方式。 */
+    active: string
+    /** 换过方式的话，换之前的方式；没换时省略。 */
+    switchedFrom?: string
+    /** 判定者给的一句人话理由；失败时省略。 */
+    reason?: string
+    /** 这一轮没能按判定开工的原因；正常开工时省略。 */
+    error?: string
   }
   | { type: 'error'; message: string }
   | { type: 'done' }
@@ -301,6 +328,23 @@ export class LiveRunReducer {
 
   private consume(event: PageEvent): void {
     const at = event.at ?? Date.now()
+    if (event.type === 'input') {
+      // 用户正文以宿主给的为准：乐观消息里那条是发送前的原文，命令展开后的 prompt
+      // 只有宿主知道。没有用户气泡时补一条，顺序仍在回复之前。
+      this.run.prompt = event.text
+      const existing = this.run.items.find((item) => item.kind === 'user')
+      if (existing !== undefined && existing.kind === 'user') {
+        existing.text = event.text
+      } else {
+        this.run.items.unshift({
+          kind: 'user',
+          id: `${this.run.id}:user`,
+          ts: at,
+          text: event.text,
+        })
+      }
+      return
+    }
     if (event.type === 'text-delta') {
       if (!event.text) return
       if (this.run.status === 'waiting') this.run.status = 'running'
@@ -480,6 +524,36 @@ export class LiveRunReducer {
           },
       })
       if (this.run.status === 'waiting') this.run.status = 'running'
+      return
+    }
+
+    if (event.type === 'judge') {
+      // 判定先说"现在实际在跑的是谁"：换做法之后，会话头之外只有这里能告诉页面
+      // 当前方式，界面上的计划开关与方式卡都靠它，不能停在旧方式上。
+      this.run.mode = event.active
+      // 判定必须看得见，但只在两件事发生时占一行：没按判定开工，或换了做法。
+      // 判成“跟现在一样”什么都不说——那本来就不该打断对话。
+      if (event.error !== undefined) {
+        const text = event.mode === undefined
+          ? `这次没法先判断，先按现在的方式接着做。（原因：${event.error}）`
+          : `判成 ${event.mode}，但没换过去，先按现在的方式接着做。（原因：${event.error}）`
+        this.run.items.push({
+          kind: 'notice',
+          id: `${this.run.id}:judge:${this.textCount}:${this.run.items.length}`,
+          ts: at,
+          text,
+          tone: 'warning',
+        })
+        return
+      }
+      if (event.switchedFrom === undefined) return
+      this.run.items.push({
+        kind: 'notice',
+        id: `${this.run.id}:judge:${this.textCount}:${this.run.items.length}`,
+        ts: at,
+        text: `换了做法：${event.reason ?? event.mode ?? event.active}`,
+        tone: 'info',
+      })
       return
     }
 
@@ -864,6 +938,56 @@ export function actionFailedEventOf(data: Record<string, unknown> | undefined): 
 }
 
 /**
+ * 把一条判定（实时 SSE 的 `judge` 帧或记录里的 `mode/decided` 事件）收成页面事件。
+ *
+ * 两路输入是同一份数据：形状当场校验，缺字段或取值不认识就报错，不画一行假的
+ * 判定。`mode` 与 `active` 的关系留给归约器解释——它才决定这行说不说、说什么。
+ * @param payload - 判定数据。
+ * @returns 页面侧的 judge 事件。
+ */
+export function judgeEventOf(payload: unknown): PageEvent {
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('judge event must be an object')
+  }
+  const data = payload as Record<string, unknown>
+  const active = data.active
+  if (typeof active !== 'string' || active === '') {
+    throw new Error('judge event needs the mode that is actually running')
+  }
+  /**
+   * 取一个可选的字符串字段。
+   * @param key - 字段名。
+   * @returns 该字段；没写时为 undefined。
+   */
+  const optional = (key: string): string | undefined => {
+    const field = data[key]
+    if (field === undefined) return undefined
+    if (typeof field !== 'string' || field === '') {
+      throw new Error(`judge event ${key} must be a non-empty string when present`)
+    }
+    return field
+  }
+  const mode = optional('mode')
+  const reason = optional('reason')
+  const error = optional('error')
+  const switchedFrom = optional('switchedFrom')
+  if (mode === undefined && error === undefined) {
+    throw new Error('judge event needs either a mode or an error')
+  }
+  if (switchedFrom !== undefined && switchedFrom === active) {
+    throw new Error('judge event switchedFrom must differ from the mode that is running')
+  }
+  return {
+    type: 'judge',
+    ...(mode === undefined ? {} : { mode }),
+    active,
+    ...(switchedFrom === undefined ? {} : { switchedFrom }),
+    ...(reason === undefined ? {} : { reason }),
+    ...(error === undefined ? {} : { error }),
+  }
+}
+
+/**
  * 把一轮的原始 record 事件翻译成页面事件，顺序与实时 SSE 一致：文本、这一条
  * assistant 请求的工具调用，然后是配对的 `tool/result`。
  *
@@ -871,7 +995,8 @@ export function actionFailedEventOf(data: Record<string, unknown> | undefined): 
  * 输入文本与状态由调用方从摘要取。`assistant/attempt` 只在“这一步没有成功调用”
  * 时给一条 error 通知——重试或 fallback 已经在同一步恢复时，前面失败的 attempt
  * 不该变成一张错误卡；用户自己取消的尝试也不是错误，状态由轮次结果表达。
- * present 的接受写一条记录行，拒绝写一条可见的失败。
+ * present 的接受写一条记录行，拒绝写一条可见的失败。`mode/decided` 与实时
+ * `judge` 帧走同一个解析，所以刷新前后那一行是同一条。
  * @param turn - 历史轮次。
  * @returns 页面事件；老会话没有 events 时是空数组。
  */
@@ -923,6 +1048,10 @@ export function pageEventsFromTurn(turn: HistoryTurn): PageEvent[] {
     }
     if (event.type === 'present/action') {
       emit(presentEventOf(data))
+      continue
+    }
+    if (event.type === 'mode/decided') {
+      emit(judgeEventOf(data))
       continue
     }
     if (event.type === 'present/failed') {

@@ -1,5 +1,5 @@
 ---
-description: "Agent 模式契约：能力类型、组织方式（single / tool-loop / sequence）与默认策略，从 <home>/modes/<id>.md 解析，供 loop 与 base 组装消费——没有 preset、skeleton、provider、模型名或工具名。"
+description: "Agent 模式契约：能力类型与组织方式（single / tool-loop / sequence），从 <home>/modes/<id>.md 解析，供 loop 与 base 组装消费——没有 preset、skeleton、provider、模型名或工具名。"
 kind: "package-reference"
 ---
 
@@ -9,9 +9,9 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/mode` 定义 Agent 模式。模式是 Agent 运行时的**能力组织契约**：它只回答三件事——运行需要哪些能力*类型*、这些能力按什么方式组织（`single` / `tool-loop` / `sequence`）、默认受哪些策略约束。能力实现（provider）、某次运行选定的模型与工具、拓扑投影与数据都不属于模式。
+`@new-harness/mode` 定义 Agent 模式。模式是 Agent 运行时的**能力组织契约**：它只回答两件事——运行需要哪些能力*类型*、这些能力按什么方式组织（`single` / `tool-loop` / `sequence`）。能力实现（provider）、某次运行选定的模型与工具、拓扑投影与数据都不属于模式。
 
-包内置 `chat`、`react` 与 `plan-execute` 三种模式，解析并校验 `<home>/modes/<id>.md`，允许同名文件覆盖内置模式，并对未知字段失败关闭——包括旧的 `skeleton` / `nodes` / `model` / `tools` / `provider` 形状。
+包内置 `chat`、`plan` 与 `react` 三种模式，解析并校验 `<home>/modes/<id>.md`，允许同名文件覆盖内置模式，并对未知字段失败关闭——包括旧的 `skeleton` / `nodes` / `model` / `tools` / `provider` 形状。
 
 ## 目录
 
@@ -75,7 +75,6 @@ assertOrganizationCapabilities(mode) // 组织方式要求的能力没声明时�
 |---|---|---|
 | 能力类型（抽象契约） | 是 | `model`、`tools`、`approval`、`sandbox`、`memory`、`skills`、`mcp`、`attachments` |
 | 组织方式（推进语义） | 是 | `single`、`tool-loop`、`sequence` |
-| 默认策略 | 是 | `planning: true` |
 | 能力实现（provider） | 否 | 已挂载的 LLM provider、工具注册表、sandbox provider |
 | 绑定（某次运行的实现与参数） | 否 | `LoopBinding.route`、`LoopBinding.selection`、`LoopBinding.budget` |
 | 拓扑投影 | 否 | 由组织方式派生出的可选控制状态图 |
@@ -87,8 +86,8 @@ assertOrganizationCapabilities(mode) // 组织方式要求的能力没声明时�
 
 ```md
 ---
-id: plan-execute
-description: Sequence: one planning inference without tools, then a tool loop.
+id: staged
+description: "Sequence: one inference without tools, then a tool loop."
 capabilities:
   model:
     required: true
@@ -103,25 +102,26 @@ organization:
       organization: tool-loop
 ---
 
-Plan before executing. The first phase is a single reasoning step without tools.
+Walk the phases in order. The `plan` phase is a single reasoning step without tools.
 ```
 
 `parseMode()` / `normalizeMode()` 强制以下规则：
 
 - 文件必须以 `---` 开头、再用 `---` 闭合 front matter；
-- front matter 的键只能是 `id`、`description`、`capabilities`、`organization`、`policies`；正文才是 `prompt`（front matter 里写 `prompt:` 会被拒绝）；
+- front matter 的键只能是 `id`、`description`、`capabilities`、`organization`；正文才是 `prompt`（front matter 里写 `prompt:` 会被拒绝）；
 - `id` 是小写 kebab-case，且必须与文件名一致；
 - 能力键只能是上述八种类型，值是 `{ required: boolean }`——具体模型名或工具名会被当成未知能力/未知字段而失败；
-- `organization` 是字符串（`single` / `tool-loop`）或 `{ kind: 'sequence', phases: [...] }`；sequence 阶段是 `{ id, organization }`，其中 `organization` 只能是 `single` / `tool-loop`；
-- `policies` 目前只接受 `planning: boolean`；它是会话策略而不是内置模式的默认值，组装层会拒绝在没有任何 `tool-loop` 阶段的模式上开启它，因为 `exit_plan` 根本调不到。
+- `organization` 是字符串（`single` / `tool-loop`）或 `{ kind: 'sequence', phases: [...] }`；sequence 阶段是 `{ id, organization }`，其中 `organization` 只能是 `single` / `tool-loop`。
 
 ### 内置模式
 
-| id | 能力 | 组织方式 | 策略 |
-|---|---|---|---|
-| `chat` | `model` 必需 | `single` | — |
-| `react`（缺省） | `model` 必需，`tools` 声明（可选） | `tool-loop` | — |
-| `plan-execute` | `model` 必需，`tools` 声明（可选） | `sequence`：`plan` → `execute` | — |
+| id | 能力 | 组织方式 |
+|---|---|---|
+| `chat` | `model` 必需 | `single` |
+| `plan` | `model` 必需，`tools` 声明（可选） | `tool-loop` |
+| `react`（缺省） | `model` 必需，`tools` 声明（可选） | `tool-loop` |
+
+计划是一种模式，不是会话开关。`plan` 走工具循环，因为它要读工作区——什么都没读就写出来的计划只是猜；阻止它动手的是正文：它以一份计划结束，而不是把活干完。执行是另一个模式：人切到 `react`，计划已经在对话里了。
 
 ## 进一步探索
 
@@ -132,14 +132,13 @@ Plan before executing. The first phase is a single reasoning step without tools.
 
 ## 模型体验
 
-模型看不到模式的结构。它看到的是模式 `prompt` 追加在系统提示词之后、组织方式允许的工具面（`single` 不声明任何工具；`tool-loop` 与 `plan-execute` 的 `execute` 阶段声明工具），以及 `planning` 策略激活时的计划策略段。请求里不出现 provider 名，也不出现模式 id。
+模型看不到模式的结构。它看到的是模式 `prompt` 追加在系统提示词之后，以及组织方式允许的工具面（`single` 不声明任何工具；`tool-loop` 与 sequence 的执行阶段声明工具）。请求里不出现 provider 名，也不出现模式 id。
 
 ## 已知限制
 
 - **没有拓扑，也不执行图。** `organization` 是推进语义；哲学里的可选拓扑投影没有在这里建，也不存节点/边结构。
 - **能力可用性只检查有 service 的部分。** loop 在运行时检查 `model`、`tools`、`attachments`、`approval`、`sandbox`；`memory`、`skills`、`mcp` 只有声明，因为运行时没有可查询的 service，组装层只核对它能看到的行/选项。
 - **sequence 阶段有顺序、没有事务。** 任一阶段失败就是整轮失败，没有阶段级重试或回滚。
-- **策略是缺省，不是覆盖。** `planning` 只给新会话定初始值；会话头里已经持久化的值优先。
 - **没有热重载。** 模式文件在组装 harness 时读取；改动从下一次 `createHarness()` 生效。
 
 ## 开发备注

@@ -29,9 +29,13 @@ export async function runOnce(prompt: string, options: HarnessOptions = {}): Pro
   }
   const harness = await createHarness(options)
   try {
+    // 旁路写入（任务生命周期、agent 间消息）可能还在队列里：切点与读取都要先等
+    // 队列排空，否则会漏掉本轮的事件或把上一轮的算进来。
+    await harness.record.settled()
     const startSeq = harness.record.seq
     harness.agent.send({ content: prompt })
     await harness.agent.whenIdle()
+    await harness.record.settled()
     const events = harness.record.events()
     let text = ''
     for (let index = startSeq; index < events.length; index += 1) {

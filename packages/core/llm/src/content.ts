@@ -71,14 +71,15 @@ export function imagePlaceholderText(block: ImageBlock | ResolvedImageBlock): st
  * 一份文件块在任意角色上的确定性占位文本。
  *
  * 文件字节不进请求：user 消息由 `buildRequest()` 先换成本函数的文本，其它角色
- * 由适配器换；两处形状一致——带上引用时是 `[file <name>]`，没有展示名时退回
- * `[file <id>]`。这样日志里的引用能重建模型看到的文本。
+ * 由适配器换。文本给出两件事——用户起的名字，和字节在磁盘上的绝对路径；模型
+ * 要读内容就按这个路径调文件工具。路径来自引用本身（`FileAttachmentRef.path`），
+ * 所以日志里的引用能重建出同一个字符串，历史重放不依赖任何运行时上下文。
  * @param block - 一条消息里的文件块。
  * @returns 交给模型的占位文本。
  */
 export function filePlaceholderText(block: FileBlock): string {
   const label = isNonEmptyString(block.attachment.name) ? block.attachment.name : block.attachment.id
-  return `[file ${label}]`
+  return `[file ${label} at ${block.attachment.path}]`
 }
 
 /**

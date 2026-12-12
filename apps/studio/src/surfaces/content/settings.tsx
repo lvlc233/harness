@@ -26,14 +26,18 @@ import {
 } from './shared'
 
 /**
- * 设置表面：本机外观偏好、端点与凭证、部署默认模型、宿主信息。
+ * 设置表面：本机外观偏好、端点与凭证、用途分配、宿主信息。
  *
  * 「端点」而不是「供应商」：一个端点是一个 baseURL + 一把凭证 + 一种协议；
  * 它服务的模型可以来自不同厂商。这个区分不是措辞——网关端点同时提供 gpt、
  * claude、qwen 时，按厂商分组会在界面上发明一层不存在的归属。
  *
+ * 端点之上还有一层「用途」：同一批端点里，哪条路由去干活、哪条去判定。两件事
+ * 分开摆，因为它们的改动方式不同——端点是加一条连接、换一把 key；用途是换个
+ * 派活对象，改完不动连接也不动当前会话。
+ *
  * 端点配置写进宿主 home 的 `llm.json`；当前会话用哪个模型不在这里改，那是输入栏
- * 模型选择器的会话选择。这里只写部署默认（影响新建会话）。
+ * 模型选择器的会话选择。这里只写部署事实（默认模型与判定者）。
  *
  * `params.tab === 'models'` 时把端点一区滚进视野：模型选择器的「管理端点」与
  * hero 的「管理端点」都从这里进来。
@@ -108,7 +112,7 @@ export function SettingsSurface({ params }: SurfaceRenderProps) {
 
       <EndpointsSection rootRef={endpointsRef} focus={modelFocus} />
 
-      <DeploymentDefaultSection />
+      <RolesSection />
 
       <Section
         title="宿主"
@@ -233,6 +237,21 @@ const COMPATIBLE_PRESETS: readonly { readonly label: string; readonly baseURL: s
 ]
 
 /**
+ * 一条端点在服务哪些用途：总目录要能一眼看出"这条连接派了什么活"。
+ *
+ * 只读派生：来源是快照里的 `default` / `judge` 两行，不另存状态。
+ * @param snapshot - 模型配置快照。
+ * @param providerId - 端点 id。
+ * @returns 用途名字；没派活时为空数组。
+ */
+function rolesOf(snapshot: LlmConfigSnapshot, providerId: string): readonly string[] {
+  const roles: string[] = []
+  if (snapshot.default?.provider === providerId) roles.push('干活')
+  if (snapshot.judge?.provider === providerId) roles.push('判定')
+  return roles
+}
+
+/**
  * 端点区：宿主挂载了哪些 provider、各自能不能用、凭证从哪来。
  *
  * 数据来自 `GET /api/llm`：它同时给出"文件里存了什么"和"现在生效什么"。保存走
@@ -280,6 +299,7 @@ function EndpointsSection({
                 <EndpointRow
                   key={provider.id}
                   provider={provider}
+                  roles={rolesOf(snapshot, provider.id)}
                   onSaved={(next) => setSavedSnapshot(next)}
                 />
               ))}
@@ -301,17 +321,20 @@ function EndpointsSection({
 }
 
 /**
- * 一个端点：状态、生效的 baseURL、凭证来源，配置表单收在「配置」后面。
+ * 一个端点：状态、生效的 baseURL、凭证来源、在服务哪些用途，配置表单收在「配置」后面。
  *
  * 默认收起：这一页大多数时候是"看一眼端点还行不行"，不是来改 baseURL 的。
- * @param props - 端点视图与保存回调。
+ * @param props - 端点视图、用途与保存回调。
  * @returns 端点卡片。
  */
 function EndpointRow({
   provider,
+  roles,
   onSaved,
 }: {
   provider: LlmProviderConfig
+  /** 这条端点在服务的用途名；不派活时为空。 */
+  roles: readonly string[]
   /** 保存成功时拿到宿主返回的新快照。 */
   onSaved: (snapshot: LlmConfigSnapshot) => void
 }) {
@@ -376,6 +399,7 @@ function EndpointRow({
           </span>
           <span className="sf-row-meta">
             <Chip tone={status.tone}>{status.text}</Chip>
+            {roles.map((role) => <Chip tone="accent" key={role} title="这条端点在服务的用途">{role}</Chip>)}
             {provider.baseURL === undefined ? null : <span className="sf-mono">{provider.baseURL}</span>}
             {provider.apiKeyMasked === undefined ? null : (
               <span className="sf-meta-text">文件里的 key：<span className="sf-mono">{provider.apiKeyMasked}</span></span>
@@ -497,40 +521,142 @@ function EndpointRow({
 }
 
 /**
- * 部署默认模型：入口没有显式 route 时新建会话用它。
+ * 一条用途：这条路由服务谁。`work` 是入口没显式指定时新建会话用的模型，`judge`
+ * 是判定一条消息该由哪种方式接时用的模型。
  *
- * 它不是"当前会话在用的模型"：当前会话用输入栏的模型选择器切换，写的是会话头。
- * 把两件事分开放，才不会出现"在这里改了默认，手上的会话没变"的错觉。
- * @returns 部署默认区。
+ * 用途与端点是两件事：端点是"连到哪里、带什么凭证"，用途是"派谁去干什么"。
+ * 同一条路由可以同时是两个用途（判定没单独配时就是这样），一个用途也只能落在
+ * 一个端点上——所以它们不是分组，是分配。
  */
-function DeploymentDefaultSection() {
+interface ModelRole {
+  /** 用途 id：`work` 写 `llm.json` 的 `default`，`judge` 写 `judge`。 */
+  readonly id: 'work' | 'judge'
+  /** 人话名字。 */
+  readonly name: string
+  /** 这个用途会拿模型去做什么。 */
+  readonly detail: string
+  /** 没配时的行为，一句话。 */
+  readonly fallback: string
+  /** 现在生效的路由；没配时为 undefined。 */
+  readonly route: { readonly provider: string; readonly model: string } | undefined
+}
+
+/**
+ * 用途区：把"哪个模型干什么"单独摆一页，不与端点混在一起。
+ *
+ * 三条用途各自一行，各自能改、能清。判定这一行不是对话模型的附属设置：判定只
+ * 发一次强制工具调用，不需要长上下文，也不和主模型共命运——主模型限流时它照样
+ * 能判。所以它能指到任何一条端点上的任何模型，包括当前会话没在用的那个。
+ *
+ * 改完写 `llm.json`，宿主下一条消息就按新的判；不需要重启，也不改当前会话。
+ * @returns 用途区。
+ */
+function RolesSection() {
   const llm = useAsync<LlmConfigSnapshot>((signal) => readLlmConfig(signal))
   const [savedSnapshot, setSavedSnapshot] = useState<LlmConfigSnapshot>()
   const snapshot = savedSnapshot ?? llm.data
-  const [picked, setPicked] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string>()
-  const [notice, setNotice] = useState<string>()
-
   const reload = () => {
     setSavedSnapshot(undefined)
     llm.reload()
   }
+
+  const roles: readonly ModelRole[] = snapshot === undefined
+    ? []
+    : [
+      {
+        id: 'work',
+        name: '干活',
+        detail: '新建会话的默认模型；当前会话在输入栏里单独切换',
+        fallback: '未设置：回落到入口 route、profile 或内置缺省',
+        route: snapshot.default,
+      },
+      {
+        id: 'judge',
+        name: '判定',
+        detail: '判断一条消息该由哪种方式接；只发一次工具调用，不读长上下文',
+        fallback: '未设置：跟干活用同一个模型',
+        route: snapshot.judge,
+      },
+    ]
+
   const candidates = snapshot === undefined
     ? []
     : snapshot.providers.flatMap((provider) => provider.models.map((model) => ({
       provider: provider.id,
       model: model.id,
     })))
-  const saveDefault = async (value: { provider: string; model: string } | null): Promise<void> => {
+
+  const save = async (id: ModelRole['id'], value: { provider: string; model: string } | null): Promise<void> => {
+    const update: LlmProviderUpdate = id === 'work' ? { default: value } : { judge: value }
+    setSavedSnapshot(await writeLlmConfig(update))
+  }
+
+  return (
+    <Section
+      title="用途"
+      hint="哪条路由服务哪个用途；与端点分开——端点是连接，用途是分配"
+      actions={<Action icon="refresh" label="重新读取用途" busy={llm.loading} onClick={reload} />}
+    >
+      {llm.error === undefined ? null : <Failure message={`读取模型配置失败：${llm.error}`} onRetry={reload} />}
+      {llm.loading && snapshot === undefined ? <Loading rows={2} label="正在读取用途" /> : null}
+      {snapshot === undefined ? null : (
+        <div className="sf-card">
+          {roles.map((role) => (
+            <RoleRow
+              key={role.id}
+              role={role}
+              candidates={candidates}
+              onSave={(value) => save(role.id, value)}
+            />
+          ))}
+        </div>
+      )}
+      <p className="sf-footnote">
+        改动写进 llm.json 的 default / judge。当前会话用哪个模型不在这里改，那是输入栏模型选择器的会话选择。
+      </p>
+    </Section>
+  )
+}
+
+/**
+ * 一个用途：现在是谁、可选谁、清掉。
+ *
+ * 选项来自各端点报告的模型目录。当前路由的模型可能不在目录里（端点没报它、
+ * 或目录还没刷新），这时把它单列一条标「当前」，否则选择框会显示成"没选"，
+ * 看起来像配置丢了。
+ * @param props - 用途、候选模型与保存回调。
+ * @returns 用途行。
+ */
+function RoleRow({
+  role,
+  candidates,
+  onSave,
+}: {
+  role: ModelRole
+  candidates: readonly { readonly provider: string; readonly model: string }[]
+  onSave: (value: { provider: string; model: string } | null) => Promise<void>
+}) {
+  const [picked, setPicked] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const [notice, setNotice] = useState<string>()
+
+  const current = role.route === undefined
+    ? undefined
+    : `${role.route.provider}\u0000${role.route.model}`
+  const options = [...candidates]
+  if (role.route !== undefined && !candidates.some((entry) => entry.provider === role.route?.provider && entry.model === role.route?.model)) {
+    options.unshift({ provider: role.route.provider, model: role.route.model })
+  }
+
+  const send = async (value: { provider: string; model: string } | null): Promise<void> => {
     setBusy(true)
     setError(undefined)
     setNotice(undefined)
     try {
-      const next = await writeLlmConfig({ default: value })
+      await onSave(value)
       setPicked('')
-      setNotice(value === null ? '已清除部署默认模型' : `已设为默认：${value.provider} / ${value.model}`)
-      setSavedSnapshot(next)
+      setNotice(value === null ? `已清除${role.name}的模型` : `${role.name}改用 ${value.provider} / ${value.model}`)
     } catch (failure) {
       setError(errorText(failure))
     } finally {
@@ -539,64 +665,64 @@ function DeploymentDefaultSection() {
   }
 
   return (
-    <Section
-      title="部署默认模型"
-      hint="只影响新建会话；当前会话在输入栏的模型选择器里切换"
-      actions={<Action icon="refresh" label="重新读取部署默认" busy={llm.loading} onClick={reload} />}
-    >
-      {llm.error === undefined ? null : <Failure message={`读取模型配置失败：${llm.error}`} onRetry={reload} />}
-      {llm.loading && snapshot === undefined ? <Loading rows={2} label="正在读取部署默认" /> : null}
-      {snapshot === undefined ? null : (
-        <>
-          <KeyValues
-            rows={[{
-              label: '部署默认',
-              value: snapshot.default === undefined
-                ? <span className="sf-meta-text">未设置（回落到 profile 或内置 deepseek / deepseek-chat）</span>
-                : <span className="sf-mono">{snapshot.default.provider} / {snapshot.default.model}</span>,
-            }]}
-          />
-          <div className="sf-form">
-            <label className="sf-field">
-              <span>从已发现的模型里选</span>
-              <select
-                className="sf-input"
-                value={picked}
-                onChange={(event) => setPicked(event.target.value)}
-                disabled={busy || candidates.length === 0}
-              >
-                <option value="">
-                  {candidates.length === 0 ? '没有已发现的模型，先去端点里刷新' : '选择一个模型'}
+    <div className="sf-row sf-row-block">
+      <div className="sf-row-head">
+        <span className="sf-row-body">
+          <span className="sf-row-title">
+            {role.name}
+            <span className="sf-id">{role.id}</span>
+          </span>
+          <span className="sf-row-meta">
+            {role.route === undefined
+              ? <span className="sf-meta-text">{role.fallback}</span>
+              : <span className="sf-mono">{role.route.provider} / {role.route.model}</span>}
+            <span className="sf-meta-text">{role.detail}</span>
+          </span>
+        </span>
+        {role.route === undefined ? null : (
+          <Action tone="danger" disabled={busy} onClick={() => void send(null)}>清除</Action>
+        )}
+      </div>
+      <div className="sf-form">
+        <label className="sf-field">
+          <span>改成</span>
+          <select
+            className="sf-input"
+            value={picked}
+            onChange={(event) => setPicked(event.target.value)}
+            disabled={busy || options.length === 0}
+          >
+            <option value="">
+              {options.length === 0 ? '没有已发现的模型，先去端点里刷新' : '选一个模型'}
+            </option>
+            {options.map((candidate) => {
+              const value = `${candidate.provider}\u0000${candidate.model}`
+              return (
+                <option key={value} value={value}>
+                  {candidate.provider} / {candidate.model}
+                  {value === current ? '（当前）' : ''}
                 </option>
-                {candidates.map((candidate) => {
-                  const value = `${candidate.provider}\u0000${candidate.model}`
-                  return <option key={value} value={value}>{candidate.provider} / {candidate.model}</option>
-                })}
-              </select>
-            </label>
-            <div className="sf-form-foot">
-              <Action
-                tone="primary"
-                busy={busy}
-                disabled={picked === ''}
-                onClick={() => {
-                  const separator = picked.indexOf('\u0000')
-                  if (separator < 0) return
-                  void saveDefault({ provider: picked.slice(0, separator), model: picked.slice(separator + 1) })
-                }}
-              >
-                设为默认
-              </Action>
-              {snapshot.default === undefined ? null : (
-                <Action tone="danger" disabled={busy} onClick={() => void saveDefault(null)}>清除默认</Action>
-              )}
-              <span className="sf-meta-text">写入 llm.json 的 default；新建会话按它选模型，已有会话保持不变。</span>
-            </div>
-            {error === undefined ? null : <span className="sf-field-error" role="alert">{error}</span>}
-            {notice === undefined ? null : <p className="sf-note" data-tone="success" role="status">{notice}</p>}
-          </div>
-        </>
-      )}
-    </Section>
+              )
+            })}
+          </select>
+        </label>
+        <div className="sf-form-foot">
+          <Action
+            tone="primary"
+            busy={busy}
+            disabled={picked === ''}
+            onClick={() => {
+              const separator = picked.indexOf('\u0000')
+              if (separator < 0) return
+              void send({ provider: picked.slice(0, separator), model: picked.slice(separator + 1) })
+            }}
+          >
+            定下
+          </Action>
+          {error === undefined ? null : <span className="sf-field-error" role="alert">{error}</span>}
+          {notice === undefined ? null : <p className="sf-note" data-tone="success" role="status">{notice}</p>}
+        </div>
+      </div>
+    </div>
   )
 }

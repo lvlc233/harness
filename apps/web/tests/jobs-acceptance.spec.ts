@@ -13,6 +13,7 @@ import { test } from 'node:test'
 import { startWebHost } from '@new-harness/web'
 import type { WebHost } from '@new-harness/web'
 import type { LlmProvider, ProviderFactory } from '@new-harness/llm'
+import { withJudgeStub } from './judge-stub.ts'
 
 type ScriptedStep = { tool?: { name: string; arguments: Record<string, unknown> }; text?: string }
 
@@ -81,7 +82,7 @@ function scripted(): { script: ScriptedStep[]; llmFactory: ProviderFactory } {
       yield { type: 'done', finishReason: 'stop' }
     },
   })
-  return { script, llmFactory }
+  return { script, llmFactory: withJudgeStub(llmFactory) }
 }
 
 async function startHost(fixture: Fixture, llmFactory: ProviderFactory, approve?: () => Promise<boolean>): Promise<WebHost> {

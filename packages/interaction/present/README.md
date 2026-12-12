@@ -81,7 +81,7 @@ The content flags change as the session runs, so the system tail is not stable a
 ## Known Limitations
 
 - **Four owners are built in.** A new state needs a new owner adapter in this package; there is no plugin protocol for owners.
-- **`ambient` needs a text line.** Owners must implement `ambient()`; the forms list decides whether it is offered.
+- **`ambient` is declared by having the renderer.** `forms` lists only `inline` and `focused`; a state is ambient-capable exactly when it implements `ambient()`, and `formsOf` derives the third form from it. Declaring `ambient` in `forms` while implementing nothing is not expressive but impossible, so the catalog and the rejection message cannot disagree with what the shell can actually draw.
 - **No pinning here.** Pinning is a shell action on an already-presented block.
 - **No quota.** A present may carry any number of blocks; the shell lays them out.
 - **Only the loop strips blocks.** A different driver that writes `assistant/message` directly would have to use `PresentSplitter` itself.

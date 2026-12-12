@@ -3,6 +3,7 @@ import {
   actionEventOf,
   actionFailedEventOf,
   isHistoryTurn,
+  judgeEventOf,
   presentEventOf,
   runsFromTurns,
   titleFromTurns,
@@ -366,6 +367,8 @@ export type LlmConfigSnapshot = {
   home?: string
   /** `llm.json` 顶层的部署默认模型；文件没写或写坏时省略。 */
   default?: { model: string; provider: string }
+  /** `llm.json` 顶层的判定者模型；省略表示判定跟着干活的路由走。 */
+  judge?: { model: string; provider: string }
   selection?: SessionModelSelection
   providers: LlmProviderConfig[]
   warnings?: string[]
@@ -373,17 +376,19 @@ export type LlmConfigSnapshot = {
 
 /**
  * `PUT /api/llm` 的增量更新：省略字段表示不改，`null` 表示清除（清除后回落到
- * 环境变量、默认值或内置缺省），空串由宿主拒绝。`default` 与 provider 配置字段
- * 可以同一次提交：只改 `default` 时不带 `provider`。
+ * 环境变量、默认值或内置缺省），空串由宿主拒绝。`default`、`judge` 与 provider
+ * 配置字段可以同一次提交：只改路由时不带 `provider`。
  */
 export type LlmProviderUpdate = {
-  /** 要改的 provider id；只改部署默认模型时省略。 */
+  /** 要改的 provider id；只改路由时省略。 */
   provider?: string
   baseURL?: string | null
   apiKey?: string | null
   apiKeyEnv?: string | null
   /** 新的部署默认模型；`null` 清除，省略表示不改。 */
   default?: { provider: string; model: string } | null
+  /** 新的判定者模型；`null` 清除（判定改跟部署路由走），省略表示不改。 */
+  judge?: { provider: string; model: string } | null
 }
 
 /**
@@ -436,29 +441,6 @@ export async function selectHarnessModel(
     throw new Error('本地 Harness 服务没有返回模型选择。')
   }
   return applied
-}
-
-/**
- * 切换会话的计划：`POST /api/session/plan { active }`。
- *
- * 后端先写会话头再改内存状态，成功返回表示切换已生效；从下一次模型请求开始
- * 使用新的系统提示词（计划只加提示词段，不改工具目录）。会话还没打开时
- * 先用 `/api/session` 打开它。
- * @param sessionId - 目标会话 id。
- * @param active - 是否激活计划。
- * @returns 生效后的状态。
- */
-export async function setHarnessPlanning(sessionId: string, active: boolean): Promise<boolean> {
-  await ensureSession(sessionId)
-  const body = await request<{ plan?: boolean }>('/session/plan', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-session-id': sessionId },
-    body: JSON.stringify({ active }),
-  })
-  if (typeof body.plan !== 'boolean') {
-    throw new Error('本地 Harness 服务没有返回计划状态。')
-  }
-  return body.plan
 }
 
 /**
@@ -535,14 +517,12 @@ function modeContractOf(value: unknown): ModeContract {
   if (organization === undefined) {
     throw new Error(`模式 ${record.id} 的 organization 形状无法识别。`)
   }
-  const policies = recordOf(record.policies)
   return {
     id: record.id,
     ...(typeof record.description === 'string' ? { description: record.description } : {}),
     ...(typeof record.prompt === 'string' ? { prompt: record.prompt } : {}),
     capabilities: capabilitiesOf(record.capabilities),
     organization,
-    ...(typeof policies?.planning === 'boolean' ? { policies: { planning: policies.planning } } : {}),
   }
 }
 
@@ -583,8 +563,45 @@ export async function listModes(signal?: AbortSignal): Promise<ModeSummary[]> {
 }
 
 /**
- * 读取一个模式的完整详情：`GET /api/modes/:id`。
+ * 一条斜杠命令：`<home>/commands/<name>.md` 的名字与说明。
  *
+ * 模板正文留在宿主：界面只需要名字做菜单，展开也由宿主在消息入口做一次。
+ */
+export type HarnessSlashCommand = {
+  /** 命令名，即 `/` 后面要输入的那一段。 */
+  name: string
+  /** 一句话说明；命令文件没有写 front matter 时是正文首行。 */
+  description?: string
+}
+
+/**
+ * 列出命令：`GET /api/commands`。
+ *
+ * 命令目录不存在时宿主回空数组，不是错误；形状不对则是协议错误，抛出。
+ * @param signal - 取消信号。
+ * @returns 命令清单，保持服务端顺序。
+ */
+export async function listHarnessCommands(signal?: AbortSignal): Promise<readonly HarnessSlashCommand[]> {
+  const body = await request<{ commands?: unknown }>('/commands', { signal })
+  if (!Array.isArray(body.commands)) throw new Error('本地 Harness 服务没有返回命令清单。')
+  const commands: HarnessSlashCommand[] = []
+  for (const item of body.commands) {
+    const record = recordOf(item)
+    if (record === undefined || typeof record.name !== 'string' || record.name === '') {
+      throw new Error('本地 Harness 服务返回的命令行缺少 name。')
+    }
+    commands.push({
+      name: record.name,
+      ...(typeof record.description === 'string' && record.description !== ''
+        ? { description: record.description }
+        : {}),
+    })
+  }
+  return commands
+}
+
+/**
+ * 读取一个模式的完整详情：`GET /api/modes/:id`。
  * 服务端返回 `{ mode, builtin, content }`。客户端不解析文件全文，也不在缺字段
  * 时自造：`mode` 是建草稿的唯一来源，`content` 只做“有没有未保存改动”的基线。
  * @param id - 模式 id。
@@ -1077,8 +1094,6 @@ export type SessionSummary = {
   selection?: SessionModelSelection
   /** 会话创建/恢复时选择的模式 id；`/api/sessions` 不报告时省略。 */
   mode?: string
-  /** 会话是否处于计划状态；`/api/sessions` 不报告时按 false 处理。 */
-  plan?: boolean
 }
 
 export type SessionDetail = SessionSummary & { runIds: string[] }
@@ -1091,7 +1106,6 @@ type RawSession = {
   provider?: unknown
   model?: unknown
   reasoningEffort?: unknown
-  plan?: unknown
   mode?: unknown
 }
 
@@ -1140,7 +1154,6 @@ export async function listHarnessSessions(
       pinned: false,
       ...selectionFieldsOf(session),
       ...(typeof session.mode === 'string' && session.mode !== '' ? { mode: session.mode } : {}),
-      plan: session.plan === true,
       // `/api/sessions` 不报告运行状态。这里的 active 不能拿“当前会话”顶替：
       // store 把它当作“正在运行”，标错会禁掉该会话的发送。
       active: false,
@@ -1161,7 +1174,7 @@ export async function listHarnessSessions(
  * 读当前打开会话的头：`GET /api/session`。
  *
  * 会话创建时如果没显式给 mode，服务端用的是自己的默认模式；客户端不猜这个
- * 默认值，建会话后用它把真实 mode / plan 补回本地会话。缺字段就是缺字段，
+ * 默认值，建会话后用它把真实 mode 补回本地会话。缺字段就是缺字段，
  * 调用方按需回落。
  * @returns 会话头里客户端关心的字段。
  */
@@ -1170,8 +1183,6 @@ export interface HarnessSessionHeader {
   readonly sessionId?: string
   /** 会话头里的模式 id。 */
   readonly mode?: string
-  /** 会话头里的计划状态。 */
-  readonly plan?: boolean
   /** 用户固定的方式；省略表示按策略路由。 */
   readonly pinnedMode?: string
 }
@@ -1183,19 +1194,17 @@ export interface HarnessSessionHeader {
  * 省略时读运行时当前会话。策略、固定方式与当前方式都只来自这里，客户端不维护
  * 第二份。
  * @param sessionId - 指定会话；省略时读运行时当前会话。
- * @returns 会话头里的 sessionId / mode / plan / 策略与固定方式；缺失的字段省略。
+ * @returns 会话头里的 sessionId / mode / 策略与固定方式；缺失的字段省略。
  */
 export async function readHarnessSessionHeader(sessionId?: string): Promise<HarnessSessionHeader> {
   const body = await request<{
     sessionId?: unknown
     mode?: unknown
-    plan?: unknown
     pinnedMode?: unknown
   }>('/session', sessionId === undefined ? {} : { headers: { 'x-session-id': sessionId } })
   return {
     ...(typeof body.sessionId === 'string' && body.sessionId !== '' ? { sessionId: body.sessionId } : {}),
     ...(typeof body.mode === 'string' && body.mode !== '' ? { mode: body.mode } : {}),
-    ...(typeof body.plan === 'boolean' ? { plan: body.plan } : {}),
     ...(typeof body.pinnedMode === 'string' && body.pinnedMode !== '' ? { pinnedMode: body.pinnedMode } : {}),
   }
 }
@@ -1927,6 +1936,13 @@ type StreamState = {
 }
 
 function pageEventOf(name: string, payload: Record<string, unknown>, state: StreamState): PageEvent | null {
+  if (name === 'input') {
+    // 这一轮的用户正文由宿主给：命令展开只发生在宿主，客户端不复制那套规则。
+    if (typeof payload.text !== 'string') {
+      throw new Error('input event is missing text')
+    }
+    return { type: 'input', text: payload.text }
+  }
   if (name === 'delta') {
     const text = typeof payload.text === 'string' ? payload.text : ''
     return text === '' ? null : { type: 'text-delta', text }
@@ -1975,14 +1991,10 @@ function pageEventOf(name: string, payload: Record<string, unknown>, state: Stre
     const id = typeof payload.id === 'string' && payload.id !== ''
       ? payload.id
       : `approval-${++state.approvals}`
-    // 计划评审走同一条 `approval` 事件：带 `kind: 'plan'` 与计划原文，回应仍是
-    // `POST /api/approval { id, allow }`（allow=true 表示批准计划）。
-    const plan = payload.kind === 'plan' && typeof payload.plan === 'string' ? payload.plan : undefined
     return {
       type: 'approval',
       id,
       command: typeof payload.command === 'string' ? payload.command : '',
-      ...(plan === undefined ? {} : { plan }),
     }
   }
   if (name === 'present') return presentEventOf(payload)
@@ -1994,6 +2006,7 @@ function pageEventOf(name: string, payload: Record<string, unknown>, state: Stre
   }
   if (name === 'action') return actionEventOf(payload)
   if (name === 'action-failed') return actionFailedEventOf(payload)
+  if (name === 'judge') return judgeEventOf(payload)
   if (name === 'error') {
     return {
       type: 'error',

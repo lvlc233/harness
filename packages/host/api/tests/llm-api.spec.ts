@@ -179,7 +179,7 @@ test('5) 缺 provider、没有可改字段、坏 JSON 都是 400', async () => {
 
     const noFields = await request(`${server.url}/api/llm`, 'PUT', { provider: 'deepseek' })
     assert.equal(noFields.status, 400)
-    assert.equal(noFields.body.error, 'PUT /api/llm requires at least one of baseURL, apiKey, apiKeyEnv')
+    assert.equal(noFields.body.error, 'PUT /api/llm requires at least one of baseURL, apiKey, apiKeyEnv, default, judge')
 
     const badJson = await request(`${server.url}/api/llm`, 'PUT', '{"provider":')
     assert.equal(badJson.status, 400)
@@ -251,7 +251,7 @@ test('9) 非法 default 与“只带 provider”都是 400，宿主不被调用'
 
     const providerOnly = await request(`${server.url}/api/llm`, 'PUT', { provider: 'deepseek' })
     assert.equal(providerOnly.status, 400)
-    assert.equal(providerOnly.body.error, 'PUT /api/llm requires at least one of baseURL, apiKey, apiKeyEnv')
+    assert.equal(providerOnly.body.error, 'PUT /api/llm requires at least one of baseURL, apiKey, apiKeyEnv, default, judge')
 
     const providerWithDefault = await request(`${server.url}/api/llm`, 'PUT', {
       provider: 'deepseek',

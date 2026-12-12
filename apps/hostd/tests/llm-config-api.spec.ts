@@ -317,3 +317,54 @@ test('6) 未知 provider → 400，不改文件', async () => {
     }
   })
 })
+
+test('7) 判定者模型：能写、能读回、改端点时原样保留、能清除，未知 provider 与缺字段都 400', async () => {
+  await withoutProviderKeys(async () => {
+    const { host, home, close } = await boot()
+    try {
+      const saved = await call(host.url, '/api/llm', {
+        method: 'PUT',
+        body: { judge: { provider: 'deepseek', model: 'deepseek-reasoner' } },
+      })
+      assert.equal(saved.status, 200)
+      assert.deepEqual(saved.body.judge, { provider: 'deepseek', model: 'deepseek-reasoner' })
+      assert.deepEqual((await readLlm(home)).json.judge, { provider: 'deepseek', model: 'deepseek-reasoner' })
+
+      // 只改端点：读-改-写不能把 judge 那一行顺手删掉。
+      const endpointSaved = await call(host.url, '/api/llm', {
+        method: 'PUT',
+        body: { provider: 'deepseek', apiKey: API_KEY },
+      })
+      assert.equal(endpointSaved.status, 200)
+      assert.deepEqual(endpointSaved.body.judge, { provider: 'deepseek', model: 'deepseek-reasoner' })
+      assert.deepEqual((await readLlm(home)).json.judge, { provider: 'deepseek', model: 'deepseek-reasoner' })
+
+      // GET 与 PUT 同形状：页面刷新后读到的是同一份。
+      const read = await call(host.url, '/api/llm')
+      assert.deepEqual(read.body.judge, { provider: 'deepseek', model: 'deepseek-reasoner' })
+
+      // 缺 model 与未知 provider 都拒绝，且不动文件。
+      const missing = await call(host.url, '/api/llm', {
+        method: 'PUT',
+        body: { judge: { provider: 'deepseek' } },
+      })
+      assert.equal(missing.status, 400)
+      assert.match(String(missing.body.error), /judge must be \{ provider, model \}/)
+      const unknown = await call(host.url, '/api/llm', {
+        method: 'PUT',
+        body: { judge: { provider: 'nope', model: 'm' } },
+      })
+      assert.equal(unknown.status, 400)
+      assert.equal(unknown.body.error, 'unknown llm provider "nope"')
+      assert.deepEqual((await readLlm(home)).json.judge, { provider: 'deepseek', model: 'deepseek-reasoner' })
+
+      // 清除：不写了，判定回到跟干活同一条路由。
+      const cleared = await call(host.url, '/api/llm', { method: 'PUT', body: { judge: null } })
+      assert.equal(cleared.status, 200)
+      assert.equal(cleared.body.judge, undefined)
+      assert.equal((await readLlm(home)).json.judge, undefined)
+    } finally {
+      await close()
+    }
+  })
+})

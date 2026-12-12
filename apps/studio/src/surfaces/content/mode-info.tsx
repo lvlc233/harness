@@ -34,7 +34,6 @@ import {
 const BEHAVIORS: Record<string, string> = {
   chat: '直接回答，不调用工具。',
   react: '边做边用工具，直到任务完成。',
-  'plan-execute': '先给出计划，再按计划执行。',
   debate: '先立正反方，再给出裁决。',
 }
 
@@ -45,26 +44,6 @@ const BEHAVIORS: Record<string, string> = {
  */
 function toolsText(detail: ModeDetail): string {
   return hasToolLoop(detail.organization) ? '可以调用工具' : '不能调用工具'
-}
-
-/**
- * 把组织方式里的计划语义写成能力行的人话。
- * @param detail - 模式契约。
- * @returns 计划习惯的那一行。
- */
-function planText(detail: ModeDetail): string {
-  return detail.organization.kind === 'sequence' ? '先给计划，再执行' : '不单独安排计划阶段'
-}
-
-/**
- * 把附件可用性写成能力行的人话：工具循环能读文件，或契约显式声明 attachments。
- * @param detail - 模式契约。
- * @returns 附件习惯的那一行。
- */
-function attachmentsText(detail: ModeDetail): string {
-  return hasToolLoop(detail.organization) || detail.capabilities.attachments !== undefined
-    ? '可以带附件'
-    : '不能带附件'
 }
 
 /**
@@ -218,8 +197,6 @@ export function ModeInfoSurface({ close }: SurfaceRenderProps) {
     ? []
     : [
         { label: '工具', value: toolsText(detail) },
-        { label: '计划', value: planText(detail) },
-        { label: '附件', value: attachmentsText(detail) },
       ]
 
   const sourceRows: readonly KeyValueRow[] = [

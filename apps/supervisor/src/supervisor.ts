@@ -576,7 +576,10 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
         `release content at ${world.directory} changed (state says ${world.releaseId.slice(0, 8)}, disk is ${current.releaseId.slice(0, 8)}); refusing to serve a different world`,
       )
     }
-    return current
+    // 内容身份没变，来源提交也还是那个：`describeRelease()` 只读 artifact 的字节，
+    // 它不知道这份内容来自哪个提交。丢掉它会让重启一次就失去 self-modify 的源码
+    // 对齐依据与 rollback 的回退提交。
+    return world.sourceCommit === undefined ? current : { ...current, sourceCommit: world.sourceCommit }
   }
 
   /**
@@ -1966,6 +1969,14 @@ export interface BootstrapRequest {
   readonly from: string
   /** release 根；只用于校验 artifact 是否在根里。 */
   readonly releaseRoot?: string
+  /**
+   * 这份 world 从哪个源码提交构建。
+   *
+   * 从源码装首装时由 bootstrap 自己写：没有它，`self_modify` 与 `rollback` 都无法
+   * 判断 live 源码是否还在这个 world 的提交上。外部装入的 artifact 来源未知，
+   * 就不填——缺失表示未知，不编一个值。
+   */
+  readonly sourceCommit?: string
 }
 
 /**
@@ -1998,9 +2009,12 @@ export async function bootstrapSupervisor(request: BootstrapRequest): Promise<Su
     if (existing !== undefined) {
       throw new SupervisorError('state-exists', `supervisor state already exists in ${home}; refusing to overwrite the world pointer`)
     }
+    const current: WorldRef = request.sourceCommit === undefined
+      ? release
+      : { ...release, sourceCommit: request.sourceCommit }
     const state: SupervisorState = {
       format: SUPERVISOR_STATE_FORMAT,
-      current: release,
+      current,
       previous: null,
       journal: Object.freeze([Object.freeze({ at: Date.now(), action: 'bootstrap', outcome: 'switched', to: release.releaseId })]),
     }

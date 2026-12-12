@@ -72,9 +72,12 @@ export async function createClient(options: SdkOptions = {}): Promise<HarnessCli
       if (typeof prompt !== 'string' || prompt.trim().length === 0) {
         throw new Error('prompt must be a non-empty string')
       }
+      // 旁路写入可能还在队列里：切点与读取都要先等队列排空。
+      await harness.record.settled()
       const startSeq = harness.record.seq
       harness.agent.send({ content: prompt })
       await harness.agent.whenIdle()
+      await harness.record.settled()
       const events = harness.record.events()
       let content = ''
       for (let index = startSeq; index < events.length; index += 1) {

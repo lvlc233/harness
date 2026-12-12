@@ -6,7 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { brandString } from '@new-harness/brand'
-import { AttachmentService } from '@new-harness/attachment'
+import { AttachmentService, fileExtension } from '@new-harness/attachment'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@new-harness/attachment'
 import { Context } from 'cordis'
 import RecordStore, {
@@ -90,9 +90,9 @@ async function boot(): Promise<Context> {
 
 test('append assigns dense seq and time, and commits an immutable event', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r1'))
-  const first = record.append('user/message', { content: 'hello' })
-  const second = record.append('assistant/message', { content: 'hi' })
+  const record = ctx.records.create({ kind: 'memory' }, rid('r1'))
+  const first = await record.append('user/message', { content: 'hello' })
+  const second = await record.append('assistant/message', { content: 'hi' })
 
   assert.equal(first.seq, 0)
   assert.equal(second.seq, 1)
@@ -106,7 +106,7 @@ test('append assigns dense seq and time, and commits an immutable event', async 
 
 test('append rejects payloads that JSON cannot round-trip', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r2'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r2'))
 
   const cyclic: { self?: unknown } = {}
   cyclic.self = cyclic
@@ -124,8 +124,7 @@ test('append rejects payloads that JSON cannot round-trip', async () => {
     ['date', new Date()],
   ]
   for (const [label, data] of cases) {
-    assert.throws(
-      () => record.append('user/message', data as never),
+    await assert.rejects(() => record.append('user/message', data as never),
       /not lossless JSON/,
       label,
     )
@@ -135,23 +134,23 @@ test('append rejects payloads that JSON cannot round-trip', async () => {
 
 test('the log copies payloads, so caller mutation cannot rewrite history', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r3'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r3'))
   const payload = { content: 'original' }
-  record.append('user/message', payload)
+  await record.append('user/message', payload)
   payload.content = 'mutated'
 
   assert.deepEqual(record.events()[0]?.data, { content: 'original' })
   const snapshot = record.events()
-  record.append('assistant/message', { content: 'next' })
+  await record.append('assistant/message', { content: 'next' })
   assert.equal(snapshot.length, 1, 'earlier snapshots stay stable')
 })
 
 test('deriveMessages 按 seq 顺序派生三种内置消息事件', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r4'))
-  record.append('user/message', { content: 'q' })
-  record.append('assistant/message', { content: 'a' })
-  record.append('tool/result', { callId: cid('c1'), content: 'ok' })
+  const record = ctx.records.create({ kind: 'memory' }, rid('r4'))
+  await record.append('user/message', { content: 'q' })
+  await record.append('assistant/message', { content: 'a' })
+  await record.append('tool/result', { callId: cid('c1'), content: 'ok' })
 
   assert.deepEqual(record.deriveMessages(), [
     { role: 'user', content: 'q' },
@@ -162,11 +161,10 @@ test('deriveMessages 按 seq 顺序派生三种内置消息事件', async () => 
 
 test('user content blocks survive derivation, plain text keeps the old shape', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r4b'))
-  record.append('user/message', { content: '看图' })
+  const record = ctx.records.create({ kind: 'memory' }, rid('r4b'))
+  await record.append('user/message', { content: '看图' })
   const inline = { type: 'image', mediaType: 'image/png', data: 'AAAA' } as const
-  assert.throws(
-    () => record.append('user/message', {
+  await assert.rejects(() => record.append('user/message', {
       content: '看图',
       blocks: [{ type: 'text', text: '看图' }, inline],
     } as never),
@@ -189,7 +187,7 @@ test('user content blocks survive derivation, plain text keeps the old shape', a
 
 test('appendUserMessage 只接受图片引用，内联 base64 被拒绝', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r4c'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r4c'))
   const ref: ImageAttachmentRef = {
     id: 'a'.repeat(64),
     mediaType: 'image/png',
@@ -224,13 +222,14 @@ test('appendUserMessage 只接受图片引用，内联 base64 被拒绝', async 
 test('appendUserMessage 接受文件引用：归一成引用块，派生与回放保留；半截引用被拒绝', async () => {
   const ctx = await boot()
   new StubAttachments(ctx)
-  const record = ctx.records.create(rid('r4e'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r4e'))
   const attachment = {
     id: 'c'.repeat(64),
     mediaType: 'text/plain',
     size: 5,
     sha256: 'c'.repeat(64),
     name: 'notes.txt',
+    path: `/home/attachments/${'c'.repeat(64)}.txt`,
   }
 
   const event = await record.appendUserMessage({
@@ -271,7 +270,7 @@ test('appendUserMessage 接受文件引用：归一成引用块，派生与回�
 
 test('appendUserMessage 在无附件服务时纯文本仍可写', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r4d'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r4d'))
   await record.appendUserMessage({ content: 'hi' })
   assert.deepEqual(record.deriveMessages(), [{ role: 'user', content: 'hi' }])
 })
@@ -288,6 +287,17 @@ class StubAttachments extends AttachmentService {
    */
   constructor(ctx: Context) {
     super(ctx)
+  }
+
+  /** 桩不落盘；目录只用来让引用里的路径有来源。 */
+  readonly fileDirectory = '/home/attachments'
+
+  /**
+   * @param ref - 除 `path` 之外的文件身份。
+   * @returns 与 `storeFile()` 同源的绝对路径。
+   */
+  fileLocation(ref: Omit<FileAttachmentRef, 'path'>): string {
+    return `${this.fileDirectory}/${ref.sha256}${fileExtension(ref.mediaType)}`
   }
 
   /**
@@ -332,19 +342,19 @@ class StubAttachments extends AttachmentService {
 
 test('C1) 替换输出在跨度起点：跨度内事件不投影，跨度后事件保持原序', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('c1'))
-  record.append('user/message', { content: 'q' })
-  record.append('assistant/message', {
+  const record = ctx.records.create({ kind: 'memory' }, rid('c1'))
+  await record.append('user/message', { content: 'q' })
+  await record.append('assistant/message', {
     content: '',
     toolCalls: [{ callId: cid('call-1'), name: 'read', arguments: '{}' }],
   })
-  record.append('tool/result', { callId: cid('call-1'), content: 'ok' })
-  record.append('assistant/message', { content: 'a' })
-  const checkpoint = record.append(
+  await record.append('tool/result', { callId: cid('call-1'), content: 'ok' })
+  await record.append('assistant/message', { content: 'a' })
+  const checkpoint = await record.append(
     'compaction/checkpoint',
     checkpointData(0, 3, { role: 'user', content: '[checkpoint]' }),
   )
-  record.append('user/message', { content: 'next' })
+  await record.append('user/message', { content: 'next' })
 
   const entries = deriveMessageEntries(record.events())
   assert.deepEqual(entries.map((entry) => entry.seq), [0, checkpoint.seq + 1])
@@ -359,16 +369,16 @@ test('C1) 替换输出在跨度起点：跨度内事件不投影，跨度后事�
 
 test('C2) 后一条替换覆盖前一条跨度时，前一条不输出（吸收）', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('c2'))
-  record.append('user/message', { content: 'q' })
-  record.append('assistant/message', { content: 'a' })
-  record.append(
+  const record = ctx.records.create({ kind: 'memory' }, rid('c2'))
+  await record.append('user/message', { content: 'q' })
+  await record.append('assistant/message', { content: 'a' })
+  await record.append(
     'compaction/checkpoint',
     checkpointData(0, 1, { role: 'user', content: '[first]' }),
   )
-  record.append('user/message', { content: 'q2' })
-  record.append('assistant/message', { content: 'a2' })
-  const second = record.append(
+  await record.append('user/message', { content: 'q2' })
+  await record.append('assistant/message', { content: 'a2' })
+  const second = await record.append(
     'compaction/checkpoint',
     checkpointData(0, 4, { role: 'user', content: '[second]' }),
   )
@@ -437,9 +447,9 @@ test('C3) 生效替换跨度相交：折叠抛错并点名两个替换事件的 
 
 test('C4) append 拒绝越界、倒置与不早于自身的替换跨度', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('c4'))
-  record.append('user/message', { content: 'q' })
-  record.append('assistant/message', { content: 'a' })
+  const record = ctx.records.create({ kind: 'memory' }, rid('c4'))
+  await record.append('user/message', { content: 'q' })
+  await record.append('assistant/message', { content: 'a' })
 
   const cases: Array<[string, { startSeq: number; endSeq: number; message: Message }, RegExp]> = [
     ['endSeq 不小于替换事件 seq', { startSeq: 0, endSeq: 2, message: { role: 'user', content: '[x]' } }, /must be less than the replacement event seq 2/],
@@ -449,8 +459,7 @@ test('C4) append 拒绝越界、倒置与不早于自身的替换跨度', async 
     ['startSeq 不是整数', { startSeq: 0.5, endSeq: 1, message: { role: 'user', content: '[x]' } }, /replace\.startSeq must be a non-negative integer/],
   ]
   for (const [label, replace, expected] of cases) {
-    assert.throws(
-      () => record.append(
+    await assert.rejects(() => record.append(
         'compaction/checkpoint',
         checkpointData(replace.startSeq, replace.endSeq, replace.message),
       ),
@@ -463,11 +472,10 @@ test('C4) append 拒绝越界、倒置与不早于自身的替换跨度', async 
 
 test('C4b) replace 出现在 REPLACEMENT_EVENT_TYPES 之外的事件类型上被拒绝', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('c4b'))
-  record.append('user/message', { content: 'q' })
+  const record = ctx.records.create({ kind: 'memory' }, rid('c4b'))
+  await record.append('user/message', { content: 'q' })
 
-  assert.throws(
-    () => record.append('test/note', {
+  await assert.rejects(() => record.append('test/note', {
       text: 'memo',
       replace: { startSeq: 0, endSeq: 0, message: { role: 'user', content: '[x]' } },
     } as never),
@@ -480,19 +488,17 @@ test('C4b) replace 出现在 REPLACEMENT_EVENT_TYPES 之外的事件类型上被
 
 test('C5) 替换消息按 Message 联合校验：tool 必须带 callId，user 不得带 toolCalls', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('c5'))
-  record.append('user/message', { content: 'q' })
-  record.append('assistant/message', { content: 'a' })
+  const record = ctx.records.create({ kind: 'memory' }, rid('c5'))
+  await record.append('user/message', { content: 'q' })
+  await record.append('assistant/message', { content: 'a' })
 
-  assert.throws(
-    () => record.append(
+  await assert.rejects(() => record.append(
       'compaction/checkpoint',
       checkpointData(0, 1, { role: 'tool', content: 'ok' } as never),
     ),
     /tool role needs a non-empty callId/,
   )
-  assert.throws(
-    () => record.append(
+  await assert.rejects(() => record.append(
       'compaction/checkpoint',
       checkpointData(0, 1, {
         role: 'user',
@@ -503,7 +509,7 @@ test('C5) 替换消息按 Message 联合校验：tool 必须带 callId，user �
     /cannot be a user message with toolCalls/,
   )
   // 合法的 tool 替换消息可以写进日志并参与折叠。
-  const prune = record.append(
+  const prune = await record.append(
     'compaction/prune',
     pruneData(0, 0, { role: 'tool', callId: cid('c1'), content: 'trimmed' }),
   )
@@ -516,10 +522,10 @@ test('C5) 替换消息按 Message 联合校验：tool 必须带 callId，user �
 
 test('C6) deriveMessages() 委托折叠；切片不从 seq 0 开始直接抛错', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('c6'))
-  record.append('user/message', { content: 'q' })
-  record.append('assistant/message', { content: 'a' })
-  record.append(
+  const record = ctx.records.create({ kind: 'memory' }, rid('c6'))
+  await record.append('user/message', { content: 'q' })
+  await record.append('assistant/message', { content: 'a' })
+  await record.append(
     'compaction/checkpoint',
     checkpointData(0, 1, { role: 'user', content: '[checkpoint]' }),
   )
@@ -538,29 +544,29 @@ test('C6) deriveMessages() 委托折叠；切片不从 seq 0 开始直接抛错'
 
 test('C7) fork 在替换事件之前/之后：前缀分别给出未压缩历史与检查点视图，seq 不重编号', async () => {
   const ctx = await boot()
-  const parent = ctx.records.create(rid('c7'))
-  parent.append('user/message', { content: 'q' })
-  parent.append('assistant/message', { content: 'a' })
-  const checkpoint = parent.append(
+  const parent = ctx.records.create({ kind: 'memory' }, rid('c7'))
+  await parent.append('user/message', { content: 'q' })
+  await parent.append('assistant/message', { content: 'a' })
+  const checkpoint = await parent.append(
     'compaction/checkpoint',
     checkpointData(0, 1, { role: 'user', content: '[checkpoint]' }),
   )
-  parent.append('user/message', { content: 'next' })
+  await parent.append('user/message', { content: 'next' })
 
   // 边界 < 替换事件 seq：前缀里没有检查点，读到的是原始历史。
-  const before = parent.fork(checkpoint.seq - 1)
+  const before = parent.fork({ kind: 'memory' }, checkpoint.seq - 1)
   assert.deepEqual(before.deriveMessages(), [
     { role: 'user', content: 'q' },
     { role: 'assistant', content: 'a' },
   ])
 
   // 边界 = 替换事件 seq：检查点视图，条目位置仍是跨度起点。
-  const at = parent.fork(checkpoint.seq)
+  const at = parent.fork({ kind: 'memory' }, checkpoint.seq)
   assert.deepEqual(at.deriveMessages(), [{ role: 'user', content: '[checkpoint]' }])
   assert.deepEqual(deriveMessageEntries(at.events()).map((entry) => entry.seq), [0])
 
   // 边界在替换之后：检查点视图加上后续消息。
-  const after = parent.fork()
+  const after = parent.fork({ kind: 'memory' }, )
   assert.deepEqual(after.deriveMessages(), [
     { role: 'user', content: '[checkpoint]' },
     { role: 'user', content: 'next' },
@@ -569,41 +575,41 @@ test('C7) fork 在替换事件之前/之后：前缀分别给出未压缩历史�
 
 test('fork copies the prefix and leaves the parent untouched', async () => {
   const ctx = await boot()
-  const parent = ctx.records.create(rid('r9'))
-  parent.append('user/message', { content: 'one' })
-  parent.append('assistant/message', { content: 'two' })
+  const parent = ctx.records.create({ kind: 'memory' }, rid('r9'))
+  await parent.append('user/message', { content: 'one' })
+  await parent.append('assistant/message', { content: 'two' })
 
-  const child = parent.fork()
+  const child = parent.fork({ kind: 'memory' }, )
   assert.notEqual(child.id, parent.id)
   assert.deepEqual(child.events(), parent.events())
   assert.equal(child.meta.forkedFrom, 'r9')
   assert.equal(child.meta.inheritedEventCount, 2)
 
-  child.append('user/message', { content: 'child-only' })
+  await child.append('user/message', { content: 'child-only' })
   assert.equal(parent.seq, 2, 'child appends must not reach the parent')
   assert.equal(child.seq, 3)
 })
 
 test('fork honours a boundary and rejects one outside the log', async () => {
   const ctx = await boot()
-  const parent = ctx.records.create(rid('r10'))
-  parent.append('user/message', { content: 'one' })
-  parent.append('assistant/message', { content: 'two' })
+  const parent = ctx.records.create({ kind: 'memory' }, rid('r10'))
+  await parent.append('user/message', { content: 'one' })
+  await parent.append('assistant/message', { content: 'two' })
 
-  const child = parent.fork(0)
+  const child = parent.fork({ kind: 'memory' }, 0)
   assert.equal(child.seq, 1)
   assert.equal(child.meta.inheritedEventCount, 1)
-  assert.throws(() => parent.fork(2), /outside the committed log/)
-  assert.throws(() => parent.fork(-2), /outside the committed log/)
+  assert.throws(() => parent.fork({ kind: 'memory' }, 2), /outside the committed log/)
+  assert.throws(() => parent.fork({ kind: 'memory' }, -2), /outside the committed log/)
 })
 
 test('store creates, lists, removes, and rejects duplicate ids', async () => {
   const ctx = await boot()
-  const auto = ctx.records.create()
+  const auto = ctx.records.create({ kind: 'memory' })
   assert.match(auto.id, /^record-\d+$/)
-  assert.throws(() => ctx.records.create(auto.id), /already exists/)
+  assert.throws(() => ctx.records.create({ kind: 'memory' }, auto.id), /already exists/)
 
-  ctx.records.create(rid('named'))
+  ctx.records.create({ kind: 'memory' }, rid('named'))
   assert.deepEqual(ctx.records.list().map((record) => record.id), [auto.id, 'named'])
   assert.ok(Object.isFrozen(ctx.records.list()))
 
@@ -614,33 +620,33 @@ test('store creates, lists, removes, and rejects duplicate ids', async () => {
 
 test('record/append publishes every committed event', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r12'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r12'))
   const seen: Array<[string, number]> = []
   ctx.on('record/append', (subject, event) => {
     seen.push([subject.id, event.seq])
   })
-  record.append('user/message', { content: 'a' })
-  record.append('assistant/message', { content: 'b' })
+  await record.append('user/message', { content: 'a' })
+  await record.append('assistant/message', { content: 'b' })
 
   assert.deepEqual(seen, [['r12', 0], ['r12', 1]])
 })
 
 test('empty records derive nothing and fork into an empty child', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r13'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r13'))
   assert.deepEqual(record.deriveMessages(), [])
-  const child = record.fork()
+  const child = record.fork({ kind: 'memory' }, )
   assert.equal(child.seq, 0)
   assert.equal(child.meta.inheritedEventCount, 0)
-  assert.throws(() => record.fork(1), /outside the committed log/)
+  assert.throws(() => record.fork({ kind: 'memory' }, 1), /outside the committed log/)
 })
 
 test('derived messages are detached snapshots', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r14'))
-  record.append('user/message', { content: 'first' })
+  const record = ctx.records.create({ kind: 'memory' }, rid('r14'))
+  await record.append('user/message', { content: 'first' })
   const before = record.deriveMessages()
-  record.append('user/message', { content: 'second' })
+  await record.append('user/message', { content: 'second' })
   assert.equal(before.length, 1)
   assert.deepEqual(before, [{ role: 'user', content: 'first' }])
   assert.ok(Object.isFrozen(before))
@@ -649,9 +655,9 @@ test('derived messages are detached snapshots', async () => {
 
 test('assistant tool calls round-trip through derivation', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r15'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r15'))
   const callId = cid('call-1')
-  record.append('assistant/message', {
+  await record.append('assistant/message', {
     content: '',
     toolCalls: [{ callId, name: 'read', arguments: '{"path":"a.txt"}' }],
   })
@@ -665,16 +671,16 @@ test('assistant tool calls round-trip through derivation', async () => {
 
 test('tool results preserve isError in derivation', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r16'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r16'))
   const callId = cid('call-err')
-  record.append('tool/result', { callId, content: 'boom', isError: true })
+  await record.append('tool/result', { callId, content: 'boom', isError: true })
 
   assert.deepEqual(record.deriveMessages(), [{ role: 'tool', callId, content: 'boom', isError: true }])
 })
 
 test('tool/result 与 assistant/message 的图片块派生到消息上；纯文本形状不变', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r16b'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r16b'))
   const callId = cid('call-image')
   const ref: ImageAttachmentRef = {
     id: 'a'.repeat(64),
@@ -684,7 +690,7 @@ test('tool/result 与 assistant/message 的图片块派生到消息上；纯文�
     width: 640,
     height: 480,
   }
-  record.append('tool/result', {
+  await record.append('tool/result', {
     callId,
     content: '[image screenshot]',
     blocks: [
@@ -692,7 +698,7 @@ test('tool/result 与 assistant/message 的图片块派生到消息上；纯文�
       { type: 'image', attachment: ref },
     ],
   })
-  record.append('assistant/message', {
+  await record.append('assistant/message', {
     content: '看这张',
     blocks: [
       { type: 'text', text: '看这张' },
@@ -700,7 +706,7 @@ test('tool/result 与 assistant/message 的图片块派生到消息上；纯文�
     ],
   })
   // 纯文本结果不带 blocks。
-  record.append('tool/result', { callId: cid('call-text'), content: 'ok' })
+  await record.append('tool/result', { callId: cid('call-text'), content: 'ok' })
 
   assert.deepEqual(record.deriveMessages(), [
     {
@@ -721,8 +727,7 @@ test('tool/result 与 assistant/message 的图片块派生到消息上；纯文�
   assert.equal(log.includes('"data":"'), false)
   assert.match(log, /a{64}/)
   // 内联图片不能绕过附件服务直接写进工具结果。
-  assert.throws(
-    () => record.append('tool/result', {
+  await assert.rejects(() => record.append('tool/result', {
       callId: cid('call-inline'),
       content: 'x',
       blocks: [{ type: 'image', mediaType: 'image/png', data: 'AAAA' }],
@@ -733,8 +738,8 @@ test('tool/result 与 assistant/message 的图片块派生到消息上；纯文�
 
 test('assistant/message 可以写推理块并派生；tool/result 与 user/message 拒绝推理块', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r-reasoning'))
-  record.append('assistant/message', {
+  const record = ctx.records.create({ kind: 'memory' }, rid('r-reasoning'))
+  await record.append('assistant/message', {
     content: '答案',
     blocks: [
       { type: 'reasoning', text: '先想', signature: 'sig-1' },
@@ -754,31 +759,27 @@ test('assistant/message 可以写推理块并派生；tool/result 与 user/messa
   }])
 
   // 推理块只属于 assistant 历史：工具结果与用户消息都不是推理内容。
-  assert.throws(
-    () => record.append('tool/result', {
+  await assert.rejects(() => record.append('tool/result', {
       callId: cid('call-reasoning'),
       content: 'x',
       blocks: [{ type: 'reasoning', text: 'x' }],
     }),
     /only valid on assistant\/message/,
   )
-  assert.throws(
-    () => record.append('user/message', {
+  await assert.rejects(() => record.append('user/message', {
       content: 'x',
       blocks: [{ type: 'reasoning', text: 'x' }],
     }),
     /only valid on assistant\/message/,
   )
   // 正文必须非空；给出 signature 时也必须非空。
-  assert.throws(
-    () => record.append('assistant/message', {
+  await assert.rejects(() => record.append('assistant/message', {
       content: '',
       blocks: [{ type: 'reasoning', text: '  ' }],
     }),
     /non-empty text/,
   )
-  assert.throws(
-    () => record.append('assistant/message', {
+  await assert.rejects(() => record.append('assistant/message', {
       content: '',
       blocks: [{ type: 'reasoning', text: 'x', signature: '' }],
     }),
@@ -794,10 +795,10 @@ void messageCheck
 
 test('repairDanglingToolCalls 给未开始的调用补 TOOL_NOT_STARTED，给开始过的补 TOOL_OUTCOME_UNKNOWN', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r17'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r17'))
   const startedCall = cid('call-started')
   const neverStarted = cid('call-never-started')
-  record.append('assistant/message', {
+  await record.append('assistant/message', {
     content: '',
     toolCalls: [
       { callId: startedCall, name: 'write_file', arguments: '{}' },
@@ -805,9 +806,9 @@ test('repairDanglingToolCalls 给未开始的调用补 TOOL_NOT_STARTED，给开
     ],
   })
   // startedCall 写出了 tool/call（开始落盘），随后进程中断；neverStarted 没有。
-  record.append('tool/call', { callId: startedCall, name: 'write_file' })
+  await record.append('tool/call', { callId: startedCall, name: 'write_file' })
 
-  const repaired = repairDanglingToolCalls(record)
+  const repaired = await repairDanglingToolCalls(record)
   assert.deepEqual(repaired, [
     { callId: 'call-started', toolName: 'write_file', status: 'outcome-unknown' },
     { callId: 'call-never-started', toolName: 'run_command', status: 'not-started' },
@@ -831,17 +832,17 @@ test('repairDanglingToolCalls 给未开始的调用补 TOOL_NOT_STARTED，给开
   assert.match(notStarted.content, /never started/)
 
   // 已经有结果的调用不再补；重复修复幂等。
-  assert.deepEqual(repairDanglingToolCalls(record), [])
+  assert.deepEqual(await repairDanglingToolCalls(record), [])
   assert.equal(record.events().filter((event) => event.type === 'tool/result').length, 2)
 })
 
 test('fork skips auto ids that were explicitly created', async () => {
   const ctx = await boot()
-  ctx.records.create(rid('record-1'))
-  const parent = ctx.records.create(rid('parent'))
-  parent.append('user/message', { content: 'x' })
+  ctx.records.create({ kind: 'memory' }, rid('record-1'))
+  const parent = ctx.records.create({ kind: 'memory' }, rid('parent'))
+  await parent.append('user/message', { content: 'x' })
 
-  const child = parent.fork()
+  const child = parent.fork({ kind: 'memory' }, )
   assert.notEqual(String(child.id), 'record-1')
   assert.equal(ctx.records.get(child.id), child)
   assert.equal(ctx.records.get(rid('record-1'))?.events().length, 0)
@@ -849,16 +850,15 @@ test('fork skips auto ids that were explicitly created', async () => {
 
 test('remove detaches the record: append throws and no further events are published', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r18'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r18'))
   const seen: string[] = []
   ctx.on('record/append', (observed, event) => seen.push(`${String(observed.id)}:${event.seq}`))
 
-  record.append('user/message', { content: 'a' })
+  await record.append('user/message', { content: 'a' })
   ctx.records.remove(record.id)
 
   assert.equal(ctx.records.get(record.id), undefined)
-  assert.throws(
-    () => record.append('user/message', { content: 'b' }),
+  await assert.rejects(() => record.append('user/message', { content: 'b' }),
     /has been removed from its store/,
   )
   assert.deepEqual(seen, [`${String(record.id)}:0`])
@@ -868,9 +868,9 @@ test('remove detaches the record: append throws and no further events are publis
 
 test('request/header 可带本步工具名，省略时形状与旧日志一致', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r19'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r19'))
 
-  const withTools = record.append('request/header', {
+  const withTools = await record.append('request/header', {
     step: 1,
     provider: 'p',
     model: 'm',
@@ -883,7 +883,7 @@ test('request/header 可带本步工具名，省略时形状与旧日志一致',
     tools: ['read', 'write'],
   })
 
-  const withoutTools = record.append('request/header', { step: 2, provider: 'p', model: 'm' })
+  const withoutTools = await record.append('request/header', { step: 2, provider: 'p', model: 'm' })
   assert.deepEqual(withoutTools.data, { step: 2, provider: 'p', model: 'm' })
 
   // 请求头只进日志，不投影进模型历史。
@@ -893,9 +893,9 @@ test('request/header 可带本步工具名，省略时形状与旧日志一致',
 
 test('request/header 可带本步输入估算：三个字段原样往返，不投影进历史', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r20'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r20'))
 
-  const header = record.append('request/header', {
+  const header = await record.append('request/header', {
     step: 1,
     provider: 'p',
     model: 'm',
@@ -922,10 +922,10 @@ test('request/header 可带本步输入估算：三个字段原样往返，不�
 
 test('assistant/attempt 记录每次真实调用：带 attempt/provider/model/outcome 与可选 usage/error/计时', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r21'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r21'))
 
   // 成功的调用也有一条 attempt，带真实路由与计量。
-  const completed = record.append('assistant/attempt', {
+  const completed = await record.append('assistant/attempt', {
     step: 1,
     attempt: 1,
     provider: 'deepseek',
@@ -943,7 +943,7 @@ test('assistant/attempt 记录每次真实调用：带 attempt/provider/model/ou
   })
 
   // fallback 的下一跳记自己的真实 route 与稳定失败码文本。
-  const failed = record.append('assistant/attempt', {
+  const failed = await record.append('assistant/attempt', {
     step: 1,
     attempt: 2,
     provider: 'openai',
@@ -965,7 +965,7 @@ test('assistant/attempt 记录每次真实调用：带 attempt/provider/model/ou
   })
 
   // 没有产出任何事件的 attempt 只记 durationMs。
-  const silent = record.append('assistant/attempt', {
+  const silent = await record.append('assistant/attempt', {
     step: 1,
     attempt: 3,
     provider: 'backup',
@@ -991,9 +991,9 @@ test('assistant/attempt 记录每次真实调用：带 attempt/provider/model/ou
 
 test('assistant/message 不带 usage：用量只属于 attempt', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r22'))
+  const record = ctx.records.create({ kind: 'memory' }, rid('r22'))
 
-  const message = record.append('assistant/message', { content: 'ok' })
+  const message = await record.append('assistant/message', { content: 'ok' })
   assert.deepEqual(message.data, { content: 'ok' })
   assert.deepEqual(record.deriveMessages(), [{ role: 'assistant', content: 'ok' }])
   await ctx.fiber.dispose()

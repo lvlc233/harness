@@ -81,7 +81,9 @@ export class LocalSubagentProvider implements SubagentProvider {
         ...(request.parentSessionId === undefined ? {} : { parent: request.parentSessionId }),
       })
     }
-    const record = opened?.record ?? this.ctx.records.spawn([], {})
+    // 不持久化的子代理显式声明为纯内存 record：没有端口就不是会话，不能被
+    // persistence.open() 当成已打开的会话认领。
+    const record = opened?.record ?? this.ctx.records.spawn([], {}, { kind: 'memory' })
     // 父关系同时决定域与归属边：域嵌在父 agent 的域下，归属边创建时连上。
     const child = await this.ctx.agents.create({
       parent: request.parent,
@@ -96,7 +98,10 @@ export class LocalSubagentProvider implements SubagentProvider {
         ...(mode.prompt === undefined ? {} : { systemPrompt: mode.prompt }),
       },
     })
-    const readResult = () => {
+    // 取结果前先等串行队列排空：append 是 write-through 的，旁路的 fire-and-forget
+    // 写入可能还没提交；idle 只保证没有在跑的轮次，不保证队列已空。
+    const readResult = async () => {
+      await record.settled()
       const last = record.deriveMessages().at(-1)
       const content = typeof last?.content === 'string' ? last.content : ''
       return {

@@ -31,6 +31,7 @@ Run the CLI through the workspace:
 npx tsx apps/supervisor/src/bin.ts up [--home <home>] [--release-root <dir>] [--repo <dir>]
 npx tsx apps/supervisor/src/bin.ts serve --home <home> --release-root <dir> [--repo <live-repo>]
 npx tsx apps/supervisor/src/bin.ts bootstrap --home <home> --from <artifact-dir> [--release-root <dir>]
+npx tsx apps/supervisor/src/bin.ts bootstrap --home <home> --from-repo [--repo <dir>] [--release-root <dir>]
 npx tsx apps/supervisor/src/bin.ts candidate --from <artifact-dir> --commit <sha> | --from-worktree <id>
 npx tsx apps/supervisor/src/bin.ts candidate-shell --from <artifact-dir> --commit <sha> | --from-worktree <id>
 npx tsx apps/supervisor/src/bin.ts build --from-worktree <id> [--kind shell|world|full]
@@ -42,7 +43,7 @@ npx tsx apps/supervisor/src/bin.ts status | current | previous | candidate
 npx tsx apps/supervisor/src/bin.ts stop
 ```
 
-`up` is the explicit start path: `--home` defaults to `resolveHarnessHome(HARNESS_HOME, cwd)`, `--release-root` to `<home>/releases`, and `--repo` to the current directory. It writes the `<home>/home.json` identity through `ensureHomeIdentity()` and then starts the resident supervisor on the state's current release. Ports default to the same values as `serve`. With no `state.json`, or a state that has no `current`, `up` fails with `state-missing`/`no-current` and tells you to run `bootstrap --home <home> --from <artifact-dir> --release-root <release-root>`; `up` never builds the first artifact from source.
+`up` is the explicit start path: `--home` defaults to `resolveHarnessHome(HARNESS_HOME, cwd)`, `--release-root` to `<home>/releases`, and `--repo` to the current directory. It writes the `<home>/home.json` identity through `ensureHomeIdentity()` and then starts the resident supervisor on the state's current release. Ports default to the same values as `serve`. With no `state.json`, or a state that has no `current`, `up` fails with `state-missing`/`no-current` and tells you to run `bootstrap --home <home> --from-repo --release-root <release-root>`; `up` boots the current artifact and never builds a release itself.
 
 `serve` stays explicit: it requires `--home` and `--release-root`, takes the single-instance lock, boots the current release, falls back to `previous` when that boot fails, and serves a loopback control plane. The ports default to:
 
@@ -112,7 +113,7 @@ None.
 <a id="known-limitations"></a>
 ## Known Limitations
 
-- **No first-install bootstrap.** `bootstrap` takes an artifact that already exists under the release root; there is no command that builds the first artifact from source or an installer.
+- **The first world needs a shell build.** `bootstrap --from-repo` builds the first artifact from the repo: hostd and `packages/**` are copied as source, the shell comes from `apps/studio/dist` (so `npm run build:studio` must have run), the schema is written by the product, and the dependency layer links the repo's `node_modules`. With no current artifact there is nothing to inherit those three from. A dirty working tree is accepted, but the world then records no `sourceCommit` (no commit describes that content), so `rollback` has no commit to revert and `self-modify` does not require the source to match.
 - **No schema migration.** A world candidate's schema content must equal the current schema; a different schema fails with `schema-mismatch` instead of being migrated.
 - **No write boundary or ACL.** The agent runs in the hostd process with the same permissions as live data; the supervisor can switch pointers but cannot prevent the agent from writing the live home or state files.
 - **The gate does not run the test suite.** `tsc` and the record probes run on the candidate artifact; `npm run check` and the repo's tests run against the workspace, which resolves to the live packages, so they would report on live code rather than on the candidate. The default gate therefore covers build output, boot, records and types, not tests.

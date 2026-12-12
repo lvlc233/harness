@@ -131,6 +131,17 @@ class MemoryAttachments extends AttachmentService {
     super(ctx)
   }
 
+  /** 内存 provider 不落盘；目录只用来让引用里的路径有来源。 */
+  readonly fileDirectory = '/home/attachments'
+
+  /**
+   * @param ref - 除 `path` 之外的文件身份。
+   * @returns 与 `storeFile()` 同源的绝对路径。
+   */
+  fileLocation(ref: Omit<FileAttachmentRef, 'path'>): string {
+    return `${this.fileDirectory}/${ref.sha256}${fileExtension(ref.mediaType)}`
+  }
+
   /**
    * @param ref - 已校验的引用。
    * @param data - 解码后的字节。
@@ -297,6 +308,10 @@ test('6) putFile/readFile 往返与校验：不限图片白名单，拒绝空、
   assert.equal(ref.id, ref.sha256)
   assert.equal(provider.fileRefs.length, 1)
   assert.deepEqual(await provider.readFile(ref), { mediaType: 'text/plain', data })
+
+  // 路径随引用走：读方与下载路由只凭引用就能定位，不必自己拼。
+  assert.equal(ref.path, provider.fileLocation(ref))
+  assert.equal(ref.path, `${provider.fileDirectory}/${ref.sha256}.txt`)
 
   // 扩展名只由 mediaType 推出：读取方据此重建路径，常见类型固定映射。
   assert.equal(fileExtension('text/plain'), '.txt')

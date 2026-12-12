@@ -7,9 +7,9 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import test from 'node:test'
 import { ensureHomeIdentity } from '@new-harness/home-paths'
-import { buildFullArtifact, buildShellArtifact, BuildError } from '../src/build.ts'
+import { buildFirstWorldArtifact, buildFullArtifact, buildShellArtifact, BuildError, firstWorldSchemaText } from '../src/build.ts'
 import { createWorktree } from '../src/worktree.ts'
-import { bootstrapSupervisor, startSupervisor } from '../src/supervisor.ts'
+import { bootstrapSupervisor, describeRelease, startSupervisor } from '../src/supervisor.ts'
 import type { Supervisor } from '../src/supervisor.ts'
 import { startWebHost } from '../../web/src/server.ts'
 import { readReleaseIdentity } from '../../../packages/release/src/index.ts'
@@ -434,5 +434,68 @@ test('worktree → build → preview → keep → rollback, and a broken build c
     await rm(artifactRoot, { recursive: true, force: true })
     await rm(candidateRoot, { recursive: true, force: true })
     await rm(modules, { recursive: true, force: true })
+  }
+})
+
+test('首个 world 从源码构建：schema 与壳各有来源，装出来的 artifact 能被 bootstrap 认', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'first-world-'))
+  const repo = join(root, 'repo')
+  const modules = join(root, 'modules')
+  const artifacts = join(root, 'releases')
+  try {
+    await mkdir(join(repo, 'apps', 'hostd', 'src'), { recursive: true })
+    await writeFile(join(repo, 'apps', 'hostd', 'src', 'bin.ts'), 'export {}\n', 'utf8')
+    await mkdir(join(repo, 'apps', 'studio', 'dist'), { recursive: true })
+    await writeFile(join(repo, 'apps', 'studio', 'dist', 'index.html'), '<div id="root"></div>\n', 'utf8')
+    await mkdir(join(repo, 'packages', 'core', 'record'), { recursive: true })
+    await writeFile(join(repo, 'packages', 'core', 'record', 'package.json'), JSON.stringify({ name: '@new-harness/record' }), 'utf8')
+    await writeFile(join(repo, 'packages', 'core', 'record', 'index.ts'), 'export {}\n', 'utf8')
+    await mkdir(join(modules, 'tsx', 'dist'), { recursive: true })
+    await writeFile(join(modules, 'tsx', 'package.json'), JSON.stringify({ name: 'tsx', version: '9.9.9' }), 'utf8')
+    await writeFile(join(modules, 'tsx', 'dist', 'cli.mjs'), '// fixture\n', 'utf8')
+
+    const built = await buildFirstWorldArtifact({
+      repo,
+      artifactsRoot: artifacts,
+      shellDist: join(repo, 'apps', 'studio', 'dist'),
+      nodeModulesSource: modules,
+      // 夹具里的 hostd 入口不是真程序，装载检查换成一次空跑；组装本身照常。
+      checkCommand: [process.execPath, '-e', 'process.exit(0)'],
+    })
+
+    assert.equal(built.manifest.name, `world-${built.id}`)
+    // 首个 world 没有 current 可继承：schema 必须由产品写出来，而不是空目录。
+    assert.equal(await readFile(join(built.artifactDir, 'schema', 'schema.json'), 'utf8'), firstWorldSchemaText())
+    assert.equal(built.manifest.buildRuntime.tsx, '9.9.9')
+    assert.ok(built.manifest.buildRuntime.hash.length > 0)
+    // bootstrap 只认 release 根里的 artifact：装得进去才算首装成功。
+    const release = await describeRelease(built.artifactDir)
+    assert.equal(release.releaseId, built.releaseId)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('首个 world 缺壳产物时明确失败，不留半成品', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'first-world-missing-'))
+  const repo = join(root, 'repo')
+  try {
+    await mkdir(join(repo, 'apps', 'hostd', 'src'), { recursive: true })
+    await writeFile(join(repo, 'apps', 'hostd', 'src', 'bin.ts'), 'export {}\n', 'utf8')
+    await mkdir(join(repo, 'packages', 'core', 'record'), { recursive: true })
+    await writeFile(join(repo, 'packages', 'core', 'record', 'package.json'), JSON.stringify({ name: '@new-harness/record' }), 'utf8')
+    await assert.rejects(
+      () => buildFirstWorldArtifact({
+        repo,
+        artifactsRoot: join(root, 'releases'),
+        shellDist: join(repo, 'apps', 'studio', 'dist'),
+        nodeModulesSource: join(root, 'modules'),
+      }),
+      (error: unknown) => error instanceof BuildError && error.code === 'artifact-missing'
+        && /build:studio/.test(error.message),
+    )
+    assert.deepEqual(await readdir(join(root, 'releases')).catch(() => []), [])
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })
