@@ -2,9 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent, KeyboardEvent } from 'react'
 import { formatAttachmentBytes } from '@new-harness/client-ui-core/attachments'
 import {
-  ensureHarnessSession,
   queueHarnessMessage,
-  readHarnessSessionHeader,
   steerHarnessMessage,
   uploadFileAttachment,
   uploadImageAttachment,
@@ -12,8 +10,6 @@ import {
 import { modKey } from '@new-harness/client-ui-core/platform'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { useStudioMode, hasToolLoop, useModeContract } from '../runtime/mode'
-import { switchToMode, routeMessage, routerContextOf, type ModeRoute } from '../runtime/router'
-import { modeDisplayName } from './mode-name'
 import { Icon } from '../ui/icons'
 import { ImageThumb } from './AttachmentView'
 import { ClearConfirmRow } from './ClearConfirmRow'
@@ -128,13 +124,11 @@ function PlanToggle() {
 }
 
 /**
- * 对话输入区：输入即路由，运行中排队/注入，附件与停止都在这里。
+ * 对话输入区：一句话直接发出去，运行中排队/注入，附件与停止都在这里。
  *
- * 发送时先让宿主路由模型判定模式（`POST /api/session/route`），空态把模式写进
- * 草稿再建会话，已有会话模式不同则在同一会话上切换（`POST /api/session/mode`）
- * 后发送；路由失败显示原文与重试，不发送、不回落。运行中 Enter 排队、⌘↵ 注入，
- * 这两条不再经过路由。能力动作不在输入区判定：模型在回复里写 `<action>` 块，
- * 宿主在轮内执行并留痕。
+ * 发送只有一次 `POST /api/chat`：判定与换做法都在宿主那边、在开答之前完成，
+ * 界面不预判方式、不重建会话、不设门禁。运行中 Enter 排队、⌘↵ 注入。能力动作
+ * 不在输入区判定：模型在回复里写 `<action>` 块，宿主在轮内执行并留痕。
  * @param props - 摆放位置与发送后回调。
  * @returns 输入区。
  */
@@ -178,13 +172,10 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const [uploads, setUploads] = useState<readonly Uploading[]>([])
   const [dragging, setDragging] = useState(false)
   const [composing, setComposing] = useState(false)
-  const [routing, setRouting] = useState(false)
-  const [routeError, setRouteError] = useState<string | undefined>(undefined)
   const [modeNotice, setModeNotice] = useState<{ title: string; detail?: string }>()
   const [clearPending, setClearPending] = useState(false)
 
   const composingRef = useRef(false)
-  const routingRef = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -331,139 +322,20 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   }, [draft, activeSessionId, setComposerDraft, pushToast])
 
   /**
-   * 判定这句话该由哪个模式接，再按判定发出去。
+   * 送出一条消息。
    *
-   * 判定就是一次模式路由（`POST /api/session/route`）；能力动作不在这里判，
-   * 由模型在回复里写 `<action>` 块、宿主在轮内执行。读 pin / 候选集的快速 HTTP
-   * 与模式路由并行：pin 或空候选集时不发模式路由。
-   *
-   * 失败语义不变：路由失败保留输入并显示原文，不把失败当成普通对话悄悄发出去。
+   * 判定不在发送路径上：消息照这里的顺序落地，宿主在开答前自己判一次，
+   * 判成要换就换、判不成照当前方式开工。前端不做判定、不做重建、不设门禁。
    */
-  const startRoute = useCallback(async () => {
+  const sendDraft = useCallback(() => {
     const text = draft.trim()
-    if (text === '' || routingRef.current) return
-    routingRef.current = true
-    setRouting(true)
-    setRouteError(undefined)
-    const before = useUIStore.getState()
-    const session = before.sessions.find((entry) => entry.id === before.activeSessionId)
-    const sessionId = session?.id
-    const context = routerContextOf(session?.messages ?? [])
-
-    /** 模式路由的候选集与当前方式；pin / 空候选集时不发模式路由。 */
-    let routePromise: Promise<ModeRoute> | undefined
-    const prepare = (async (): Promise<{ candidateIds: readonly string[]; hostMode?: string }> => {
-      const modesState = useUIStore.getState()
-      if (modesState.modesError !== undefined) {
-        // 模式列表读失败过：这次发送先重读一次，仍失败就按“判断失败”处理，不悄悄发。
-        await modesState.refreshModes()
-      }
-      const refreshed = useUIStore.getState()
-      if (refreshed.modesError !== undefined) {
-        throw new Error(`读不到可用方式，这条消息没有发出去：${refreshed.modesError}`)
-      }
-      const routable = refreshed.modes.filter((mode) => mode.routable)
-      const candidateIds = routable.map((mode) => mode.id)
-      // 固定方式与当前方式都读宿主会话事实（GET /api/session），不读本地会话缓存：
-      // 另一个客户端刚设的 pin、刷新前留下的 pin 都必须在这里生效。
-      let hostMode: string | undefined
-      let pinnedMode: string | undefined
-      if (sessionId !== undefined) {
-        await ensureHarnessSession(sessionId)
-        const header = await readHarnessSessionHeader(sessionId)
-        if (header.sessionId !== undefined && header.sessionId !== sessionId) {
-          throw new Error(
-            `宿主把这条消息解析成了另一个会话（${header.sessionId}），它没有发出去。`,
-          )
-        }
-        if (header.mode === undefined) {
-          throw new Error('宿主没有报告这个会话当前的方式，这条消息没有发出去。')
-        }
-        hostMode = header.mode
-        pinnedMode = header.pinnedMode
-      }
-      // 新会话的第一句话也走这一条判定：请求不带 x-session-id，宿主用当前模型选择
-      // 判一次；判完按草稿方式建会话，再发出去。没有“首条按关键词”的分支。
-      if (pinnedMode === undefined && candidateIds.length > 0) {
-        routePromise = routeMessage(text, context, sessionId)
-        void routePromise.catch(() => {})
-      }
-      return { candidateIds, ...(hostMode === undefined ? {} : { hostMode }) }
-    })()
-    void prepare.catch(() => {})
-
-    /**
-     * 按路由判定把这句话发出去。
-     *
-     * 路由期间切了会话时不发、输入保留；没有会话时把判定出的方式写进草稿，
-     * sendMessage 再按它建会话；同一会话里方式相同直接发，不同先切成功再发并
-     * 显示 `方式换成…`（自动切不写 pin）。
-     * @param route - 路由判定：方式与理由。
-     * @param hostMode - 宿主报告的当前方式；没有会话时 undefined。
-     */
-    const sendUnderRoute = async (route: ModeRoute, hostMode: string | undefined): Promise<void> => {
-      const deliver = () => {
-        useUIStore.getState().sendMessage(text)
-        onSend?.()
-      }
-      const current = useUIStore.getState()
-      const stillHere = current.sessions.find((entry) => entry.id === current.activeSessionId)?.id
-      // 路由期间切了会话：不把这条消息发到另一条会话里，输入保留。
-      if (stillHere !== sessionId) return
-      if (sessionId === undefined) {
-        // Hero 首句：判定出的方式就是新会话的方式，不额外弹“方式换成”。
-        current.setDraftMode(route.mode)
-        deliver()
-        return
-      }
-      if (hostMode === route.mode) {
-        // 宿主报告的方式与判定相同：直接发送，不调用 /api/session/mode。
-        deliver()
-        return
-      }
-      // 先切成功再发送；切失败保留输入、显示原文，会话保持可用。
-      // 这是路由器的自动切，不写 pin：pin 只能来自用户的显式动作。
-      await switchToMode(route.mode)
-      setModeNotice({
-        title: `方式换成${modeDisplayName(route.mode)}`,
-        ...(route.reason === undefined ? {} : { detail: route.reason }),
-      })
-      deliver()
-    }
-
-    try {
-      const { candidateIds, hostMode } = await prepare
-      if (routePromise === undefined) {
-        // 固定了方式或候选集为空：不路由，按会话当前方式直接发送。
-        const current = useUIStore.getState()
-        current.sendMessage(text)
-        onSend?.()
-        return
-      }
-      const route = await routePromise
-      if (!candidateIds.includes(route.mode)) {
-        // 路由器给了候选集之外的方式：按路由失败处理，不切、不发。
-        throw new Error(`模式路由给出了候选集之外的方式：${route.mode}`)
-      }
-      await sendUnderRoute(route, hostMode)
-    } catch (failure) {
-      const message = failure instanceof Error ? failure.message : String(failure)
-      if (/agent is busy|busy; wait|执行中/i.test(message)) {
-        // 上一轮还在跑：这不是“没听懂”，也不该让用户重说；直接排队。
-        setRouteError(undefined)
-        pushToast('上一轮还在跑，这条消息已排队', 'info')
-        queueCurrent()
-        return
-      }
-      setRouteError(message)
-    } finally {
-      routingRef.current = false
-      setRouting(false)
-    }
-  }, [draft, onSend, pushToast, queueCurrent])
+    if (text === '') return
+    useUIStore.getState().sendMessage(text)
+    onSend?.()
+  }, [draft, onSend])
 
   const submit = useCallback(() => {
-    if (routingRef.current || awaitingApproval) return
+    if (awaitingApproval) return
     if (running) {
       queueCurrent()
       return
@@ -473,15 +345,15 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
       return
     }
     if (draft.trim() === '') {
-      // 只有附件：没有可路由的文字，按原样发送。
+      // 只有附件：没有文字可送，附件照原样发出去。
       if (attachments.length > 0) {
         sendMessage()
         onSend?.()
       }
       return
     }
-    void startRoute()
-  }, [routingRef, awaitingApproval, running, waiting, draft, attachments.length, queueCurrent, sendMessage, onSend, startRoute])
+    void sendDraft()
+  }, [awaitingApproval, running, waiting, draft, attachments.length, queueCurrent, sendMessage, onSend, sendDraft])
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== 'Enter') return
@@ -490,7 +362,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     const mod = event.metaKey || event.ctrlKey
     if (!mod && event.shiftKey) return
     event.preventDefault()
-    if (routingRef.current) return
     if (running) {
       if (mod) steerCurrent()
       else queueCurrent()
@@ -572,25 +443,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         </div>
       )}
 
-      {routeError === undefined ? null : (
-        <div className="dock-error" role="alert">
-          <Icon name="alert" size={13} />
-          <span className="dock-error-text">
-            这条消息没有发出去。
-            <span className="dock-error-detail">{routeError}</span>
-          </span>
-          <button
-            type="button"
-            className="menu-link"
-            onClick={() => {
-              setRouteError(undefined)
-              void startRoute()
-            }}
-          >
-            再试一次
-          </button>
-        </div>
-      )}
 
       {docked && (queue.entries.length > 0 || queue.error !== undefined) ? (
         <div className="queue" aria-label="排队中的消息">
@@ -634,7 +486,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         className="composer"
         data-variant={variant}
         data-dragging={dragging ? 'true' : undefined}
-        data-routing={routing ? 'true' : undefined}
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
@@ -706,9 +557,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
             rows={1}
             aria-label="消息"
             aria-placeholder={sendHint}
-            aria-busy={routing}
             spellCheck={false}
-            readOnly={routing}
             disabled={awaitingApproval}
             onChange={(event) => setComposerDraft(event.target.value)}
             onKeyDown={onKeyDown}
@@ -768,7 +617,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
                 className="send-button"
                 aria-label="发送消息"
                 title="发送（Enter）"
-                disabled={!canSend || awaitingApproval || routing}
+                disabled={!canSend || awaitingApproval}
                 onClick={submit}
               >
                 <Icon name="send" size={15} />

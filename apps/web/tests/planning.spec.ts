@@ -16,6 +16,7 @@ import { forkSession, readSessionMeta } from '@new-harness/session-persistence-j
 import type { ProviderFactory } from '@new-harness/llm'
 import { startWebHost } from '../src/server.ts'
 import { makeDistFixture } from './dist-fixture.ts'
+import { withJudgeStub } from './judge-stub.ts'
 
 // 测试不构建 studio 壳：用夹具产物让 host 有页面可服务。
 process.env.HARNESS_DIST = await makeDistFixture()
@@ -233,7 +234,7 @@ async function headerTools(url: string): Promise<string[][]> {
 test('1) 开启计划：下一轮 system 含策略段、工具目录不变；批准退出并对下一请求生效', async () => {
   const { cwd, home } = await makeDirs()
   const provider = planToolProvider()
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: provider.factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(provider.factory) })
   try {
     const enabled = await setPlan(host.url, host.sessionId, true)
     assert.equal(enabled.status, 200)
@@ -278,7 +279,7 @@ test('1) 开启计划：下一轮 system 含策略段、工具目录不变；批
 test('2) 拒绝计划：工具结果是失败、计划保持，下一个请求仍带策略段', async () => {
   const { cwd, home } = await makeDirs()
   const provider = planToolProvider()
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: provider.factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(provider.factory) })
   try {
     assert.equal((await setPlan(host.url, host.sessionId, true)).status, 200)
     let approvalId: string | undefined
@@ -313,7 +314,7 @@ test('3) /plan off 之后下一轮不再注入策略段', async () => {
       yield { type: 'done', finishReason: 'stop' }
     },
   })
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
     assert.equal((await setPlan(host.url, host.sessionId, true)).status, 200)
     const off = await setPlan(host.url, host.sessionId, false)
@@ -330,7 +331,7 @@ test('3) /plan off 之后下一轮不再注入策略段', async () => {
 test('4) resume 与 fork 保留计划状态', async () => {
   const { cwd, home } = await makeDirs()
   const provider = planToolProvider()
-  const first = await startWebHost({ port: 0, cwd, home, llmFactory: provider.factory })
+  const first = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(provider.factory) })
   const sessionId = first.sessionId
   try {
     assert.equal((await setPlan(first.url, sessionId, true)).status, 200)
@@ -344,7 +345,7 @@ test('4) resume 与 fork 保留计划状态', async () => {
 
   // 重开 host 并恢复会话：状态从会话头回来，下一轮仍注入策略段。
   const reopenedSystems: string[] = []
-  const second = await startWebHost({ port: 0, cwd, home, llmFactory: textProvider(reopenedSystems) })
+  const second = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(textProvider(reopenedSystems)) })
   try {
     const opened = await fetch(`${second.url}/api/session`, {
       method: 'POST',
@@ -364,7 +365,7 @@ test('4) resume 与 fork 保留计划状态', async () => {
 test('5) 非法请求与无评审通道时的失败关闭', async () => {
   const { cwd, home } = await makeDirs()
   const provider = planToolProvider()
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: provider.factory })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(provider.factory) })
   try {
     const bad = await fetch(`${host.url}/api/session/plan`, {
       method: 'POST',
@@ -382,7 +383,7 @@ test('5) 非法请求与无评审通道时的失败关闭', async () => {
   const bare = await createHarness({
     cwd: (await makeDirs()).cwd,
     home: (await makeDirs()).home,
-    llmFactory: provider.factory,
+    llmFactory: withJudgeStub(provider.factory),
   })
   try {
     assert.equal(await bare.setPlanning(true), true)
@@ -435,7 +436,7 @@ test('6) 拒绝带反馈时，工具结果与模型下一步都能看到反馈�
   const harness = await createHarness({
     cwd: dirs.cwd,
     home: dirs.home,
-    llmFactory: withFeedback.factory,
+    llmFactory: withJudgeStub(withFeedback.factory),
     reviewPlan: async () => ({ approved: false, feedback: '把第 2 步拆成两步' }),
   })
   try {
@@ -454,7 +455,7 @@ test('6) 拒绝带反馈时，工具结果与模型下一步都能看到反馈�
   const plainHarness = await createHarness({
     cwd: plainDirs.cwd,
     home: plainDirs.home,
-    llmFactory: plain.factory,
+    llmFactory: withJudgeStub(plain.factory),
     reviewPlan: async () => ({ approved: false }),
   })
   try {

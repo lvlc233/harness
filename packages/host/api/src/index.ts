@@ -1347,6 +1347,21 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     }
 
     if (process.env.DEBUG_CHAT === '1') process.stderr.write('chat:body-parsed\\n')
+    // 判定在锁外做一次模型调用，只读快照、不碰会话状态。判不成不阻断发送：
+    // 照当前方式开工，旁边一行写真实原因。判定只产出建议，“换”发生在下面的
+    // 锁内，且只有一次。
+    let verdict: { mode: string; reason?: string; failure?: string; changed?: boolean } | undefined
+    if (options.routeMode !== undefined) {
+      try {
+        const judged = await options.routeMode(requestedId, message)
+        verdict = {
+          mode: judged.mode,
+          ...(judged.reason === undefined ? {} : { reason: judged.reason }),
+        }
+      } catch (error) {
+        verdict = { mode: '', failure: error instanceof Error ? error.message : String(error) }
+      }
+    }
     let active: Harness
     try {
       active = await withSessionLock(requestedId, async () => {
@@ -1359,8 +1374,28 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             'agent is busy; queue the message with POST /api/session/queue or inject it into the running turn with POST /api/session/steer',
           )
         }
-        busySessions.add(current.sessionId)
-        return current
+        let target = current
+        if (
+          verdict !== undefined
+          && verdict.failure === undefined
+          && verdict.mode !== current.mode.id
+          && options.switchMode !== undefined
+        ) {
+          try {
+            // 判成要换：换只在锁内、且此刻没有正在跑的回合。
+            await options.switchMode(current.sessionId, verdict.mode, { pin: false })
+            verdict.changed = true
+            target = harnessForRequest(request, url) ?? current
+          } catch (error) {
+            // 判成但换不成：停在原方式照常开工，行里写换失败的真原因。
+            verdict = {
+              mode: current.mode.id,
+              failure: `换了做法但没成功（${error instanceof Error ? error.message : String(error)}）`,
+            }
+          }
+        }
+        busySessions.add(target.sessionId)
+        return target
       })
     } catch (error) {
       if (error instanceof SessionBusyError) {
@@ -1382,7 +1417,16 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     })
     // SSE 头先发出去：客户端在首块输出前就知道这一轮已被接受，而不是等模型。
     response.flushHeaders()
-    response.flushHeaders()
+    // 判定是一行可读的事实：选了谁、为什么、或者是哪一类失败。换不换都写，
+    // 界面据此显示“换了做法”或“这次没法先判断”；没有判定时什么也不发。
+    if (verdict !== undefined) {
+      sse(response, 'judge', {
+        mode: verdict.mode,
+        reason: verdict.reason ?? '',
+        changed: verdict.changed === true,
+        ...(verdict.failure === undefined ? {} : { error: verdict.failure }),
+      })
+    }
     const disposers: Array<() => void> = []
     let finished = false
     const onClose = (): void => {
@@ -1392,7 +1436,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       // 而不是 request 的：POST 的请求体读完之后 request 侧不会再有事件，SSE
       // 断开只体现在响应连接上。
       options.approvalBroker?.denyAll()
-      harness.agent.cancel({ kind: 'user' })
+      active.agent.cancel({ kind: 'user' })
     }
     response.on('close', onClose)
     const offApproval = options.approvalBroker?.onPrompt((prompt) => {
@@ -1404,16 +1448,16 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     // 计划评审与命令审批走同一条 SSE 通道；事件带 `kind: 'plan'` 与计划原文，
     // 客户端用同一个 `POST /api/approval` 回应（allow=true 表示批准）。
     const offPlanReview = options.approvalBroker?.onPlanPrompt((prompt) => {
-      if (!finished && (prompt.sessionId === undefined || prompt.sessionId === harness.sessionId)) {
+      if (!finished && (prompt.sessionId === undefined || prompt.sessionId === active.sessionId)) {
         sse(response, 'approval', prompt)
       }
     })
     if (offPlanReview !== undefined) disposers.push(offPlanReview)
-    disposers.push(harness.ctx.on('loop/delta', (_agent, text) => {
+    disposers.push(active.ctx.on('loop/delta', (_agent, text) => {
       if (!finished) sse(response, 'delta', { text })
     }))
-    disposers.push(harness.ctx.on('record/append', (record, event) => {
-      if (finished || record.id !== harness.record.id) return
+    disposers.push(active.ctx.on('record/append', (record, event) => {
+      if (finished || record.id !== active.record.id) return
       if (event.type === 'assistant/message') {
         const data = event.data as {
           toolCalls?: readonly { callId: string; name: string; arguments: string }[]
@@ -1456,13 +1500,13 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         sse(response, 'action-failed', event.data as unknown as Record<string, unknown>)
       }
     }))
-    disposers.push(harness.ctx.on('agent/error', (_agent, error) => {
+    disposers.push(active.ctx.on('agent/error', (_agent, error) => {
       if (!finished) sse(response, 'error', { message: error instanceof Error ? error.message : String(error) })
     }))
 
-    harness.agent.send({ content: message, ...(blocks === undefined ? {} : { blocks }) })
+    active.agent.send({ content: message, ...(blocks === undefined ? {} : { blocks }) })
     try {
-      await harness.agent.whenIdle()
+      await active.agent.whenIdle()
     } catch (error) {
       if (!finished) sse(response, 'error', { message: error instanceof Error ? error.message : String(error) })
     }
@@ -1470,11 +1514,11 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     for (const dispose of disposers.splice(0)) dispose()
     response.off('close', onClose)
     options.approvalBroker?.denyAll()
-    sse(response, 'done', { sessionId: harness.sessionId })
+    sse(response, 'done', { sessionId: active.sessionId })
     response.end()
     } finally {
       // 任何提前 return / send 抛错 / 写 SSE 失败都不能把会话永久留在 busy 里。
-      busySessions.delete(harness.sessionId)
+      busySessions.delete(active.sessionId)
     }
   }
 

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { startWebHost } from '@new-harness/web'
 import type { StreamEvent } from '@new-harness/llm'
 import { SESSION_FORMAT_VERSION } from '@new-harness/session-persistence-jsonl'
+import { withJudgeStub } from './judge-stub.ts'
 
 const MESSAGE = 'read a.txt'
 
@@ -144,7 +145,7 @@ test('plan-execute 运行产生 turn → step → model/tool 树，step 只带�
       cwd: fixture.cwd,
       mode: 'plan-execute',
       route: { provider: 'scripted', model: 'model-1' },
-      llmFactory: scriptedThinkGate(),
+      llmFactory: withJudgeStub(scriptedThinkGate()),
     })
 
     const session = await getJson(`${host.url}/api/session`)
@@ -262,7 +263,7 @@ test('缺 sessionId 走当前会话；空 sessionId 400；未知会话 404', asy
       port: 0,
       home: fixture.home,
       cwd: fixture.cwd,
-      llmFactory: scriptedThinkGate(),
+      llmFactory: withJudgeStub(scriptedThinkGate()),
     })
 
     const current = await getJson(`${host.url}/api/session`)
@@ -332,7 +333,7 @@ test('旧日志没有完整生命周期事件时报错，不合成 implicit/synt
 
   let host: Awaited<ReturnType<typeof startWebHost>> | undefined
   try {
-    host = await startWebHost({ port: 0, home: fixture.home, cwd: fixture.cwd, llmFactory: scriptedThinkGate() })
+    host = await startWebHost({ port: 0, home: fixture.home, cwd: fixture.cwd, llmFactory: withJudgeStub(scriptedThinkGate()) })
 
     const implicit = await getJson(`${host.url}/api/trace?sessionId=legacy-implicit`)
     assert.equal(implicit.status, 500)
@@ -365,7 +366,7 @@ test('进行中的 turn/step/model span 状态为 running 且没有结束 seq', 
       cwd: fixture.cwd,
       mode: 'plan-execute',
       route: { provider: 'scripted', model: 'model-1' },
-      llmFactory: scriptedThinkGate(gate, reachedSlowPoint),
+      llmFactory: withJudgeStub(scriptedThinkGate(gate, reachedSlowPoint)),
     })
 
     const session = await getJson(`${host.url}/api/session`)

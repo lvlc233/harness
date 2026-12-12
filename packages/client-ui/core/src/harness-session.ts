@@ -129,6 +129,7 @@ export type PageEvent = { at?: number } & (
     args?: Record<string, unknown>
     error: string
   }
+  | { type: 'judge'; mode: string; reason: string; changed: boolean; error?: string }
   | { type: 'error'; message: string }
   | { type: 'done' }
 )
@@ -480,6 +481,30 @@ export class LiveRunReducer {
           },
       })
       if (this.run.status === 'waiting') this.run.status = 'running'
+      return
+    }
+
+    if (event.type === 'judge') {
+      // 判定必须看得见，但只在两件事发生时占一行：换了做法，或判不成。
+      // 判成“跟现在一样”什么都不说——那本来就不该打断对话。
+      if (event.error !== undefined) {
+        this.run.items.push({
+          kind: 'notice',
+          id: `${this.run.id}:judge:${this.textCount}:${this.run.items.length}`,
+          ts: at,
+          text: `这次没法先判断，先按现在的方式接着做。（原因：${event.error}）`,
+          tone: 'warning',
+        })
+        return
+      }
+      if (!event.changed) return
+      this.run.items.push({
+        kind: 'notice',
+        id: `${this.run.id}:judge:${this.textCount}:${this.run.items.length}`,
+        ts: at,
+        text: `换了做法：${event.reason}`,
+        tone: 'info',
+      })
       return
     }
 

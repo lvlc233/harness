@@ -15,7 +15,8 @@ export const DEFAULT_MODE_ID = 'react'
 /** 单次推理、只有模型能力的对话模式。 */
 export const CHAT_MODE: AgentMode = Object.freeze({
   id: 'chat',
-  description: 'Single inference with the model capability only; no tools are exposed.',
+  // description 是写给“该用哪种方式”的判定看的：只说什么时候该用我，不写我怎么跑。
+  description: 'Answer from what the model already knows, without touching the workspace: no file is read or written and no command runs. Choose it when the message only wants an answer, an explanation or a conversation.',
   prompt: 'You are a chat assistant. Answer directly from the conversation and your own knowledge. No tools are available in this mode.',
   capabilities: Object.freeze({
     model: Object.freeze({ required: true }),
@@ -26,7 +27,7 @@ export const CHAT_MODE: AgentMode = Object.freeze({
 /** 工具循环模式：模型能力必需，工具能力可选（槽位必须声明）。 */
 export const REACT_MODE: AgentMode = Object.freeze({
   id: 'react',
-  description: 'Tool loop: reason, call tools when needed, and continue until the model stops requesting tools.',
+  description: 'Work on the workspace itself: read files, change code, run commands, call tools, and keep going until the job is done. Choose it when the message asks for something to be found, changed, checked or executed.',
   prompt: 'Work step by step. Call tools when you need to inspect or change the workspace, then continue until the task is done.',
   capabilities: Object.freeze({
     model: Object.freeze({ required: true }),
@@ -38,7 +39,7 @@ export const REACT_MODE: AgentMode = Object.freeze({
 /** 计划后执行：先单次推理产出计划，再进入工具循环执行；计划只是阶段，不是会话策略。 */
 export const PLAN_EXECUTE_MODE: AgentMode = Object.freeze({
   id: 'plan-execute',
-  description: 'Sequence: one planning inference without tools, then a tool loop that executes the plan.',
+  description: 'Agree on a plan before doing the work: write out what will be done, wait to be approved, then carry it out with tools. Choose it when the job is large or risky enough that the plan itself should be seen first.',
   prompt: 'Plan before executing. The first phase is a single reasoning step without tools; the second phase runs the tool loop to carry out the plan.',
   capabilities: Object.freeze({
     model: Object.freeze({ required: true }),

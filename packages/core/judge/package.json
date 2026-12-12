@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/judge",
+  "description": "Deciding which agent mode takes a message: one forced tool call, one recordable verdict",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/llm": "*"
+  },
+  "devDependencies": {
+    "@new-harness/llm": "*"
+  }
+}

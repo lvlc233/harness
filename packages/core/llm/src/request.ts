@@ -99,6 +99,15 @@ export function assertValidRequest(request: ChatRequest, resolved = false): void
   if (request.reasoningEffort !== undefined && !isNonEmptyString(request.reasoningEffort)) {
     invalid('reasoningEffort must be a non-empty string')
   }
+  if (request.toolChoice !== undefined) {
+    if (typeof request.toolChoice !== 'object' || request.toolChoice === null ||
+      !isNonEmptyString(request.toolChoice.name)) {
+      invalid('toolChoice.name must be a non-empty string')
+    }
+    if (request.tools === undefined || !request.tools.some((tool) => tool.name === request.toolChoice?.name)) {
+      invalid('toolChoice must name a tool listed in tools')
+    }
+  }
   if (request.stop !== undefined && !isStopList(request.stop)) {
     invalid('stop must be a non-empty array of non-empty strings')
   }

@@ -9,6 +9,7 @@ import { createHarness } from '@new-harness/base'
 import { searchSessions } from '@new-harness/session-query'
 import type { ProviderFactory } from '@new-harness/llm'
 import { makeDistFixture } from './dist-fixture.ts'
+import { withJudgeStub } from './judge-stub.ts'
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url))
 const ALPHA_TITLE = 'Alpha needle notebook'
@@ -39,7 +40,7 @@ async function createHarnessSession(home: string, cwd: string, title: string, us
     cwd,
     title,
     route: { provider: 'v8-script', model: 'v8-script' },
-    llmFactory: factory,
+    llmFactory: withJudgeStub(factory),
     environment: false,
     instructions: false,
     skills: false,

@@ -18,6 +18,7 @@ import type { startWebHost } from '@new-harness/web'
 import type {} from '@new-harness/tasks'
 import type {} from '@new-harness/jobs'
 import { makeDistFixture } from './dist-fixture.ts'
+import { withJudgeStub } from './judge-stub.ts'
 
 type Harness = Awaited<ReturnType<typeof createHarness>>
 type ProviderFactory = NonNullable<HarnessOptions['llmFactory']>
@@ -207,7 +208,7 @@ test('task_start 在 approve=false 时保持 pending：无 job、无副作用、
       cwd,
       home,
       ...LIGHT_OPTIONS,
-      llmFactory: taskStartProvider(state),
+      llmFactory: withJudgeStub(taskStartProvider(state)),
       approve: () => false,
     })
     try {
@@ -252,7 +253,7 @@ test('task_start 在 approve=true 时 running→completed 并写出真实文件'
       cwd,
       home,
       ...LIGHT_OPTIONS,
-      llmFactory: taskStartProvider(state),
+      llmFactory: withJudgeStub(taskStartProvider(state)),
       approve: () => true,
     })
     try {
@@ -321,7 +322,7 @@ test('重启把 running 标成 interrupted 且不自动重跑；task_retry 后 a
       cwd,
       home,
       ...LIGHT_OPTIONS,
-      llmFactory: taskStartProvider(state),
+      llmFactory: withJudgeStub(taskStartProvider(state)),
       approve: () => true,
     })
     const sessionId = first.sessionId
@@ -347,7 +348,7 @@ test('重启把 running 标成 interrupted 且不自动重跑；task_retry 后 a
       home,
       sessionId,
       ...LIGHT_OPTIONS,
-      llmFactory: taskRetryProvider(taskId),
+      llmFactory: withJudgeStub(taskRetryProvider(taskId)),
       approve: () => true,
     })
     try {

@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import type { ProviderFactory } from '@new-harness/llm'
 import { startWebHost } from '../src/server.ts'
 import { makeDistFixture } from './dist-fixture.ts'
+import { withJudgeStub } from './judge-stub.ts'
 
 // 这些用例只测绑定与鉴权；产物用夹具，不依赖仓库里是否构建过 dist/。
 process.env.HARNESS_DIST = await makeDistFixture()
@@ -57,7 +58,7 @@ test('1) 非 loopback 绑定且没有 token 时启动失败', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-host-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-host-home-'))
   await assert.rejects(
-    () => startWebHost({ port: 0, host: '0.0.0.0', cwd, home, llmFactory: factory }),
+    () => startWebHost({ port: 0, host: '0.0.0.0', cwd, home, llmFactory: withJudgeStub(factory) }),
     /refusing to bind 0\.0\.0\.0 without a token/,
   )
 })
@@ -73,7 +74,7 @@ test('2) 非 loopback 绑定带 token 可以启动，页面仍要求 token', asy
     cwd,
     home,
     token: 'secret',
-    llmFactory: factory,
+    llmFactory: withJudgeStub(factory),
   })
   try {
     const port = Number(new URL(host.url).port)

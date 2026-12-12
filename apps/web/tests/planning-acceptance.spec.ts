@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { startWebHost } from '@new-harness/web'
 import { createHarness } from '@new-harness/base'
 import { forkSession, listSessions } from '@new-harness/session-persistence-jsonl'
+import { withJudgeStub } from './judge-stub.ts'
+import type { ProviderFactory } from '@new-harness/llm'
 
 // 验收口径只来自 README 与任务契约：
 // - apps/web/README.md：/api/session/plan、approval SSE、system prompt 多一段 plan policy、工具目录不变
@@ -173,7 +175,7 @@ async function launchHost(caseDirs: CaseDirs, llmFactory: unknown): Promise<Host
   const start = startWebHost as unknown as (options: Record<string, unknown>) => Promise<unknown>
   let raw: unknown
   try {
-    raw = await start({ cwd: caseDirs.cwd, home: caseDirs.home, port: 0, llmFactory })
+    raw = await start({ cwd: caseDirs.cwd, home: caseDirs.home, port: 0, llmFactory: withJudgeStub(llmFactory as ProviderFactory) })
   } catch (error) {
     if (previous === undefined) delete process.env.HARNESS_DIST
     else process.env.HARNESS_DIST = previous

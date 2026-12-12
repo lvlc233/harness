@@ -41,7 +41,8 @@ import { forkSession, listSessions, readSessionMeta, writeSessionMeta } from '@n
 import { readTrace } from '@new-harness/session-trace'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import { measureContext } from '@new-harness/llm-token-meter'
-import { configError, systemMessage, userMessage } from '@new-harness/llm'
+import { configError } from '@new-harness/llm'
+import { sessionModelJudge } from '@new-harness/judge'
 import type { LlmModelInfo, LlmProviderConfig } from '@new-harness/llm'
 import { BUILTIN_PROVIDER_IDS, loadProviderConfig } from '@new-harness/bundle-core'
 import type { LlmProviderProtocol } from '@new-harness/bundle-core'
@@ -851,7 +852,7 @@ const SELF_ITERATION_CONTEXT = [
   '你是 Harness 产品里的 agent。',
   '在本产品里，“自我修改/自我迭代/自我优化/改产品自己”不是直接修改当前正在运行的源码，也不是热更新当前进程。',
   '它的真实路径是：用 self_modify 工具创建候选 worktree；子 agent 只能在候选里改；构建 candidate；用户 preview 后 keep 或 cancel。当前进程继续使用已加载的版本，直到 supervisor 切换 release。',
-  '如果 self_modify 不可用（例如 chat 模式没有工具面），要明确说明当前模式没有工具，并建议切到 react；不要把“自我修改”等同于编辑仓库源码。',
+  '如果 self_modify 在本次运行里不可用，要直接说明当前方式没有这个工具、因此无法发起修改，不要假装已经改过；不要把“自我修改”等同于编辑仓库源码。',
 ].join('\n')
 
 export function webHarnessOptions(
@@ -1380,91 +1381,39 @@ async function saveLlmConfig(input: {
 }
 
 /**
- * 用当前会话的模型做一次模式路由：把一条用户消息（连同可选的最近对话）判给
- * 某个已定义的模式。
+ * 判一条用户消息该由哪个模式下一条接：调用判定层的那一次强制工具调用。
  *
- * 路由是一次真实的模型调用，不是关键词匹配；它不写会话记录，也不产生助手
- * 消息。候选集先按宿主能力过滤：当前 harness 挂不上工具面时，react 根本不进
- * 候选。模型回复里找不到候选集内的模式时直接报错，不默默回落。
+ * 判据只有一处：每个模式自己写的目录说明。这里不写“什么情况派给谁”的规则、
+ * 不做关键词短路、不解析自由文本——清单与答案形状都由判定层负责，失败抛出
+ * 带分类的错误，由调用方决定照常开工并写一行原因。
  *
- * 它只判模式。让状态上屏是 present 的事（模型在回复里发起），不在路由里，
- * 所以这里没有界面动作、动作表，也没有为了补 `ui` 字段的修复轮。
+ * 它只判模式。让状态上屏是 present 的事，不在判定里。
  * @param harness - 提供 LLM 与当前模型选择的 harness。
  * @param home - 数据根，模式文件所在目录。
  * @param message - 用户的新消息。
  * @param context - 客户端给的最近对话摘要；没有时只看新消息。
  * @returns 选中的模式与理由。
  */
-async function routeModeIntent(
+async function judgeModeIntent(
   harness: Harness,
   home: string,
   message: string,
   context?: string,
 ): Promise<ModeRouteResult> {
-  const modes = (await loadModes(home)).filter((mode) => canMountMode(harness, mode))
-  if (modes.length === 0) throw new Error('没有可路由的 Agent 模式')
-  // 产品自我迭代/改产品自己是明确需要工具面的动作；不让一次软路由把它判成闲聊。
-  // 只命中明确词，不把普通“自我介绍/优化解释”等误判成修改。
-  const selfIterationIntent = /自我修改|自我迭代|自我优化|改自己|改产品|改这个产品|改\s*harness\s*自己|改.*(标题|文案|界面)/i.test(message)
-  if (selfIterationIntent && modes.some((mode) => mode.id === 'react')) {
-    return { mode: 'react', reason: '自我迭代/改产品需要工具面；进入 react 后再决定候选与 keep' }
-  }
-  const list = modes.map((mode) => `- ${mode.id}${mode.description === undefined ? '' : `：${mode.description}`}`).join('\n')
-  const system = [
-    '你是 Harness 的路由器，只判这条消息该由哪个 Agent 模式接。',
-    '可路由的 Agent 模式：',
-    list,
-    '规则：',
-    '1. 普通聊天/问答/解释 → chat；需要读文件、改工作区、执行命令或调用工具 → react；需要先给计划再执行 → plan-execute；用户明确要求某个自定义模式，或意图与某模式描述相符 → 对应模式。',
-    '2. 只要消息在问或要求“自我修改/自我迭代/自我优化/改产品自己/改这个产品/harness 自己”，且 react 可用，就选 react；这是产品自我迭代入口，不要按普通聊天处理。',
-    '3. 只能输出一行 JSON，字段固定为 mode 与 reason；不要 markdown、不要解释。',
-    '示例：',
-    '{"mode":"chat","reason":"普通问候"}',
-    '{"mode":"react","reason":"需要读文件"}',
-  ].join('\n')
-  const content = context === undefined
-    ? `新消息：${message}`
-    : `最近对话：\n${context}\n\n新消息：${message}`
-  const selection = harness.modelSelection
-  const route = { provider: selection.provider, model: selection.model }
-  // 路由是一次分类，不是一次深思：模型声明了推理档位时按端点声明的顺序取最浅
-  // 的一档，预算只留「一行 JSON 加少量推理」。不压深度时，推理模型会把整份预算
-  // 花在推理上，正文为空、结束原因 length——那不是模型没能力，是请求问错了深度。
-  const lowest = harness.ctx.llm.resolveModel(route)?.reasoningEfforts?.[0]
-  const reply = await harness.ctx.llm.call({
-    route,
-    messages: [systemMessage(system), userMessage(content)],
-    maxTokens: 512,
-    temperature: 0,
-    ...(lowest === undefined ? {} : { reasoningEffort: lowest.id }),
+  const modes = await loadModes(home)
+  if (modes.length === 0) throw new Error('没有可判定的 Agent 模式')
+  const judge = sessionModelJudge({
+    llm: harness.ctx.llm,
+    route: () => ({ provider: harness.modelSelection.provider, model: harness.modelSelection.model }),
   })
-  const text = reply.text.trim()
-  if (text === '') {
-    const spent = reply.usage === undefined ? '' : `，输出 ${reply.usage.outputTokens} tokens`
-    throw new Error(
-      `模式路由没有拿到正文：${selection.model} 结束原因为 ${reply.finishReason}${spent}；换一个能给出内容的模型再发这条消息`,
-    )
-  }
-  const ids = modes.map((mode) => mode.id)
-  const json = text.match(/\{[\s\S]*\}/)
-  if (json === null) throw new Error(`模式路由没有返回 JSON（模型回复：${text.slice(0, 120)}）`)
-  let parsed: Record<string, unknown>
-  try {
-    parsed = JSON.parse(json[0]) as Record<string, unknown>
-  } catch {
-    throw new Error(`模式路由返回的 JSON 解析失败（模型回复：${text.slice(0, 120)}）`)
-  }
-  const selected = typeof parsed.mode === 'string' && ids.includes(parsed.mode) ? parsed.mode : undefined
-  if (selected === undefined) {
-    throw new Error(`模式路由没有给出已知模式（模型回复：${text.slice(0, 120)}）`)
-  }
-  const reason = typeof parsed.reason === 'string' && parsed.reason.trim() !== ''
-    ? parsed.reason.trim()
-    : undefined
-  return {
-    mode: selected,
-    ...(reason === undefined ? {} : { reason }),
-  }
+  const verdict = await judge.decide({
+    message,
+    ...(context === undefined
+      ? {}
+      : { recent: context.split('\n').map((line) => line.trim()).filter((line) => line !== '') }),
+    modes: modes.map((mode) => ({ id: mode.id, description: mode.description ?? '' })),
+  })
+  return { mode: verdict.mode, reason: verdict.reason }
 }
 
 /**
@@ -1633,9 +1582,17 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         }),
     }))
     // 入口显式 route 缺席时把 llm.json 的部署默认模型折进显式层：它和 CLI 的
-    // settings.json 默认同层，恢复会话时也以本次配置为准。没有 default 时原样
-    // 交给 profile 行与 createHarness 缺省。
-    const sourceRoute = source.route === undefined && deploymentDefault !== undefined
+    // settings.json 默认同层。没有 default 时原样交给 profile 行与 createHarness 缺省。
+    //
+    // 但已存在的会话在会话头里记着自己选的模型，那一次选择比“部署默认”更具体：
+    // 重建（换做法、恢复）时不能拿默认把它盖掉。否则换一次做法就把用户选的模型
+    // 换成默认那一台——看起来像“换做法顺带换了模型”，实际是缺省顶掉了选择。
+    // 所以只有新会话、或会话头里没记过模型时，才折入部署默认。
+    const carried = target.sessionId === undefined
+      ? undefined
+      : await readSessionMeta(dataHome, target.sessionId).catch(() => undefined)
+    const sessionOwnsModel = carried?.provider !== undefined && carried.model !== undefined
+    const sourceRoute = source.route === undefined && deploymentDefault !== undefined && !sessionOwnsModel
       ? { ...source, route: deploymentDefault }
       : source
     const harnessOptions = webHarnessOptions(resolvedProfile, sourceRoute, target, { cwd, home: dataHome })
@@ -1925,7 +1882,11 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     routeMode: async (sessionId, message, context) => {
       const harness = sessionHost.get(sessionId)
       if (harness === undefined) throw new Error(`session "${sessionId}" is not open`)
-      return await routeModeIntent(harness, dataHome, message, context)
+      // 用户亲手固定过做法就不再判：那是他明的选择，判一次只会把它改掉。
+      // 现状回给同一种做法，判定因此不产生“换了做法”这一行。
+      const meta = await readSessionMeta(dataHome, sessionId)
+      if (meta.pinnedMode !== undefined) return { mode: harness.mode.id }
+      return await judgeModeIntent(harness, dataHome, message, context)
     },
     clearSessions: async () => {
       // 先建好新的空会话，再释放旧 host 与删除旧记录；新会话不在待删列表里。

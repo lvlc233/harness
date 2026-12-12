@@ -162,6 +162,13 @@ export interface ChatRequest {
   readonly messages: readonly LlmMessage[]
   /** 可供模型调用的工具；省略表示纯文本调用。 */
   readonly tools?: readonly ToolSchema[]
+  /**
+   * 强制调用的工具名；省略表示由模型自行决定。
+   *
+   * 给出时必须是 `tools` 里存在的名字。它不是“建议”——协议层用强制选择表达，
+   * 模型没有“不调”这个选项。需要一次结构化答复又不想依赖自由文本解析时用它。
+   */
+  readonly toolChoice?: { readonly name: string }
   /** 输出 token 上限；给出时必须是正整数。 */
   readonly maxTokens?: number
   /** 采样温度；给出时必须在 [0,2] 内。 */
@@ -181,8 +188,7 @@ export interface ChatRequest {
 }
 
 /** provider 边界的完整请求：图片已解析，调用方不得直接构造。 */
-export interface ResolvedChatRequest extends Omit<ChatRequest, 'messages'> {
-  /** 对话消息；图片已由组装层解析成内联字节。 */
+export interface ResolvedChatRequest extends Omit<ChatRequest, 'messages'> {  /** 对话消息；图片已由组装层解析成内联字节。 */
   readonly messages: readonly ResolvedLlmMessage[]
 }
 

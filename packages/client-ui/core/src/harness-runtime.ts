@@ -1994,6 +1994,15 @@ function pageEventOf(name: string, payload: Record<string, unknown>, state: Stre
   }
   if (name === 'action') return actionEventOf(payload)
   if (name === 'action-failed') return actionFailedEventOf(payload)
+  if (name === 'judge') {
+    return {
+      type: 'judge',
+      mode: typeof payload.mode === 'string' ? payload.mode : '',
+      reason: typeof payload.reason === 'string' ? payload.reason : '',
+      changed: payload.changed === true,
+      ...(typeof payload.error === 'string' && payload.error !== '' ? { error: payload.error } : {}),
+    }
+  }
   if (name === 'error') {
     return {
       type: 'error',
