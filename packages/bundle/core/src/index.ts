@@ -47,6 +47,7 @@ export type {
   LoadedProviderConfig,
   LlmDeploymentDefault,
   LlmEndpointDeclaration,
+  LlmJudgeRoute,
   LlmProviderProtocol,
   LoadProviderConfigOptions,
 } from './llm-config.ts'

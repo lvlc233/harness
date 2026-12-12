@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/judge` answers one question: given a user message and the list of agent modes that exist, which mode should take it, and why. It owns no state, writes no record, and changes no session. A judge is one `decide(input, signal?)` call: a `ModeJudge` takes the message, the recent lines, and the full mode list — each mode as its own `id` and its own written description — sends exactly one model request, and returns a `JudgeVerdict` containing the chosen mode id, a one-line human reason, the encoding it came back in, and how long it took. The encoding is a forced tool call: the model may only answer by calling `decide_mode`, whose `mode` property is narrowed to the ids in the list, so a choice outside the list is rejected by the schema rather than parsed out of prose. There is no JSON extraction, no retry, no second format. Failures are one of four codes — `unavailable`, `timeout`, `unknown-mode`, `bad-shape` — carried by `JudgeError` with a message that is already fit to show a person. What the caller does with a failed verdict is the caller's decision; this package never picks a mode on its own.
+`@new-harness/judge` answers one question: given a user message and the list of agent modes that exist, which mode should take it, and why. It owns no state, writes no record, and changes no session. A judge is one `decide(input, signal?)` call: a `ModeJudge` takes the message, the recent lines, and the full mode list — each mode as its own `id` and its own written description — sends exactly one model request, and returns a `JudgeVerdict` containing the chosen mode id, a one-line human reason, the encoding it came back in, the provider / model that call actually hit, how long it took, and the token usage the provider reported. The encoding is a forced tool call: the model may only answer by calling `decide_mode`, whose `mode` property is narrowed to the ids in the list, so a choice outside the list is rejected by the schema rather than parsed out of prose. There is no JSON extraction, no retry, no second format. Failures are one of four codes — `unavailable`, `timeout`, `unknown-mode`, `bad-shape` — carried by `JudgeError` with a message that is already fit to show a person. What the caller does with a failed verdict is the caller's decision; this package never picks a mode on its own.
 
 ## Table of Contents
 
@@ -92,7 +92,7 @@ A system message: one sentence of task, the mode list verbatim (`- <id>：<descr
 
 ### Token impact
 
-Small and bounded: the mode list grows with the number of modes, not with the conversation. The output budget defaults to 512 because the answer is two short fields, and reasoning models spend part of it thinking. The judge's own usage is not reported anywhere — the verdict carries time, not tokens.
+Small and bounded: the mode list grows with the number of modes, not with the conversation. The output budget defaults to 512 because the answer is two short fields, and reasoning models spend part of it thinking. The verdict carries the judge's own `provider` / `model` and the reported usage, so a caller that switches the judge to another model can record which model judged; nothing in this package aggregates or prices it.
 
 ### KV Cache impact
 
@@ -113,7 +113,7 @@ These are properties of the current contract, not a backlog.
 - **The timeout is the whole call.** 8 seconds covers the model request, not queueing inside the caller.
 - **Cancellation is not translated.** An abort from the caller's signal surfaces as a provider failure, not as `timeout`; only the package's own timeout produces `timeout`.
 - **`reason` is not validated for content.** It is checked for being a non-empty string. Whether it is a useful sentence is not something this package can decide.
-- **No fallback judge.** When the session model cannot judge, the verdict fails; picking another judge is the caller's decision.
+- **No fallback judge.** When the configured model cannot judge, the verdict fails; picking another judge is the caller's decision. `route` is a function, so the caller can point it at a dedicated model (hostd reads `llm.json`'s `judge` for this) and change it between calls.
 
 <a id="dev-note"></a>
 ## Dev Note

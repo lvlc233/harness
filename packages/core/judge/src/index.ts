@@ -7,7 +7,7 @@
  *
  * @module @new-harness/judge
  */
-import type { LlmRegistry, ModelRoute, ToolSchema } from '@new-harness/llm'
+import type { LlmRegistry, LlmUsage, ModelRoute, ToolSchema } from '@new-harness/llm'
 import { systemMessage, userMessage } from '@new-harness/llm'
 
 /** 一个可选的工作方式：id 加它自己写的“什么时候该用我”。 */
@@ -39,8 +39,14 @@ export interface JudgeVerdict {
   readonly reason: string
   /** 这次结论是按哪种编码拿到的。 */
   readonly encoding: JudgeEncoding
+  /** 判定那次调用落到的 provider。 */
+  readonly provider: string
+  /** 判定那次调用使用的模型。 */
+  readonly model: string
   /** 这次判定花的时间，毫秒。 */
   readonly ms: number
+  /** provider 在终止事件里带回的 token 用量；没带时省略。 */
+  readonly usage?: LlmUsage
 }
 
 /** 判定失败的四个原因；没有第五种，也没有“再试一次”。 */
@@ -148,10 +154,7 @@ export function sessionModelJudge(options: SessionModelJudgeOptions): ModeJudge 
         if (timeout.aborted && signal?.aborted !== true) {
           throw new JudgeError('timeout', `判定超过 ${timeoutMs} 毫秒没回来`)
         }
-        throw new JudgeError(
-          'unavailable',
-          error instanceof Error ? error.message : String(error),
-        )
+        throw new JudgeError('unavailable', oneLine(error))
       }
       const call = reply.toolCalls.find((item) => item.name === DECIDE_TOOL)
       if (call === undefined) {
@@ -174,9 +177,31 @@ export function sessionModelJudge(options: SessionModelJudgeOptions): ModeJudge 
       const reason = typeof shape.reason === 'string' && shape.reason.trim() !== ''
         ? shape.reason.trim()
         : '判定者没有给理由'
-      return { mode: shape.mode, reason, encoding: 'tool', ms: Date.now() - started }
+      return {
+        mode: shape.mode,
+        reason,
+        encoding: 'tool',
+        provider: route.provider,
+        model: route.model,
+        ms: Date.now() - started,
+        ...(reply.usage === undefined ? {} : { usage: reply.usage }),
+      }
     },
   }
+}
+
+/**
+ * 把一次失败的调用压成一行能放到界面上的原因。
+ *
+ * 只留第一行、最多 200 字：provider 常把整份响应体塞进 `message`，界面要的是
+ * "为什么没判成"，不是一屏 JSON。原文仍然完整地留在宿主日志里，这里不复制第二份。
+ * @param error - 失败原因。
+ * @returns 单行文本。
+ */
+function oneLine(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error)
+  const line = text.split('\n')[0] ?? text
+  return line.length <= 200 ? line : `${line.slice(0, 200)}…`
 }
 
 /**

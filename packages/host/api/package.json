@@ -12,6 +12,7 @@
     "@new-harness/attachment": "*",
     "@new-harness/base": "*",
     "@new-harness/compaction": "*",
+    "@new-harness/record": "*",
     "@new-harness/session-projection": "*",
     "cordis": "^4.0.0-rc.13"
   },
@@ -21,6 +22,7 @@
     "@new-harness/base": "*",
     "@new-harness/compaction": "*",
     "@new-harness/llm": "*",
+    "@new-harness/record": "*",
     "@new-harness/session-projection": "*",
     "cordis": "^4.0.0-rc.13"
   }

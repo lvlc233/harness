@@ -607,9 +607,10 @@ test('13) 状态、模型与历史端点', async () => {
     assert.equal(after.turns[0]?.reply, 'hello web')
     assert.equal(after.turns[0]?.outcome, 'completed')
     // 历史带整轮事件切片：页面重连后能重放文本，而不是只有 input/reply 摘要。
+    // `mode/decided` 紧跟在 `turn/start` 后面：判定不论成败都记在这条 record 上。
     const historyTypes = (after.turns[0]?.events ?? []).map((event) => event.type)
-    assert.deepEqual(historyTypes, ['turn/start', 'user/message', 'step/start', 'request/header',
-      'assistant/attempt', 'assistant/message', 'step/end', 'turn/end'])
+    assert.deepEqual(historyTypes, ['turn/start', 'mode/decided', 'user/message', 'step/start',
+      'request/header', 'assistant/attempt', 'assistant/message', 'step/end', 'turn/end'])
   } finally {
     await host.close()
   }

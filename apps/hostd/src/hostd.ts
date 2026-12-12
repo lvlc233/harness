@@ -46,7 +46,7 @@ import { sessionModelJudge } from '@new-harness/judge'
 import type { LlmModelInfo, LlmProviderConfig } from '@new-harness/llm'
 import { BUILTIN_PROVIDER_IDS, loadProviderConfig } from '@new-harness/bundle-core'
 import type { LlmProviderProtocol } from '@new-harness/bundle-core'
-import type { LlmDeploymentDefault } from '@new-harness/bundle-core'
+import type { LlmDeploymentDefault, LlmJudgeRoute } from '@new-harness/bundle-core'
 import { writeFileAtomic } from '@new-harness/atomic-write'
 import type { RecordEvent } from '@new-harness/record'
 
@@ -1062,7 +1062,7 @@ function canMountMode(harness: Harness, mode: AgentMode): boolean {
 /** 宿主用到的 LLM 注册表类型。 */
 type LlmService = Harness['ctx']['llm']
 
-/** `<home>/llm.json` 的当前格式：一条 provider 一个条目，条目里是已校验的字段；顶层可选部署默认模型。 */
+/** `<home>/llm.json` 的当前格式：一条 provider 一个条目，条目里是已校验的字段；顶层可选部署默认模型与判定者模型。 */
 interface LlmConfigDocument {
   /** 格式版本；写回时固定为当前版本。 */
   readonly schemaVersion: 1
@@ -1070,6 +1070,8 @@ interface LlmConfigDocument {
   readonly providers: Record<string, LlmProviderRecord>
   /** 部署默认模型；文件里没写或写坏时不出现。 */
   readonly default?: LlmDeploymentDefault
+  /** 判定者专用的模型路由；文件里没写或写坏时不出现。 */
+  readonly judge?: LlmJudgeRoute
 }
 
 /**
@@ -1262,6 +1264,7 @@ async function readLlmConfigDocument(home: string): Promise<LlmConfigDocument> {
       }),
     ),
     ...(loaded.default === undefined ? {} : { default: loaded.default }),
+    ...(loaded.judge === undefined ? {} : { judge: loaded.judge }),
   }
 }
 
@@ -1356,6 +1359,8 @@ async function saveLlmConfig(input: {
     schemaVersion: 1,
     providers,
     ...(nextDefault === undefined ? {} : { default: nextDefault }),
+    // 判定者路由不在这个端点里改；读-改-写必须原样带回，否则保存一次 provider 就把它删掉。
+    ...(document.judge === undefined ? {} : { judge: document.judge }),
   })
   if (input.update.provider !== undefined) {
     const applied = input.llm.configure(
@@ -1402,9 +1407,21 @@ async function judgeModeIntent(
 ): Promise<ModeRouteResult> {
   const modes = await loadModes(home)
   if (modes.length === 0) throw new Error('没有可判定的 Agent 模式')
+  // 判定者有自己的模型就用它：判一句话不值得动主模型，主模型正在限流时也不该
+  // 连判定一起卡住。每次现读文件，改 `judge` 行不用重启；没配就复用会话当前模型。
+  const configured = (await readLlmConfigDocument(home)).judge
+  if (
+    configured !== undefined
+    && harness.ctx.llm.listProviders().every((provider) => provider.id !== configured.provider)
+  ) {
+    throw new Error(`判定者配置的 provider "${configured.provider}" 没有挂载`)
+  }
   const judge = sessionModelJudge({
     llm: harness.ctx.llm,
-    route: () => ({ provider: harness.modelSelection.provider, model: harness.modelSelection.model }),
+    route: () => configured ?? ({
+      provider: harness.modelSelection.provider,
+      model: harness.modelSelection.model,
+    }),
   })
   const verdict = await judge.decide({
     message,
@@ -1413,7 +1430,14 @@ async function judgeModeIntent(
       : { recent: context.split('\n').map((line) => line.trim()).filter((line) => line !== '') }),
     modes: modes.map((mode) => ({ id: mode.id, description: mode.description ?? '' })),
   })
-  return { mode: verdict.mode, reason: verdict.reason }
+  return {
+    mode: verdict.mode,
+    ...(verdict.reason === undefined ? {} : { reason: verdict.reason }),
+    provider: verdict.provider,
+    model: verdict.model,
+    ms: verdict.ms,
+    ...(verdict.usage === undefined ? {} : { usage: verdict.usage }),
+  }
 }
 
 /**
@@ -1883,9 +1907,9 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       const harness = sessionHost.get(sessionId)
       if (harness === undefined) throw new Error(`session "${sessionId}" is not open`)
       // 用户亲手固定过做法就不再判：那是他明的选择，判一次只会把它改掉。
-      // 现状回给同一种做法，判定因此不产生“换了做法”这一行。
+      // 没有判定，因此这一轮也不留判定行。
       const meta = await readSessionMeta(dataHome, sessionId)
-      if (meta.pinnedMode !== undefined) return { mode: harness.mode.id }
+      if (meta.pinnedMode !== undefined) return undefined
       return await judgeModeIntent(harness, dataHome, message, context)
     },
     clearSessions: async () => {

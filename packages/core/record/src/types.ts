@@ -135,10 +135,55 @@ export interface TokenUsage {
   readonly outputTokens: number
 }
 
+/**
+ * 一轮为什么由这种方式接：判定给了谁、谁实际开工、判定本身用了哪个模型。
+ *
+ * 只记这一轮开始时的那一次判定，不记之后的换方式请求。`mode` 是判定给的方式，
+ * 判定失败时省略；`active` 是这一轮实际开工的方式；`switchedFrom` 在真的换过
+ * 方式时给出换之前那一个——「换没换」看它有没有，不靠比较 `mode` 与 `active`：
+ * 判成当前这种方式是没换，判成别的方式并换过去之后两个字段恰好相等。
+ * `provider` / `model` 是判定那次调用真正落到的地方；判定复用会话模型时它们与
+ * 这一轮的 `request/header` 相同，判定者配了别的模型时不同。判定在发出请求前
+ * 就失败（配置的 provider 不存在）时这两个字段省略：那时没有调用，也就没有落点。
+ *
+ * `error` 表示这一轮没能按判定开工，有两种：判定本身失败（`mode` 省略），
+ * 以及判定成了但换方式失败（`mode` 保留、`active` 是没换成的那个方式）。
+ */
+export interface ModeDecisionData {
+  /** 判定给的方式 id；判定失败时省略。 */
+  readonly mode?: string
+  /** 这一轮实际开工的方式 id。 */
+  readonly active: string
+  /** 这一轮开工前换过方式的话，换之前的方式 id；没换时省略。 */
+  readonly switchedFrom?: string
+  /** 判定那次调用使用的 provider；判定未发出请求时省略。 */
+  readonly provider?: string
+  /** 判定那次调用使用的模型；判定未发出请求时省略。 */
+  readonly model?: string
+  /** 判定者给的一句人话理由；判定失败或没给理由时省略。 */
+  readonly reason?: string
+  /** 判定从开始到拿到结论的毫秒数；判定失败时省略。 */
+  readonly ms?: number
+  /** 判定那次调用报告的 token 用量；没带时省略。 */
+  readonly usage?: TokenUsage
+  /** 这一轮没能按判定开工的原因文本；按判定开工时省略。 */
+  readonly error?: string
+}
+
+/**
+ * 调用方放进 `AgentInput.metadata` 的键：本轮判定。
+ *
+ * loop 读到它才在 `turn/start` 之后写一条 `mode/decided`；没有这个键的轮（排队
+ * 执行、steering 注入、子代理）不写。agent 层原样透传，不解释。
+ */
+export const MODE_DECISION_KEY = 'mode-decision'
+
 /** 日志 event 类型的可合并扩展表。 */
 export interface RecordEventMap {
   /** 一轮开始；`input` 是触发这一轮的用户输入。 */
   'turn/start': { input: string; source?: string }
+  /** 这一轮的判定事实；见 {@link ModeDecisionData}。 */
+  'mode/decided': ModeDecisionData
   /** 一轮结束；记录步数与结果。 */
   'turn/end': { steps: number; outcome: 'completed' | 'failed' | 'cancelled' }
   /** 一步开始；`index` 从 1 开始。 */

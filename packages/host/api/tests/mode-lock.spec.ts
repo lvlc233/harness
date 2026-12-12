@@ -148,7 +148,7 @@ test('mode/route 按 x-session-id 选会话，不切到宿主 active；无 heade
     },
     routeMode: async (sessionId) => {
       switched.push(`route:${sessionId}`)
-      return { mode: 'chat' }
+      return { mode: 'chat', provider: 'test', model: 'test-model', ms: 1 }
     },
   })
   try {

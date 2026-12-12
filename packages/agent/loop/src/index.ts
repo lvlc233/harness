@@ -26,8 +26,8 @@ import type {
   InboxEntry,
 } from '@new-harness/agent'
 import type { ImageAttachmentRef } from '@new-harness/attachment'
-import type { CallId, MessageBlock, Record as RecordLog, RecordId } from '@new-harness/record'
-import { repairDanglingToolCalls } from '@new-harness/record'
+import type { CallId, MessageBlock, ModeDecisionData, Record as RecordLog, RecordId, TokenUsage } from '@new-harness/record'
+import { MODE_DECISION_KEY, repairDanglingToolCalls } from '@new-harness/record'
 import { LlmError } from '@new-harness/llm'
 import { ActionSplitter } from '@new-harness/action'
 import type { ActionPayload } from '@new-harness/action'
@@ -669,6 +669,10 @@ class LoopDriver implements AgentDriver {
       input: entry.content,
       ...(entry.source === undefined ? {} : { source: entry.source }),
     })
+    // 这一轮怎么接的：判定随输入一起到达，写在轮开始之后、用户消息之前。
+    // 没有判定的轮（排队执行、steering、子代理）不写这条事件。
+    const decision = decisionOf(entry.metadata)
+    if (decision !== undefined) record.append('mode/decided', decision)
     // 轮序号从 record 数：resume 后同一个 record 里已有更早的 turn，驱动实例自己
     // 的计数器不能当轮序号用。
     this.#turnNumber = 0
@@ -1180,6 +1184,99 @@ class LoopDriver implements AgentDriver {
       finishReason,
     }
   }
+}
+
+/**
+ * 从入队元数据里读本轮判定。
+ *
+ * 形状是调用方的契约：字段缺失或类型不对直接抛错，不补一条假判定，也不把
+ * 判不出来的那一轮写成「没判定」。
+ * @param metadata - 入队条目的不透明元数据。
+ * @returns 判定事实；没有 {@link MODE_DECISION_KEY} 时为 undefined。
+ */
+function decisionOf(metadata: Readonly<Record<string, unknown>> | undefined): ModeDecisionData | undefined {
+  const raw = metadata?.[MODE_DECISION_KEY]
+  if (raw === undefined) return undefined
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`${MODE_DECISION_KEY} metadata must be an object`)
+  }
+  const value = raw as Record<string, unknown>
+  /**
+   * 取一个必填的字符串字段。
+   * @param key - 字段名。
+   * @returns 该字段。
+   */
+  const required = (key: string): string => {
+    const field = value[key]
+    if (typeof field !== 'string' || field === '') {
+      throw new Error(`${MODE_DECISION_KEY}.${key} must be a non-empty string`)
+    }
+    return field
+  }
+  /**
+   * 取一个可选的字符串字段。
+   * @param key - 字段名。
+   * @returns 该字段；没写时为 undefined。
+   */
+  const optional = (key: string): string | undefined => value[key] === undefined ? undefined : required(key)
+  const mode = optional('mode')
+  const error = optional('error')
+  if (mode === undefined && error === undefined) {
+    throw new Error(`${MODE_DECISION_KEY} needs either a mode or an error`)
+  }
+  const provider = optional('provider')
+  const model = optional('model')
+  if ((provider === undefined) !== (model === undefined)) {
+    throw new Error(`${MODE_DECISION_KEY} carries provider and model together`)
+  }
+  const ms = value.ms
+  if (ms !== undefined && (typeof ms !== 'number' || !Number.isInteger(ms) || ms < 0)) {
+    throw new Error(`${MODE_DECISION_KEY}.ms must be a non-negative integer when present`)
+  }
+  const reason = optional('reason')
+  const usage = usageOf(value.usage)
+  const active = required('active')
+  const switchedFrom = optional('switchedFrom')
+  if (switchedFrom !== undefined && switchedFrom === active) {
+    throw new Error(`${MODE_DECISION_KEY}.switchedFrom must differ from the mode that is running`)
+  }
+  return {
+    ...(mode === undefined ? {} : { mode }),
+    active,
+    ...(switchedFrom === undefined ? {} : { switchedFrom }),
+    ...(provider === undefined ? {} : { provider }),
+    ...(model === undefined ? {} : { model }),
+    ...(reason === undefined ? {} : { reason }),
+    ...(ms === undefined ? {} : { ms }),
+    ...(usage === undefined ? {} : { usage }),
+    ...(error === undefined ? {} : { error }),
+  }
+}
+
+/**
+ * 读判定那次调用的 token 用量。
+ * @param raw - 元数据里的 `usage` 字段。
+ * @returns 用量；没写时为 undefined。
+ */
+function usageOf(raw: unknown): TokenUsage | undefined {
+  if (raw === undefined) return undefined
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`${MODE_DECISION_KEY}.usage must be an object`)
+  }
+  const value = raw as Record<string, unknown>
+  /**
+   * 取一个非负整数计数字段。
+   * @param key - 字段名。
+   * @returns 该计数。
+   */
+  const tokens = (key: string): number => {
+    const field = value[key]
+    if (typeof field !== 'number' || !Number.isInteger(field) || field < 0) {
+      throw new Error(`${MODE_DECISION_KEY}.usage.${key} must be a non-negative integer`)
+    }
+    return field
+  }
+  return { inputTokens: tokens('inputTokens'), outputTokens: tokens('outputTokens') }
 }
 
 /**

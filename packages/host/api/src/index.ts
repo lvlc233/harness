@@ -16,6 +16,8 @@ import type { SessionBudget } from '@new-harness/base'
 import { CompactionError } from '@new-harness/compaction'
 import type { CompactionErrorCode } from '@new-harness/compaction'
 import { projectTurns } from '@new-harness/session-projection'
+import { MODE_DECISION_KEY } from '@new-harness/record'
+import type { ModeDecisionData } from '@new-harness/record'
 import type { ApprovalBroker } from './approval.ts'
 import { isLoopbackHostHeader, isSameOriginRequest, isStateChangingMethod } from './origin.ts'
 
@@ -954,6 +956,14 @@ export interface ModeRouteResult {
   readonly mode: string
   /** 模型给的一句话理由。 */
   readonly reason?: string
+  /** 判定那次调用落到的 provider。 */
+  readonly provider: string
+  /** 判定那次调用使用的模型。 */
+  readonly model: string
+  /** 判定从开始到拿到结论的毫秒数。 */
+  readonly ms: number
+  /** provider 在终止事件里带回的 token 用量；没带时省略。 */
+  readonly usage?: { readonly inputTokens: number; readonly outputTokens: number }
 }
 
 /** `createHarnessApi()` 的选项。 */export interface HarnessApiOptions {
@@ -1039,13 +1049,15 @@ export interface ModeRouteResult {
    *
    * 路由是模型判定，不是关键词分配。`context` 是客户端给的一小段最近对话，
    * 让“开启辩论模式”这类依赖上下文的意图能被理解；没有上下文时只看这条消息。
-   * 它只回答模式：让状态上屏是 present 的事，不在路由里。
+   * 它只回答模式：让状态上屏是 present 的事，不在路由里。返回 `undefined`
+   * 表示这次没有判定（例如会话已经被用户固定到某个方式）：既不改方式，也不
+   * 在记录里留一行判定。
    */
   readonly routeMode?: (
     sessionId: string,
     message: string,
     context?: string,
-  ) => Promise<ModeRouteResult>
+  ) => Promise<ModeRouteResult | undefined>
   /**
    * 清空全部已保存会话；提供时启用 `DELETE /api/sessions`。
    *
@@ -1348,23 +1360,22 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
 
     if (process.env.DEBUG_CHAT === '1') process.stderr.write('chat:body-parsed\\n')
     // 判定在锁外做一次模型调用，只读快照、不碰会话状态。判不成不阻断发送：
-    // 照当前方式开工，旁边一行写真实原因。判定只产出建议，“换”发生在下面的
-    // 锁内，且只有一次。
-    let verdict: { mode: string; reason?: string; failure?: string; changed?: boolean } | undefined
+    // 照当前方式开工，一行写真实原因。判定只产出建议，“换”发生在下面的锁内，
+    // 且只有一次。判定结果随消息一起进 agent，由 loop 写在 `turn/start` 之后，
+    // 所以刷新后它仍在这一轮的记录里。
+    let verdict: ModeRouteResult | undefined
+    let verdictError: string | undefined
     if (options.routeMode !== undefined) {
       try {
-        const judged = await options.routeMode(requestedId, message)
-        verdict = {
-          mode: judged.mode,
-          ...(judged.reason === undefined ? {} : { reason: judged.reason }),
-        }
+        verdict = await options.routeMode(requestedId, message)
       } catch (error) {
-        verdict = { mode: '', failure: error instanceof Error ? error.message : String(error) }
+        verdictError = error instanceof Error ? error.message : String(error)
       }
     }
     let active: Harness
+    let decision: ModeDecisionData | undefined
     try {
-      active = await withSessionLock(requestedId, async () => {
+      const locked = await withSessionLock(requestedId, async () => {
         // 锁内重新解析：模式切换可能刚把会话替换成新 harness。
         const current = harnessForRequest(request, url)
         if (current === undefined) throw new Error('session not open')
@@ -1375,28 +1386,46 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           )
         }
         let target = current
+        const before = current.mode.id
+        let failure = verdictError
         if (
           verdict !== undefined
-          && verdict.failure === undefined
-          && verdict.mode !== current.mode.id
           && options.switchMode !== undefined
+          && verdict.mode !== current.mode.id
         ) {
           try {
             // 判成要换：换只在锁内、且此刻没有正在跑的回合。
             await options.switchMode(current.sessionId, verdict.mode, { pin: false })
-            verdict.changed = true
             target = harnessForRequest(request, url) ?? current
           } catch (error) {
             // 判成但换不成：停在原方式照常开工，行里写换失败的真原因。
-            verdict = {
-              mode: current.mode.id,
-              failure: `换了做法但没成功（${error instanceof Error ? error.message : String(error)}）`,
-            }
+            failure = `换了做法但没成功（${error instanceof Error ? error.message : String(error)}）`
           }
         }
         busySessions.add(target.sessionId)
-        return target
+        // 这一轮的判定事实：与写进记录、发给客户端的都是同一份数据。判定返回
+        // 空（固定了方式）或根本没有判定入口时，这一轮不留判定行。
+        const decided: ModeDecisionData | undefined = verdict === undefined && verdictError === undefined
+          ? undefined
+          : {
+            ...(verdict === undefined ? {} : { mode: verdict.mode }),
+            active: target.mode.id,
+            ...(target.mode.id === before ? {} : { switchedFrom: before }),
+            ...(verdict === undefined
+              ? {}
+              : {
+                provider: verdict.provider,
+                model: verdict.model,
+                ...(verdict.usage === undefined ? {} : { usage: verdict.usage }),
+              }),
+            ...(verdict?.reason === undefined ? {} : { reason: verdict.reason }),
+            ...(verdict === undefined ? {} : { ms: verdict.ms }),
+            ...(failure === undefined ? {} : { error: failure }),
+          }
+        return { target, decided }
       })
+      active = locked.target
+      decision = locked.decided
     } catch (error) {
       if (error instanceof SessionBusyError) {
         json(response, 409, { error: error.message })
@@ -1417,16 +1446,9 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     })
     // SSE 头先发出去：客户端在首块输出前就知道这一轮已被接受，而不是等模型。
     response.flushHeaders()
-    // 判定是一行可读的事实：选了谁、为什么、或者是哪一类失败。换不换都写，
-    // 界面据此显示“换了做法”或“这次没法先判断”；没有判定时什么也不发。
-    if (verdict !== undefined) {
-      sse(response, 'judge', {
-        mode: verdict.mode,
-        reason: verdict.reason ?? '',
-        changed: verdict.changed === true,
-        ...(verdict.failure === undefined ? {} : { error: verdict.failure }),
-      })
-    }
+    // 判定是一行可读的事实：选了谁、谁在开工、为什么，或者是哪一类失败。
+    // 它与写进记录的同名事件是同一份数据，客户端用同一个解析路径。
+    if (decision !== undefined) sse(response, 'judge', decision)
     const disposers: Array<() => void> = []
     let finished = false
     const onClose = (): void => {
@@ -1504,7 +1526,11 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       if (!finished) sse(response, 'error', { message: error instanceof Error ? error.message : String(error) })
     }))
 
-    active.agent.send({ content: message, ...(blocks === undefined ? {} : { blocks }) })
+    active.agent.send({
+      content: message,
+      ...(blocks === undefined ? {} : { blocks }),
+      ...(decision === undefined ? {} : { metadata: { [MODE_DECISION_KEY]: decision } }),
+    })
     try {
       await active.agent.whenIdle()
     } catch (error) {
@@ -1927,6 +1953,11 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
               routedHarness.sessionId,
               async () => await options.routeMode!(routedHarness.sessionId, message, context),
             )
+            if (routed === undefined) {
+              // 固定了方式就没有判定；当前方式由 `/api/session` 说，不在这里重复。
+              json(response, 409, { error: 'session mode is pinned; this message was not routed' })
+              return
+            }
             if (typeof routed.mode !== 'string' || routed.mode.trim() === '') {
               json(response, 500, { error: 'mode router returned an empty mode' })
               return

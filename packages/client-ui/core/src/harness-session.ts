@@ -129,7 +129,19 @@ export type PageEvent = { at?: number } & (
     args?: Record<string, unknown>
     error: string
   }
-  | { type: 'judge'; mode: string; reason: string; changed: boolean; error?: string }
+  | {
+    type: 'judge'
+    /** 判定给的方式；判定失败时省略。 */
+    mode?: string
+    /** 这一轮实际开工的方式。 */
+    active: string
+    /** 换过方式的话，换之前的方式；没换时省略。 */
+    switchedFrom?: string
+    /** 判定者给的一句人话理由；失败时省略。 */
+    reason?: string
+    /** 这一轮没能按判定开工的原因；正常开工时省略。 */
+    error?: string
+  }
   | { type: 'error'; message: string }
   | { type: 'done' }
 )
@@ -485,24 +497,27 @@ export class LiveRunReducer {
     }
 
     if (event.type === 'judge') {
-      // 判定必须看得见，但只在两件事发生时占一行：换了做法，或判不成。
+      // 判定必须看得见，但只在两件事发生时占一行：没按判定开工，或换了做法。
       // 判成“跟现在一样”什么都不说——那本来就不该打断对话。
       if (event.error !== undefined) {
+        const text = event.mode === undefined
+          ? `这次没法先判断，先按现在的方式接着做。（原因：${event.error}）`
+          : `判成 ${event.mode}，但没换过去，先按现在的方式接着做。（原因：${event.error}）`
         this.run.items.push({
           kind: 'notice',
           id: `${this.run.id}:judge:${this.textCount}:${this.run.items.length}`,
           ts: at,
-          text: `这次没法先判断，先按现在的方式接着做。（原因：${event.error}）`,
+          text,
           tone: 'warning',
         })
         return
       }
-      if (!event.changed) return
+      if (event.switchedFrom === undefined) return
       this.run.items.push({
         kind: 'notice',
         id: `${this.run.id}:judge:${this.textCount}:${this.run.items.length}`,
         ts: at,
-        text: `换了做法：${event.reason}`,
+        text: `换了做法：${event.reason ?? event.mode ?? event.active}`,
         tone: 'info',
       })
       return
@@ -889,6 +904,56 @@ export function actionFailedEventOf(data: Record<string, unknown> | undefined): 
 }
 
 /**
+ * 把一条判定（实时 SSE 的 `judge` 帧或记录里的 `mode/decided` 事件）收成页面事件。
+ *
+ * 两路输入是同一份数据：形状当场校验，缺字段或取值不认识就报错，不画一行假的
+ * 判定。`mode` 与 `active` 的关系留给归约器解释——它才决定这行说不说、说什么。
+ * @param payload - 判定数据。
+ * @returns 页面侧的 judge 事件。
+ */
+export function judgeEventOf(payload: unknown): PageEvent {
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('judge event must be an object')
+  }
+  const data = payload as Record<string, unknown>
+  const active = data.active
+  if (typeof active !== 'string' || active === '') {
+    throw new Error('judge event needs the mode that is actually running')
+  }
+  /**
+   * 取一个可选的字符串字段。
+   * @param key - 字段名。
+   * @returns 该字段；没写时为 undefined。
+   */
+  const optional = (key: string): string | undefined => {
+    const field = data[key]
+    if (field === undefined) return undefined
+    if (typeof field !== 'string' || field === '') {
+      throw new Error(`judge event ${key} must be a non-empty string when present`)
+    }
+    return field
+  }
+  const mode = optional('mode')
+  const reason = optional('reason')
+  const error = optional('error')
+  const switchedFrom = optional('switchedFrom')
+  if (mode === undefined && error === undefined) {
+    throw new Error('judge event needs either a mode or an error')
+  }
+  if (switchedFrom !== undefined && switchedFrom === active) {
+    throw new Error('judge event switchedFrom must differ from the mode that is running')
+  }
+  return {
+    type: 'judge',
+    ...(mode === undefined ? {} : { mode }),
+    active,
+    ...(switchedFrom === undefined ? {} : { switchedFrom }),
+    ...(reason === undefined ? {} : { reason }),
+    ...(error === undefined ? {} : { error }),
+  }
+}
+
+/**
  * 把一轮的原始 record 事件翻译成页面事件，顺序与实时 SSE 一致：文本、这一条
  * assistant 请求的工具调用，然后是配对的 `tool/result`。
  *
@@ -896,7 +961,8 @@ export function actionFailedEventOf(data: Record<string, unknown> | undefined): 
  * 输入文本与状态由调用方从摘要取。`assistant/attempt` 只在“这一步没有成功调用”
  * 时给一条 error 通知——重试或 fallback 已经在同一步恢复时，前面失败的 attempt
  * 不该变成一张错误卡；用户自己取消的尝试也不是错误，状态由轮次结果表达。
- * present 的接受写一条记录行，拒绝写一条可见的失败。
+ * present 的接受写一条记录行，拒绝写一条可见的失败。`mode/decided` 与实时
+ * `judge` 帧走同一个解析，所以刷新前后那一行是同一条。
  * @param turn - 历史轮次。
  * @returns 页面事件；老会话没有 events 时是空数组。
  */
@@ -948,6 +1014,10 @@ export function pageEventsFromTurn(turn: HistoryTurn): PageEvent[] {
     }
     if (event.type === 'present/action') {
       emit(presentEventOf(data))
+      continue
+    }
+    if (event.type === 'mode/decided') {
+      emit(judgeEventOf(data))
       continue
     }
     if (event.type === 'present/failed') {
