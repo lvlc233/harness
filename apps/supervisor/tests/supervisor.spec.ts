@@ -269,6 +269,22 @@ test('bootstrap writes the home identity and refuses a second world pointer', as
   )
 })
 
+test('boot keeps the source commit on the world pointer', async () => {
+  const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-commit')
+  const repo = await makeRepo()
+  const world = await makeArtifact(releaseRoot, 'world-commit', 'ok')
+  const sourceCommit = 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00'
+  await bootstrapSupervisor({ home, from: world, releaseRoot, sourceCommit })
+  const booted = await launch({ home, releaseRoot, candidateRoot, repo })
+  try {
+    // 启动会按 artifact 字节重写世界指针；来源提交不是字节里的东西，必须原样留着。
+    assert.equal((await readSupervisorState(home))?.current?.sourceCommit, sourceCommit)
+  } finally {
+    await booted.supervisor.shutdown()
+  }
+  assert.equal((await readSupervisorState(home))?.current?.sourceCommit, sourceCommit)
+})
+
 test('world candidate runs on an empty scratch home; keep switches the artifact only; rollback returns the previous release', async () => {
   const { home, releaseRoot, candidateRoot } = await makeDirs('supervisor-a')
   const repo = await makeRepo()

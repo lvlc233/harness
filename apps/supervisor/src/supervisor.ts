@@ -576,7 +576,10 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
         `release content at ${world.directory} changed (state says ${world.releaseId.slice(0, 8)}, disk is ${current.releaseId.slice(0, 8)}); refusing to serve a different world`,
       )
     }
-    return current
+    // 内容身份没变，来源提交也还是那个：`describeRelease()` 只读 artifact 的字节，
+    // 它不知道这份内容来自哪个提交。丢掉它会让重启一次就失去 self-modify 的源码
+    // 对齐依据与 rollback 的回退提交。
+    return world.sourceCommit === undefined ? current : { ...current, sourceCommit: world.sourceCommit }
   }
 
   /**
