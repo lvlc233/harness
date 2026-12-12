@@ -10,9 +10,9 @@
   脚本不点浏览器、不截图、不读写仓库 .harness，也不碰 4173/4175/4178 上的实例。
   端口、目录、超时都在下面常量里；任何等待都有明确超时，超时即 FAIL。
 
-  首个 release artifact 在临时 home 里组装：壳复制仓库已构建的 apps/studio/dist，
-  hostd launcher 用仓库里的 tsx 装载 apps/hostd/src/bin.ts。产品没有从源码生成
-  首个 artifact 的入口，这一步只是本脚本的校验前置输入。
+  首个 release artifact 由产品自己的 bootstrap --from-repo 从仓库组装：hostd 与
+  packages 按源码复制，壳取仓库已构建的 apps/studio/dist，schema 由产品写出。
+  脚本不再自带一份组装配方。
 
   临时目录里有一个指向仓库 node_modules 的 junction，清理必须用
   apps/supervisor/src/links.ts 的 removeLinkedTree；递归 Remove-Item 会顺着
@@ -30,8 +30,6 @@ $TempHome = Join-Path $TmpRoot 'home'
 $EmptyHome = Join-Path $TmpRoot 'empty-home'
 $CandidateRoot = Join-Path $TmpRoot 'candidates'
 $ReleaseRoot = Join-Path $TempHome 'releases'
-$ArtifactDir = Join-Path $ReleaseRoot 'verify-world'
-$ArtifactShell = Join-Path $ArtifactDir 'shell'
 $ShellSource = Join-Path $Repo 'apps\studio\dist'
 $Tsx = Join-Path $Repo 'node_modules\.bin\tsx.cmd'
 $NodeModules = Join-Path $Repo 'node_modules'
@@ -321,75 +319,6 @@ function Write-LogPaths {
   Write-Host "日志目录：$TmpRoot"
 }
 
-# ------------------------------ 前置输入 ------------------------------
-
-function New-ReleaseArtifact {
-  <#
-    在临时 home 的 release 根里组装一份可 boot 的 artifact：
-    壳 = 仓库已构建的 studio dist；hostd = 用仓库 tsx 装载仓库 hostd 源码的 launcher；
-    node_modules = 指向仓库 node_modules 的 junction（和真实 artifact 的解析层同形）。
-  #>
-  $indexPath = Join-Path $ShellSource 'index.html'
-  if (-not (Test-Path -LiteralPath $indexPath)) {
-    throw "壳产物缺失：$indexPath；先 npm run build:studio 生成 Studio 壳"
-  }
-  $indexHtml = Get-Content -LiteralPath $indexPath -Raw
-  if ($indexHtml -notmatch [regex]::Escape($ShellMarker)) {
-    throw "壳产物 $indexPath 里没有标记 $ShellMarker；以实际产物为准修正脚本常量"
-  }
-
-  New-Item -ItemType Directory -Path $ArtifactDir -Force | Out-Null
-  New-Item -ItemType Directory -Path (Join-Path $ArtifactDir 'hostd') -Force | Out-Null
-  New-Item -ItemType Directory -Path (Join-Path $ArtifactDir 'schema') -Force | Out-Null
-  New-Item -ItemType Directory -Path $ArtifactShell -Force | Out-Null
-  Copy-Item -Path (Join-Path $ShellSource '*') -Destination $ArtifactShell -Recurse -Force
-
-  $schema = '{ "schemaVersion": "studio-b" }' + "`n"
-  [System.IO.File]::WriteAllText((Join-Path $ArtifactDir 'schema\schema.json'), $schema, $Utf8NoBom)
-
-  $repoJson = ConvertTo-Json -InputObject $Repo -Compress
-  $launcher = @"
-import { spawn } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
-
-const here = dirname(fileURLToPath(import.meta.url))
-const artifactRoot = join(here, '..')
-const repo = $repoJson
-const child = spawn(process.execPath, [
-  join(artifactRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
-  join(repo, 'apps', 'hostd', 'src', 'bin.ts'),
-  ...process.argv.slice(2),
-], { cwd: repo, stdio: 'inherit', env: process.env })
-child.on('exit', (code, signal) => process.exit(code ?? (signal === null ? 1 : 0)))
-for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { child.kill(sig) })
-"@
-  [System.IO.File]::WriteAllText((Join-Path $ArtifactDir 'hostd\server.mjs'), $launcher, $Utf8NoBom)
-
-  $nodeVersion = (& node --version).Trim()
-  $tsxPackage = Get-Content -LiteralPath (Join-Path $NodeModules 'tsx\package.json') -Raw | ConvertFrom-Json
-  $manifest = [ordered]@{
-    name = 'verify-world'
-    hostd = 'hostd'
-    hostdEntry = 'server.mjs'
-    shell = 'shell'
-    schema = 'schema'
-    bundle = @()
-    entry = 'index.html'
-    buildRuntime = [ordered]@{
-      node = $nodeVersion
-      tsx = [string]$tsxPackage.version
-      hash = 'verify-product'
-    }
-  }
-  $manifestJson = ($manifest | ConvertTo-Json -Depth 5) + "`n"
-  [System.IO.File]::WriteAllText((Join-Path $ArtifactDir 'release.json'), $manifestJson, $Utf8NoBom)
-
-  # artifact 的解析层：launcher 从这里找 tsx；真实 artifact 也是 node_modules 链接层。
-  $artifactModules = Join-Path $ArtifactDir 'node_modules'
-  New-Item -ItemType Junction -Path $artifactModules -Target $NodeModules | Out-Null
-}
-
 # ------------------------------ 主流程 ------------------------------
 
 Write-Host ''
@@ -468,11 +397,11 @@ try {
     if ($null -ne $emptyWeb) { $emptyWeb.Dispose() }
   }
 
-  # -------- 准备：组装 artifact 并 bootstrap 临时 home --------
+  # -------- 准备：bootstrap 临时 home（首装从源码构建） --------
   $setupError = $null
   try {
-    New-ReleaseArtifact
-    $bootstrapCommand = 'node_modules\.bin\tsx.cmd apps/supervisor/src/bin.ts bootstrap --home "' + $TempHome + '" --from "' + $ArtifactDir + '" --release-root "' + $ReleaseRoot + '"'
+    # 首个 world 由产品自己的 bootstrap --from-repo 组装：脚本里不再有第二份组装配方。
+    $bootstrapCommand = 'node_modules\.bin\tsx.cmd apps/supervisor/src/bin.ts bootstrap --home "' + $TempHome + '" --from-repo --repo "' + $Repo + '" --release-root "' + $ReleaseRoot + '"'
     $bootstrap = Start-LoggedChild -CommandLine $bootstrapCommand -WorkHome $TempHome -OutFile $LogFiles['bootstrap.log'] -ErrFile $LogFiles['bootstrap.err.log']
     try {
       $bootstrapExited = Wait-ProcessExit -Process $bootstrap -TimeoutSec $BootstrapTimeoutSec

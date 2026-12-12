@@ -22,7 +22,7 @@ import { spawn } from 'node:child_process'
 import { cp, lstat, mkdir, readFile, readdir, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { removeLinkedTree } from './links.ts'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readReleaseIdentity, readReleaseManifest } from '../../../packages/release/src/index.ts'
 import type { ReleaseIdentity, ReleaseManifest } from '../../../packages/release/src/index.ts'
 
@@ -366,6 +366,269 @@ async function linkArtifactDependencies(
   }
 }
 
+/** 首个 world 的数据 schema 版本；schema 目录的内容就是这一行。 */
+export const FIRST_WORLD_SCHEMA_VERSION = 'studio-b'
+
+/** schema 目录里唯一的文件名。 */
+const SCHEMA_FILE = 'schema.json'
+
+/**
+ * 首个 world 的 schema 文本。
+ *
+ * schema 是这个世界的数据格式身份：它参与 release 身份哈希，也是候选与 current
+ * 比对的那一格。首个 world 没有上一份可以继承，所以它的内容在这里定义一次。
+ * @returns schema 文件内容。
+ */
+export function firstWorldSchemaText(): string {
+  return `{ "schemaVersion": "${FIRST_WORLD_SCHEMA_VERSION}" }\n`
+}
+
+/**
+ * artifact 的 hostd 启动入口：用 artifact 自己的解析层装载它自己的 hostd 源码。
+ *
+ * 与 `HOSTD_LAUNCHER` 同名文件一致；写成常量是因为首个 world 与候选 world 必须
+ * 是同一个 launcher，否则两者的启动行为会悄悄分叉。
+ */
+const HOSTD_LAUNCHER_SOURCE = `import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const artifactRoot = join(here, '..')
+const child = spawn(process.execPath, [
+  join(artifactRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
+  join(here, 'src', 'apps', 'hostd', 'src', 'bin.ts'),
+  ...process.argv.slice(2),
+], { cwd: artifactRoot, stdio: 'inherit', env: process.env })
+child.on('exit', (code, signal) => process.exit(code ?? (signal === null ? 1 : 0)))
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { child.kill(sig) })
+`
+
+/** 组装一份 world artifact 的输入。 */
+interface AssembleWorldRequest {
+  /** artifact 目录名。 */
+  readonly id: string
+  /** artifact 输出根；目录会建在它下面。 */
+  readonly artifactsRoot: string
+  /** 源码根：仓库或候选 worktree。 */
+  readonly source: string
+  /** 发布名；不参与身份。 */
+  readonly name: string
+  /** schema 来源：沿用上一份 artifact 的目录，或首个 world 现写一段文本。 */
+  readonly schema: { readonly dir: string } | { readonly text: string }
+  /** 壳产物目录。 */
+  readonly shellDist: string
+  /** 捆绑的第一方能力：在 artifact 里的相对路径与来源。 */
+  readonly bundles: readonly { readonly path: string; readonly from: string }[]
+  /** 壳入口文件，相对壳目录。 */
+  readonly entry: string
+  /** 构建运行时声明。 */
+  readonly buildRuntime: ReleaseManifest['buildRuntime']
+  /** 依赖解析层来源（稳定 node_modules）。 */
+  readonly nodeModulesSource: string
+  /** 检查与装载超时。 */
+  readonly timeoutMs: number
+  /** 装载检查命令；缺省用 artifact 自己的 hostd 入口带 --help。 */
+  readonly checkCommand?: readonly string[]
+  /** 额外环境变量。 */
+  readonly env?: NodeJS.ProcessEnv
+}
+
+/** 组装结果。 */
+interface AssembleWorldResult {
+  /** artifact 绝对路径。 */
+  readonly artifactDir: string
+  /** 内容身份。 */
+  readonly identity: ReleaseIdentity
+  /** 装载检查的输出末尾。 */
+  readonly logTail: readonly string[]
+}
+
+/**
+ * 把源码、壳、schema 与依赖层组装成一份可启动的 world artifact。
+ *
+ * 首个 world 与候选 world 走同一段代码：两者的差别只在 schema 与壳从哪来、
+ * 捆绑能力有几项。分成两份实现会让「首个能跑、候选跑不起来」这种分叉永远查不出来。
+ * 失败时删掉半成品目录，不留一个看似可用的 artifact。
+ * @param request - 组装输入。
+ * @returns artifact 路径、身份与检查输出。
+ */
+async function assembleWorld(request: AssembleWorldRequest): Promise<AssembleWorldResult> {
+  const artifactDir = join(request.artifactsRoot, request.id)
+  try {
+    await mkdir(artifactDir, { recursive: true })
+    // 源码：apps/hostd + packages/**；packages 里就是候选身份。
+    await cp(join(request.source, 'apps', 'hostd'), join(artifactDir, 'hostd', 'src', 'apps', 'hostd'), { recursive: true })
+    await cp(join(request.source, 'packages'), join(artifactDir, 'hostd', 'packages'), {
+      recursive: true,
+      filter: (source: string) => !source.includes(`${sep}node_modules`) && !source.includes(`${sep}.git`),
+    })
+    if ('dir' in request.schema) {
+      await cp(request.schema.dir, join(artifactDir, 'schema'), { recursive: true })
+    } else {
+      await mkdir(join(artifactDir, 'schema'), { recursive: true })
+      await writeFile(join(artifactDir, 'schema', SCHEMA_FILE), request.schema.text, 'utf8')
+    }
+    await cp(request.shellDist, join(artifactDir, 'shell'), { recursive: true })
+    for (const bundle of request.bundles) {
+      await cp(bundle.from, join(artifactDir, bundle.path), { recursive: true })
+    }
+    await writeFile(join(artifactDir, 'hostd', HOSTD_LAUNCHER), HOSTD_LAUNCHER_SOURCE, 'utf8')
+    await linkArtifactDependencies(artifactDir, resolve(request.nodeModulesSource), join(artifactDir, 'hostd', 'packages'), { requireCandidatePackages: true })
+    // 在组装好的 artifact 上装载 hostd 入口做检查：语法/入口错误在这里失败，
+    // 不会生成一个看起来可 keep 的 artifact，也不会回落 live 包。
+    const check = await runChildProcess(
+      artifactDir,
+      request.checkCommand ?? [
+        process.execPath,
+        join(resolve(request.nodeModulesSource), 'tsx', 'dist', 'cli.mjs'),
+        join(artifactDir, 'hostd', 'src', 'apps', 'hostd', 'src', 'bin.ts'),
+        '--help',
+      ],
+      request.timeoutMs,
+      { ...process.env, ...request.env },
+    )
+    if (check.timedOut) {
+      throw new BuildError(
+        'build-timeout',
+        `world check in artifact did not finish within ${request.timeoutMs}ms; last output: ${tailOf(check.output, 8).join(' | ')}`,
+      )
+    }
+    if (check.code !== 0) {
+      throw new BuildError(
+        'build-failed',
+        `world check failed with exit ${String(check.code)}; last output: ${tailOf(check.output, 12).join(' | ')}`,
+      )
+    }
+    const manifest: ReleaseManifest = {
+      name: request.name,
+      hostd: 'hostd',
+      hostdEntry: HOSTD_LAUNCHER,
+      shell: 'shell',
+      schema: 'schema',
+      bundle: request.bundles.map((bundle) => bundle.path),
+      entry: request.entry,
+      buildRuntime: request.buildRuntime,
+    }
+    await writeFile(join(artifactDir, 'release.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+    return {
+      artifactDir,
+      identity: await readReleaseIdentity(artifactDir),
+      logTail: Object.freeze(tailOf(check.output)),
+    }
+  } catch (error) {
+    await removeLinkedTree(artifactDir)
+    if (error instanceof BuildError) throw error
+    throw new BuildError(
+      'build-failed',
+      `cannot assemble world artifact in ${artifactDir}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+}
+
+/** 从源码构建首个 world 的请求。 */
+export interface BuildFirstWorldRequest {
+  /** 源码根（仓库）。 */
+  readonly repo: string
+  /** artifact 输出根；首个 world 必须落在 release 根里，bootstrap 才认。 */
+  readonly artifactsRoot: string
+  /** 壳产物目录（仓库里构建好的 studio dist）。 */
+  readonly shellDist: string
+  /** 依赖解析层来源（仓库 node_modules）。 */
+  readonly nodeModulesSource: string
+  /** artifact 目录名；缺省随机 8 位。 */
+  readonly id?: string
+  /** 装载检查超时。 */
+  readonly timeoutMs?: number
+  /** 装载检查命令；缺省用 artifact 自己的 hostd 入口带 --help。 */
+  readonly checkCommand?: readonly string[]
+  /** 额外环境变量。 */
+  readonly env?: NodeJS.ProcessEnv
+  /** 时钟；缺省 Date.now。 */
+  readonly now?: () => number
+}
+
+/**
+ * 从源码构建首个 world：没有 current 可继承。
+ *
+ * 候选构建的 schema、壳与 buildRuntime 都来自 current；首个 world 没有 current，
+ * 所以这三样必须各自有来源：schema 用 {@link firstWorldSchemaText}，壳用仓库里
+ * 已构建的 dist，运行时用仓库自己的 node/tsx 版本。这也是「首装」唯一缺的那一步——
+ * 缺了它，一个 home 永远只能靠仓库外的手工组装启动。
+ * @param request - 构建请求。
+ * @returns 构建结果。
+ */
+export async function buildFirstWorldArtifact(request: BuildFirstWorldRequest): Promise<BuildArtifactResult> {
+  const repo = resolve(request.repo)
+  const shellDist = resolve(request.shellDist)
+  const nodeModules = resolve(request.nodeModulesSource)
+  const entry = join(repo, HOSTD_SOURCE_ENTRY)
+  const entryInfo = await stat(entry).catch(() => undefined)
+  if (entryInfo === undefined || !entryInfo.isFile()) {
+    throw new BuildError('artifact-missing', `repo ${repo} has no hostd entry ${HOSTD_SOURCE_ENTRY}`)
+  }
+  const shellIndex = await stat(join(shellDist, 'index.html')).catch(() => undefined)
+  if (shellIndex === undefined || !shellIndex.isFile()) {
+    throw new BuildError(
+      'artifact-missing',
+      `shell build ${shellDist} has no index.html; run "npm run build:studio" before building the first world`,
+    )
+  }
+  const started = (request.now ?? Date.now)()
+  const id = request.id ?? randomUUID().slice(0, 8)
+  const built = await assembleWorld({
+    id,
+    artifactsRoot: resolve(request.artifactsRoot),
+    source: repo,
+    name: `world-${id}`,
+    schema: { text: firstWorldSchemaText() },
+    shellDist,
+    bundles: [],
+    entry: 'index.html',
+    buildRuntime: await describeBuildRuntime(nodeModules),
+    nodeModulesSource: nodeModules,
+    timeoutMs: request.timeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS,
+    ...(request.checkCommand === undefined ? {} : { checkCommand: request.checkCommand }),
+    ...(request.env === undefined ? {} : { env: request.env }),
+  })
+  return {
+    id,
+    artifactDir: built.artifactDir,
+    releaseId: built.identity.releaseId,
+    manifest: built.identity.manifest,
+    durationMs: (request.now ?? Date.now)() - started,
+    logTail: built.logTail,
+  }
+}
+
+/**
+ * 读出构建运行时：仓库自己的 node 与 tsx 版本。
+ *
+ * `hash` 是这两者拼起来的哈希，参与 release 身份——换 node 或 tsx 会让世界变成
+ * 另一个，这是事实而不是噪声。版本读不到就失败，不写一个假版本进去。
+ * @param nodeModules - 依赖解析层根目录。
+ * @returns 构建运行时声明。
+ */
+async function describeBuildRuntime(nodeModules: string): Promise<ReleaseManifest['buildRuntime']> {
+  const manifestPath = join(nodeModules, 'tsx', 'package.json')
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(await readFile(manifestPath, 'utf8'))
+  } catch (error) {
+    throw new BuildError(
+      'build-invalid-request',
+      `cannot read tsx version from ${manifestPath}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  const version = (parsed as { version?: unknown }).version
+  if (typeof version !== 'string' || version === '') {
+    throw new BuildError('build-invalid-request', `${manifestPath} has no version`)
+  }
+  const node = process.version
+  const hash = createHash('sha256').update(`node:${node}\ntsx:${version}`).digest('hex').slice(0, 16)
+  return { node, tsx: version, hash }
+}
+
 /**
  * 从候选 worktree 构建一个 world（hostd）release artifact。
  *
@@ -411,89 +674,37 @@ export async function buildWorldArtifact(request: BuildWorldRequest): Promise<Bu
   }
   const stableModules = resolve(request.nodeModulesSource)
   const started = (request.now ?? Date.now)()
-  const timeoutMs = request.timeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS
   const id = randomUUID().slice(0, 8)
   const artifactsRoot = resolve(request.artifactRoot ?? join(home, 'artifacts'))
-  const artifactDir = join(artifactsRoot, id)
-  try {
-    await mkdir(artifactDir, { recursive: true })
-    // 候选源码：apps/hostd + packages/**；packages 里就是候选身份。
-    await cp(join(worktree, 'apps', 'hostd'), join(artifactDir, 'hostd', 'src', 'apps', 'hostd'), { recursive: true })
-    await cp(join(worktree, 'packages'), join(artifactDir, 'hostd', 'packages'), {
-      recursive: true,
-      filter: (source: string) => !source.includes(`${sep}node_modules`) && !source.includes(`${sep}.git`),
-    })
-    await cp(join(currentArtifact, currentManifest.schema), join(artifactDir, 'schema'), { recursive: true })
-    const shellSource = request.shellDist === undefined
+  const built = await assembleWorld({
+    id,
+    artifactsRoot,
+    source: worktree,
+    name: `${request.shellDist === undefined ? 'world' : 'full'}-${id}`,
+    schema: { dir: join(currentArtifact, currentManifest.schema) },
+    shellDist: request.shellDist === undefined
       ? join(currentArtifact, currentManifest.shell)
-      : resolve(request.shellDist)
-    await cp(shellSource, join(artifactDir, 'shell'), { recursive: true })
-    for (const bundlePath of currentManifest.bundle) {
-      await cp(join(currentArtifact, bundlePath), join(artifactDir, bundlePath), { recursive: true })
-    }
-    // launcher：用 artifact 自己的解析层装载候选 hostd；@new-harness/* 命中的是候选包。
-    await writeFile(join(artifactDir, 'hostd', HOSTD_LAUNCHER), `import { spawn } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
-
-const here = dirname(fileURLToPath(import.meta.url))
-const artifactRoot = join(here, '..')
-const child = spawn(process.execPath, [
-  join(artifactRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
-  join(here, 'src', 'apps', 'hostd', 'src', 'bin.ts'),
-  ...process.argv.slice(2),
-], { cwd: artifactRoot, stdio: 'inherit', env: process.env })
-child.on('exit', (code, signal) => process.exit(code ?? (signal === null ? 1 : 0)))
-for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { child.kill(sig) })
-`, 'utf8')
-    await linkArtifactDependencies(artifactDir, stableModules, join(artifactDir, 'hostd', 'packages'), { requireCandidatePackages: true })
-    // 在组装好的 artifact 上装载候选 hostd 入口做检查：候选 packages 的语法/入口
-    // 错误在这里失败，不会生成可 keep 的候选，也不会回落 live 包。
-    const check = await runChildProcess(
-      artifactDir,
-      request.checkCommand ?? [
-        process.execPath,
-        join(stableModules, 'tsx', 'dist', 'cli.mjs'),
-        join(artifactDir, 'hostd', 'src', 'apps', 'hostd', 'src', 'bin.ts'),
-        '--help',
-      ],
-      timeoutMs,
-      { ...process.env, ...request.env },
-    )
-    if (check.timedOut) {
-      throw new BuildError(
-        'build-timeout',
-        `world check in artifact did not finish within ${timeoutMs}ms; last output: ${tailOf(check.output, 8).join(' | ')}`,
-      )
-    }
-    if (check.code !== 0) {
-      throw new BuildError(
-        'build-failed',
-        `world check failed with exit ${String(check.code)}; last output: ${tailOf(check.output, 12).join(' | ')}`,
-      )
-    }
-    const manifest: ReleaseManifest = {
-      name: `${request.shellDist === undefined ? 'world' : 'full'}-${id}`,
-      hostd: 'hostd',
-      hostdEntry: HOSTD_LAUNCHER,
-      shell: 'shell',
-      schema: 'schema',
-      bundle: currentManifest.bundle,
-      entry: currentManifest.entry,
-      buildRuntime: currentManifest.buildRuntime,
-    }
-    await writeFile(join(artifactDir, 'release.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
-    const identity = await readReleaseIdentity(artifactDir)
-    if (identity.content.schema !== currentIdentity.content.schema
-      || identity.content.bundle !== currentIdentity.content.bundle
-      || identity.content.buildRuntime !== currentIdentity.content.buildRuntime) {
+      : resolve(request.shellDist),
+    bundles: currentManifest.bundle.map((path) => ({ path, from: join(currentArtifact, path) })),
+    entry: currentManifest.entry,
+    buildRuntime: currentManifest.buildRuntime,
+    nodeModulesSource: stableModules,
+    timeoutMs: request.timeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS,
+    ...(request.checkCommand === undefined ? {} : { checkCommand: request.checkCommand }),
+    ...(request.env === undefined ? {} : { env: request.env }),
+  })
+  const artifactDir = built.artifactDir
+  try {
+    if (built.identity.content.schema !== currentIdentity.content.schema
+      || built.identity.content.bundle !== currentIdentity.content.bundle
+      || built.identity.content.buildRuntime !== currentIdentity.content.buildRuntime) {
       throw new BuildError(
         'identity-mismatch',
         'built world artifact changed schema/bundle/buildRuntime; schema migration and toolchain changes are not part of a world candidate',
       )
     }
-    const sameHostd = identity.content.hostd === currentIdentity.content.hostd
-    const sameShell = identity.content.shell === currentIdentity.content.shell
+    const sameHostd = built.identity.content.hostd === currentIdentity.content.hostd
+    const sameShell = built.identity.content.shell === currentIdentity.content.shell
     if (sameHostd && sameShell) {
       throw new BuildError(
         'identity-mismatch',
@@ -505,18 +716,14 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { child.kill(sig)
     return {
       id,
       artifactDir,
-      releaseId: identity.releaseId,
-      manifest,
+      releaseId: built.identity.releaseId,
+      manifest: built.identity.manifest,
       durationMs: (request.now ?? Date.now)() - started,
-      logTail: Object.freeze(tailOf(check.output)),
+      logTail: built.logTail,
     }
   } catch (error) {
     await removeLinkedTree(artifactDir)
-    if (error instanceof BuildError) throw error
-    throw new BuildError(
-      'build-failed',
-      `cannot assemble world artifact from ${worktree}: ${error instanceof Error ? error.message : String(error)}`,
-    )
+    throw error
   }
 }
 

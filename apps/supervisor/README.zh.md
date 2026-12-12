@@ -31,6 +31,7 @@ kind: "application-reference"
 npx tsx apps/supervisor/src/bin.ts up [--home <home>] [--release-root <dir>] [--repo <dir>]
 npx tsx apps/supervisor/src/bin.ts serve --home <home> --release-root <dir> [--repo <live-repo>]
 npx tsx apps/supervisor/src/bin.ts bootstrap --home <home> --from <artifact-dir> [--release-root <dir>]
+npx tsx apps/supervisor/src/bin.ts bootstrap --home <home> --from-repo [--repo <dir>] [--release-root <dir>]
 npx tsx apps/supervisor/src/bin.ts candidate --from <artifact-dir> --commit <sha> | --from-worktree <id>
 npx tsx apps/supervisor/src/bin.ts candidate-shell --from <artifact-dir> --commit <sha> | --from-worktree <id>
 npx tsx apps/supervisor/src/bin.ts build --from-worktree <id> [--kind shell|world|full]
@@ -42,7 +43,7 @@ npx tsx apps/supervisor/src/bin.ts status | current | previous | candidate
 npx tsx apps/supervisor/src/bin.ts stop
 ```
 
-`up` 是显式启动入口：`--home` 缺省取 `resolveHarnessHome(HARNESS_HOME, cwd)`，`--release-root` 缺省 `<home>/releases`，`--repo` 缺省当前目录。它先用 `ensureHomeIdentity()` 落盘 `<home>/home.json` 身份，再从 state 的 current release 启动常驻 supervisor；端口缺省值与 `serve` 相同。没有 `state.json`、或 state 里没有 `current` 时，`up` 以 `state-missing`/`no-current` 失败，并提示先跑 `bootstrap --home <home> --from <artifact-dir> --release-root <release-root>`；`up` 不负责从源码构建首个 artifact。
+`up` 是显式启动入口：`--home` 缺省取 `resolveHarnessHome(HARNESS_HOME, cwd)`，`--release-root` 缺省 `<home>/releases`，`--repo` 缺省当前目录。它先用 `ensureHomeIdentity()` 落盘 `<home>/home.json` 身份，再从 state 的 current release 启动常驻 supervisor；端口缺省值与 `serve` 相同。没有 `state.json`、或 state 里没有 `current` 时，`up` 以 `state-missing`/`no-current` 失败，并提示先跑 `bootstrap --home <home> --from-repo --release-root <release-root>`；`up` 只启动 current 那份 artifact，自己不构建任何 release。
 
 `serve` 仍要求显式 `--home` 与 `--release-root`：取单实例锁、boot current，boot 失败回 previous，并在 loopback 上提供控制面。端口缺省值：
 
@@ -112,7 +113,7 @@ state 文件是 `<home>/supervisor/state.json`；锁是 `<home>/supervisor/super
 <a id="known-limitations"></a>
 ## Known Limitations
 
-- **没有首装 bootstrap。** `bootstrap` 接收 release 根下已经存在的 artifact；没有从源码或安装包构建首个 artifact 的命令。
+- **首个 world 需要一个壳产物。** `bootstrap --from-repo` 从仓库构建第一个 artifact：hostd 与 `packages/**` 按源码复制，壳取 `apps/studio/dist`（所以必须先 `npm run build:studio`），schema 由产品写出，依赖层链接仓库 `node_modules`。没有 current 时这三样没有可继承的来源。脏工作区也接受，但 world 不记 `sourceCommit`（没有提交能描述那份内容），`rollback` 因此没有可回退的提交，`self-modify` 也不要求源码与它对齐。
 - **不迁移 schema。** 世界候选的 schema 内容必须等于 current；不同的 schema 以 `schema-mismatch` 失败，不做迁移。
 - **没有写边界与 ACL。** agent 在 hostd 进程里、与 live 数据同权限；supervisor 能切指针，但不能阻止 agent 写 live home 或 state 文件。
 - **门槛不跑测试套件。** `tsc` 与 record 探针都跑在候选 artifact 上；`npm run check` 与仓库测试跑的是 workspace，解析命中 live 包，报的是 live 代码而不是候选。所以默认门槛覆盖构建产物、boot、record 与类型，不覆盖测试。
