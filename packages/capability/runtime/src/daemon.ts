@@ -334,7 +334,7 @@ export async function createCapabilityDaemon(options: CapabilityDaemonOptions): 
       && record.expiresAt !== undefined && record.expiresAt <= now)
     if (due.length === 0) return Object.freeze([])
     for (const record of due) {
-      log.append('capability/expire', { activationId: record.id, reason: 'lease-expired' })
+      await log.append('capability/expire', { activationId: record.id, reason: 'lease-expired' })
     }
     await log.flush()
     announce(before)
@@ -370,7 +370,7 @@ export async function createCapabilityDaemon(options: CapabilityDaemonOptions): 
   // 启动结算：上一个进程里的 preview 不可能还有持有者。
   const leftovers = fold().activations.filter((record) => record.status === 'preview')
   for (const record of leftovers) {
-    log.append('capability/detach', {
+    await log.append('capability/detach', {
       activationId: record.id,
       holderId: record.holderId ?? 'unknown',
       reason: 'host-restart',
@@ -401,7 +401,7 @@ export async function createCapabilityDaemon(options: CapabilityDaemonOptions): 
       const before = log.events().length
       const held = fold().activations.filter((record) => record.status === 'preview' && record.holderId === request.holderId)
       for (const record of held) {
-        log.append('capability/detach', {
+        await log.append('capability/detach', {
           activationId: record.id,
           holderId: request.holderId,
           reason: request.reason ?? 'holder-detached',
@@ -448,7 +448,7 @@ export async function createCapabilityDaemon(options: CapabilityDaemonOptions): 
       const before = log.events().length
       const event = Date.now()
       const activationId = globalThis.crypto.randomUUID()
-      log.append('capability/preview', {
+      await log.append('capability/preview', {
         activationId,
         capabilityId: request.capabilityId,
         packageHash,
@@ -482,7 +482,7 @@ export async function createCapabilityDaemon(options: CapabilityDaemonOptions): 
         && entry.target === record.target
         && entry.capabilityId === record.capabilityId)
       const before = log.events().length
-      log.append('capability/keep', {
+      await log.append('capability/keep', {
         activationId: record.id,
         actor: 'user',
         ...(previous === undefined ? {} : { previousId: previous.id }),
@@ -495,7 +495,7 @@ export async function createCapabilityDaemon(options: CapabilityDaemonOptions): 
       await settleExpired()
       const record = livePreviewOf(request.id, 'cancel-not-preview')
       const before = log.events().length
-      log.append('capability/cancel', {
+      await log.append('capability/cancel', {
         activationId: record.id,
         actor: request.actor,
         reason: request.reason ?? `${request.actor}-cancelled`,
@@ -568,7 +568,7 @@ export async function createCapabilityDaemon(options: CapabilityDaemonOptions): 
         }
         const before = log.events().length
         const version = (current?.version ?? 0) + 1
-        log.append('capability/state', { key, version, value })
+        await log.append('capability/state', { key, version, value })
         await commit(before)
         return version
       }),
@@ -593,7 +593,7 @@ export async function createCapabilityDaemon(options: CapabilityDaemonOptions): 
         if (taken.has(record.capabilityId)) continue
         taken.add(record.capabilityId)
         appended += 1
-        log.append('capability/inherit', {
+        await log.append('capability/inherit', {
           activationId: globalThis.crypto.randomUUID(),
           capabilityId: record.capabilityId,
           packageHash: record.packageHash,
@@ -619,7 +619,7 @@ export async function createCapabilityDaemon(options: CapabilityDaemonOptions): 
       if (live.length === 0) return Object.freeze([])
       const before = log.events().length
       for (const record of live) {
-        log.append('capability/retire', { activationId: record.id, reason })
+        await log.append('capability/retire', { activationId: record.id, reason })
       }
       await commit(before)
       const ids = new Set(live.map((record) => record.id))
@@ -628,7 +628,7 @@ export async function createCapabilityDaemon(options: CapabilityDaemonOptions): 
     recordAction: async (action) => await run(async () => {
       assertOpen()
       const before = log.events().length
-      log.append('capability/action', action)
+      await log.append('capability/action', action)
       await commit(before)
     }),
     onEvent: (listener) => {
@@ -641,7 +641,7 @@ export async function createCapabilityDaemon(options: CapabilityDaemonOptions): 
       if (closed) return Object.freeze([])
       const live = fold().activations.filter((record) => record.status === 'preview')
       for (const record of live) {
-        log.append('capability/detach', {
+        await log.append('capability/detach', {
           activationId: record.id,
           holderId: record.holderId ?? 'unknown',
           reason: 'host-shutdown',

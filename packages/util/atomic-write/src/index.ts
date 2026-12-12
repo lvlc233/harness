@@ -9,7 +9,8 @@
  * `withFileLock` 用同目录的 `<path>.lock`（内容 `<pid>\n`）串行化跨进程
  * 读-修改-写；竞争者指数退避，`waitMs` 后超时失败。只有记录中的 PID 已被确认
  * 不存在时才接管，锁记录损坏/为空/PID 看似存活时都只等待，不误删。释放与接管
- * 的删除失败都会抛出：锁留在盘上而持有者又活着，比一次明确的报错更难查。
+ * 的删除失败都会抛出（除非给了 `onReleaseError`）：锁留在盘上而持有者又活着，
+ * 比一次明确的报错更难查。
  *
  * 本包不做 `fsync`：它保证替换的原子可见性，不保证崩溃持久性。
  *
@@ -30,6 +31,14 @@ export interface AtomicWriteOptions {
 export interface FileLockOptions {
   /** 获取锁的最长等待时间（毫秒）；默认 2000。 */
   readonly waitMs?: number
+  /**
+   * 释放锁失败时的接管方。
+   *
+   * 给了它，`withFileLock` 不再因为释放失败而抛：操作结果原样返回（操作本身
+   * 失败照常抛），释放失败交给回调。提交端口需要这个——写入已经成功时，锁文件
+   * 残留是独立事件，不能让调用方以为这次写入没发生。
+   */
+  readonly onReleaseError?: (error: Error) => void
 }
 
 /** 默认锁等待时间。 */
@@ -169,24 +178,32 @@ export async function withFileLock<T>(
     lockDelay = Math.min(lockDelay * 2, MAX_LOCK_DELAY_MS)
   }
   let operationFailure: { error: unknown } | undefined
+  let result: T | undefined
   try {
-    return await fn()
+    result = await fn()
   } catch (error) {
     operationFailure = { error }
-    throw error
-  } finally {
-    try {
-      await release(lockPath)
-    } catch (releaseError) {
-      // 释放失败不能和操作结果混为一谈：操作成功时它本身就是失败；操作已经
-      // 失败时两个原因都要留下，不能用一个盖掉另一个。
-      if (operationFailure === undefined) throw releaseError
+  }
+  // 释放与操作结果分开结算：操作成功时释放失败本身就是失败；操作已经失败时两个
+  // 原因都要留下，不能用一个盖掉另一个。给了 onReleaseError 时释放失败交给它，
+  // 操作结果不受影响。
+  try {
+    await release(lockPath)
+  } catch (releaseError) {
+    const normalized = releaseError instanceof Error ? releaseError : new Error(String(releaseError))
+    if (options.onReleaseError !== undefined) {
+      options.onReleaseError(normalized)
+    } else if (operationFailure === undefined) {
+      throw normalized
+    } else {
       throw new AggregateError(
-        [operationFailure.error, releaseError],
+        [operationFailure.error, normalized],
         `file lock release failed after the locked operation failed: ${lockPath}`,
       )
     }
   }
+  if (operationFailure !== undefined) throw operationFailure.error
+  return result as T
 }
 
 /**

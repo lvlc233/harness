@@ -30,7 +30,7 @@ test('2) 第一条 user 消息写入标题，显式标题不覆盖', { timeout: 
   const autoWritten = new Promise<string | undefined>((resolve) => {
     watchAutoTitle(ctx, { home, record: auto.record, persistence, onSettled: resolve })
   })
-  auto.record.append('user/message', { content: 'Explain the build' })
+  await auto.record.append('user/message', { content: 'Explain the build' })
   assert.equal(await autoWritten, 'Explain the build')
   assert.equal((await readSessionMeta(home, 'auto')).title, 'Explain the build')
 
@@ -39,7 +39,7 @@ test('2) 第一条 user 消息写入标题，显式标题不覆盖', { timeout: 
   const explicitSettled = new Promise<string | undefined>((resolve) => {
     watchAutoTitle(ctx, { home, record: explicit.record, persistence, onSettled: resolve })
   })
-  explicit.record.append('user/message', { content: 'other' })
+  await explicit.record.append('user/message', { content: 'other' })
   // 已有标题时处理完回调 undefined，侧车保持手工标题。
   assert.equal(await explicitSettled, undefined)
   assert.equal((await readSessionMeta(home, 'explicit')).title, 'Manual')

@@ -49,7 +49,7 @@ async function boot(script: readonly StreamEvent[]): Promise<Booted> {
     },
   }))
   await ctx.use(AgentLoop)
-  const record = ctx.records.create()
+  const record = ctx.records.create({ kind: 'memory' })
   return { ctx, recordId: record.id, requests }
 }
 
@@ -140,7 +140,7 @@ test('3) 没挂 present 时正文原样保留，不解析协议', async () => {
     },
   }))
   await ctx.use(AgentLoop)
-  const record = ctx.records.create()
+  const record = ctx.records.create({ kind: 'memory' })
   const handle = await ctx.agents.create({
     driver: { record: record.id, route: { provider: ROUTE.provider, model: ROUTE.model }, mode: CHAT_MODE },
   })

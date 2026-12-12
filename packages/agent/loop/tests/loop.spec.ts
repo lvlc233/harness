@@ -128,7 +128,7 @@ async function boot(): Promise<Booted> {
   await ctx.use(ContextRegistry)
   await ctx.use(ToolRegistry)
   const loopFiber = await ctx.use(AgentLoop)
-  const record = ctx.records.create()
+  const record = ctx.records.create({ kind: 'memory' })
   const errors: string[] = []
   ctx.on('agent/error', (_agent, error) => {
     errors.push(error instanceof Error ? error.message : String(error))
@@ -388,7 +388,7 @@ test('9) 派生历史里的 tool 结果带着 toolCallId 传给模型', async ()
   const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
   const record = app.ctx.records.get(app.recordId)
   assert.ok(record)
-  record.append('tool/result', { callId: brandString<CallId>('call-1'), content: '结果文本' })
+  await record.append('tool/result', { callId: brandString<CallId>('call-1'), content: '结果文本' })
 
   handle.send({ content: '继续' })
   await handle.whenIdle()
@@ -1146,7 +1146,7 @@ test('29) 图片引用在 buildRequest 里解析成内联字节；无附件服�
     sha256: 'a'.repeat(64),
   }
   // 引用形状可以同步写进日志；解析发生在组请求时。
-  record.append('user/message', {
+  await record.append('user/message', {
     content: '看图',
     blocks: [{ type: 'image', attachment: ref }],
   })
@@ -1332,7 +1332,7 @@ test('30) 图片总预算内：引用全部解析成内联字节，字节与存�
   const attachments = new CountingAttachments(app.ctx)
   const first = imageRef(4)
   const second = imageRef(6)
-  record.append('user/message', {
+  await record.append('user/message', {
     content: '两张图',
     blocks: [
       { type: 'image', attachment: first },
@@ -1370,7 +1370,7 @@ test('30b) 没有显式图片预算时全部内联，不按默认上限静默省
   const attachments = new CountingAttachments(app.ctx)
   const big = imageRef(8 * 1024 * 1024 + 1)
   const small = imageRef(4)
-  record.append('user/message', {
+  await record.append('user/message', {
     content: '大图和小图',
     blocks: [
       { type: 'image', attachment: big },
@@ -1402,7 +1402,7 @@ test('30c) 单条消息超过 20 张图片时显式拒绝，不静默省略', as
   assert.ok(record)
   new CountingAttachments(app.ctx)
   const refs = Array.from({ length: 21 }, () => imageRef(4))
-  record.append('user/message', {
+  await record.append('user/message', {
     content: '太多图',
     blocks: refs.map((ref) => ({ type: 'image' as const, attachment: ref })),
   })
@@ -1427,7 +1427,7 @@ test('31) 超预算：从最后一张开始省略到预算内，只省略必要�
   assert.ok(record)
   const attachments = new CountingAttachments(app.ctx)
   const refs = [imageRef(4), imageRef(4), imageRef(4, 'screen.png'), imageRef(4)]
-  record.append('user/message', {
+  await record.append('user/message', {
     content: '四张图',
     blocks: refs.map((ref) => ({ type: 'image' as const, attachment: ref })),
   })
@@ -1466,7 +1466,7 @@ test('32) 一张大图就超预算：后续图片不再读取，整轮日志与�
   const attachments = new CountingAttachments(app.ctx)
   const big = imageRef(9)
   const small = imageRef(4)
-  record.append('user/message', {
+  await record.append('user/message', {
     content: '大图',
     blocks: [
       { type: 'image', attachment: big },
@@ -1532,7 +1532,7 @@ test('34) 有尺寸的图片按 token 预算省略：占位带 tokens，超出�
     imageRef(4, 'b.png', { width: 512, height: 512 }),
     imageRef(4, 'c.png', { width: 512, height: 512 }),
   ]
-  record.append('user/message', {
+  await record.append('user/message', {
     content: '三张图',
     blocks: refs.map((ref) => ({ type: 'image' as const, attachment: ref })),
   })
@@ -1570,7 +1570,7 @@ test('35) 没有尺寸的图片回落到字节预算，两套预算互不占用'
   const sized = imageRef(4, 'sized.png', { width: 512, height: 512 })
   const raw = imageRef(6, 'raw.png')
   const sizedSecond = imageRef(4, 'sized-2.png', { width: 512, height: 512 })
-  record.append('user/message', {
+  await record.append('user/message', {
     content: '混合',
     blocks: [sized, raw, sizedSecond].map((ref) => ({ type: 'image' as const, attachment: ref })),
   })
@@ -1681,7 +1681,7 @@ test('37) user 文件块不读字节、不占图片预算，组请求时变成 [
     path: `/home/attachments/${'f'.repeat(64)}.txt`,
   }
   const image = imageRef(4, 'shot.png', { width: 512, height: 512 })
-  record.append('user/message', {
+  await record.append('user/message', {
     content: '看文件',
     blocks: [
       { type: 'text', text: '看文件' },
@@ -1720,7 +1720,7 @@ test('38) provider-aware 估算：预算按 route.provider 的公式判定，hea
   // 512×512：OpenAI high = 85 + 170×1 = 255；Anthropic = ceil(512×512/750) = 350；
   // 未知 provider 回落 512 分块 × 85 = 85。
   const image = imageRef(4, 'square.png', { width: 512, height: 512 })
-  record.append('user/message', {
+  await record.append('user/message', {
     content: '看图',
     blocks: [{ type: 'image', attachment: image }],
   })
@@ -1768,7 +1768,7 @@ test('38) provider-aware 估算：预算按 route.provider 的公式判定，hea
       yield { type: 'done', finishReason: 'stop' }
     },
   }))
-  const fresh = app.ctx.records.create()
+  const fresh = app.ctx.records.create({ kind: 'memory' })
   const handle = await app.ctx.agents.create({
     driver: {
       ...binding(fresh.id),
@@ -1847,7 +1847,7 @@ test('40) 图片/文件请求可从 record 深等重建：预算与保留张数�
     name: 'notes.txt',
     path: `/home/attachments/${'f'.repeat(64)}.txt`,
   }
-  record.append('user/message', {
+  await record.append('user/message', {
     content: '看图与文件',
     blocks: [
       { type: 'text', text: '看图与文件' },
@@ -1874,8 +1874,8 @@ test('40) 图片/文件请求可从 record 深等重建：预算与保留张数�
     JSON.stringify(built.request.messages),
     /\[image omitted: second\.png, ~85 tokens, budget 85 tokens\]/,
   )
-  record.append('request/header', requestHeader(built.request, 1, built.imageTokens, built.imageBudget))
-  record.append('request/snapshot', requestSnapshotEvent(record, built, 1))
+  await record.append('request/header', requestHeader(built.request, 1, built.imageTokens, built.imageBudget))
+  await record.append('request/snapshot', requestSnapshotEvent(record, built, 1))
 
   const images = new Map<string, StoredImage>([[first.id, await attachments.read(first)]])
   const replayed = replayRequests(record.events(), { images })
@@ -2115,8 +2115,8 @@ test('43) 检查点：模型请求前 flush 失败 → 不发请求、本轮失�
   await handle.whenIdle().catch(() => {})
   const record = app.ctx.records.get(app.recordId)!
   const events = record.events()
-  const checkpoint = events.find((event) => event.type === 'checkpoint/failed')
-  assert.equal((checkpoint?.data as { barrier: string }).barrier, 'step')
+  // 提交点已经在 append() 上：屏障失败当场抛出，不再写 checkpoint/failed。
+  assert.equal(events.some((event) => event.type === 'checkpoint/failed'), false)
   assert.equal(events.some((event) => event.type === 'request/header'), false)
   assert.equal(llm.requests.length, 0)
   assert.equal(toolRuns, 0)
@@ -2137,8 +2137,7 @@ test('44) 检查点：请求构造后落盘失败 → 有 request/header 但模�
   assert.equal(events.some((event) => event.type === 'request/header'), true)
   assert.equal(events.some((event) => event.type === 'request/snapshot'), true)
   assert.equal(llm.requests.length, 0)
-  const checkpoint = events.find((event) => event.type === 'checkpoint/failed')
-  assert.equal((checkpoint?.data as { barrier: string }).barrier, 'request')
+  assert.equal(events.some((event) => event.type === 'checkpoint/failed'), false)
   const stepEnd = events.find((event) => event.type === 'step/end')
   assert.equal((stepEnd?.data as { outcome: string }).outcome, 'failed')
   assert.equal(events.some((event) => event.type === 'assistant/message'), false)
@@ -2167,8 +2166,7 @@ test('45) 检查点：工具正文前落盘失败 → 调用已记录但工具�
   assert.equal(llm.requests.length, 1)
   assert.equal(toolRuns, 0)
   assert.equal(events.some((event) => event.type === 'tool/result'), false)
-  const checkpoint = events.find((event) => event.type === 'checkpoint/failed')
-  assert.equal((checkpoint?.data as { barrier: string }).barrier, 'tool')
+  assert.equal(events.some((event) => event.type === 'checkpoint/failed'), false)
   const assistant = events.find((event) => event.type === 'assistant/message')
   assert.equal(((assistant?.data as { toolCalls?: unknown[] }).toolCalls ?? []).length, 1)
 
@@ -2259,7 +2257,7 @@ test('47) 每步写输入估算：total 等于分项和，窗口只来自模型�
       },
     }),
   )
-  const capped = app.ctx.records.create()
+  const capped = app.ctx.records.create({ kind: 'memory' })
   const cappedHandle = await app.ctx.agents.create({
     driver: { ...binding(capped.id), route: { provider: 'cap', model: 'cap-1' } },
   })
@@ -2273,7 +2271,7 @@ test('47) 每步写输入估算：total 等于分项和，窗口只来自模型�
   // 图片请求：`images` 就是 buildRequest 给出的本步图片估算总量，不是每张。
   new CountingAttachments(app.ctx)
   const image = imageRef(4, 'square.png', { width: 512, height: 512 })
-  const imaged = app.ctx.records.create()
+  const imaged = app.ctx.records.create({ kind: 'memory' })
   const imageHandle = await app.ctx.agents.create({ driver: binding(imaged.id) })
   imageHandle.send({ content: '看图', blocks: [{ type: 'image', attachment: image }] })
   await imageHandle.whenIdle()
@@ -2612,7 +2610,7 @@ test('C40) replayRequests 入口拒绝旧快照的嵌套 snapshot.compacted（�
   // 内存 record 来源：旧字段在入口报错，不忽略、不重放。
   assert.throws(() => replayRequests(withLegacyCompacted(events)), /snapshot\.compacted/)
   // fork 前缀（seq 不重编号）同样经过入口检查。
-  const child = record.fork()
+  const child = record.fork({ kind: 'memory' })
   assert.throws(() => replayRequests(withLegacyCompacted(child.events())), /snapshot\.compacted/)
   await handle.dispose()
 })

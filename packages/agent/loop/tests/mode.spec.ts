@@ -94,7 +94,7 @@ async function boot(scripts: readonly Script[]): Promise<Booted> {
     },
   })
   await ctx.use(AgentLoop)
-  const record = ctx.records.create()
+  const record = ctx.records.create({ kind: 'memory' })
   return { ctx, recordId: record.id, requests, toolCalls }
 }
 

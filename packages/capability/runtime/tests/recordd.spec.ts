@@ -183,7 +183,7 @@ test('a restarted daemon settles leftover previews by appending detach events', 
   try {
     // 模拟上一个进程带着 live preview 直接消失：绕过 daemon.close() 只写日志。
     const log = await CapabilityRecordLog.open({ home })
-    log.append('capability/preview', {
+    await log.append('capability/preview', {
       activationId: 'leftover',
       capabilityId: 'harness.notes',
       packageHash: 'hash-notes',
@@ -230,12 +230,12 @@ test('a home has exactly one capability record and no activations.json', async (
   }
 })
 
-test('deriveMessages never includes capability events', () => {
+test('deriveMessages never includes capability events', async () => {
   const ctx = new Context()
   const store = new RecordStore(ctx)
-  const record = store.restore(brandString<RecordId>('conversation-1'), [])
-  record.append('user/message', { content: '你好' })
-  record.append('capability/preview', {
+  const record = store.restore(brandString<RecordId>('conversation-1'), [], { kind: 'memory' })
+  await record.append('user/message', { content: '你好' })
+  await record.append('capability/preview', {
     activationId: 'a1',
     capabilityId: 'harness.notes',
     packageHash: 'h',
@@ -246,8 +246,8 @@ test('deriveMessages never includes capability events', () => {
     holderId: 'studio:1',
     expiresAt: Date.now() + 60_000,
   })
-  record.append('capability/expire', { activationId: 'a1', reason: 'lease-expired' })
-  record.append('assistant/message', { content: '在' })
+  await record.append('capability/expire', { activationId: 'a1', reason: 'lease-expired' })
+  await record.append('assistant/message', { content: '在' })
   const messages = record.deriveMessages()
   assert.equal(messages.length, 2)
   assert.deepEqual(messages.map((message) => message.role), ['user', 'assistant'])
@@ -337,7 +337,7 @@ test('corrupt records fail loudly; a half-written tail is repaired on open', asy
   const home = await makeHome()
   try {
     const log = await CapabilityRecordLog.open({ home })
-    log.append('capability/preview', {
+    await log.append('capability/preview', {
       activationId: 'a1',
       capabilityId: 'harness.notes',
       packageHash: 'hash-notes',

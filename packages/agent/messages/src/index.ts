@@ -313,7 +313,7 @@ export class AgentMessageService extends Service {
       delivered: this.inject(recipient, base),
     })
     await this.append(recipient.id, message)
-    return Object.freeze({ message, recorded: this.record(sender.id, message) })
+    return Object.freeze({ message, recorded: await this.record(sender.id, message) })
   }
 
   /**
@@ -360,7 +360,7 @@ export class AgentMessageService extends Service {
         delivered: this.inject(recipient, base),
       })
       await this.append(recipient.id, message)
-      results.push(Object.freeze({ message, recorded: this.record(sender.id, message) }))
+      results.push(Object.freeze({ message, recorded: await this.record(sender.id, message) }))
     }
     return Object.freeze({
       id: broadcastId,
@@ -559,7 +559,7 @@ export class AgentMessageService extends Service {
    * @param message - 已投递的消息。
    * @returns 是否写入成功。
    */
-  private record(senderId: AgentId, message: AgentMessage): boolean {
+  private async record(senderId: AgentId, message: AgentMessage): Promise<boolean> {
     const record = this.recordFor(senderId)
     if (record === undefined) return false
     const data: RecordEventMap['agent/message'] = {
@@ -572,9 +572,10 @@ export class AgentMessageService extends Service {
       ...(message.broadcastId === undefined ? {} : { broadcastId: message.broadcastId }),
     }
     try {
-      this.appendRecord(record, 'agent/message', data)
+      await this.appendRecord(record, 'agent/message', data)
       return true
     } catch (error) {
+      // 事件从未存在过（提交点前置）：这条审计没有落盘，如实报出来，不阻塞投递。
       process.stderr.write(`agent-messages: failed to record "${message.id}": ${messageOf(error)}\n`)
       return false
     }
@@ -606,12 +607,12 @@ export class AgentMessageService extends Service {
    * @param type - 事件类型。
    * @param data - 负载。
    */
-  private appendRecord<T extends RecordEventType>(
+  private async appendRecord<T extends RecordEventType>(
     record: RecordLog,
     type: T,
     data: RecordEventMap[T],
-  ): void {
-    record.append(type, data)
+  ): Promise<void> {
+    await record.append(type, data)
   }
 }
 

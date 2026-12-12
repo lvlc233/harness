@@ -251,11 +251,11 @@ test('4) compaction 行：挂 ctx.compaction、schema 来自新包、loop 溢出
       historyBudgetTokens: DEFAULT_HISTORY_BUDGET_TOKENS,
     })
 
-    const record = ctx.records.create('row-compaction-test' as RecordId)
-    record.append('turn/start', { input: 'go' })
-    record.append('user/message', { content: 'u'.repeat(200) })
-    record.append('user/message', { content: 'tail' })
-    record.append('turn/end', { steps: 1, outcome: 'completed' })
+    const record = ctx.records.create({ kind: 'memory' }, 'row-compaction-test' as RecordId)
+    await record.append('turn/start', { input: 'go' })
+    await record.append('user/message', { content: 'u'.repeat(200) })
+    await record.append('user/message', { content: 'tail' })
+    await record.append('turn/end', { steps: 1, outcome: 'completed' })
     // 没有窗口也没有预算：溢出恢复照样给一次机会，服务以 NO_CAPACITY 稳定失败，
     // 监听方返回 false 让 loop 走稳定文本（`serial` 只把 true 当作已恢复）。
     const applied = await ctx.serial('loop/context-overflow', {
@@ -290,15 +290,15 @@ test('4b) 溢出监听方：修剪已释放空间（nothing/pruned-enough）也�
       retainTokens: 100,
       pruneTokens: 100,
     })
-    const record = ctx.records.create('row-prune-test' as RecordId)
-    record.append('turn/start', { input: 'go' })
-    record.append('user/message', { content: 'u'.repeat(200) })
-    record.append('assistant/message', {
+    const record = ctx.records.create({ kind: 'memory' }, 'row-prune-test' as RecordId)
+    await record.append('turn/start', { input: 'go' })
+    await record.append('user/message', { content: 'u'.repeat(200) })
+    await record.append('assistant/message', {
       content: '',
       toolCalls: [{ callId: 'c1' as CallId, name: 'read', arguments: '{}' }],
     })
-    record.append('tool/result', { callId: 'c1' as CallId, content: 'x'.repeat(4000) })
-    record.append('turn/end', { steps: 1, outcome: 'completed' })
+    await record.append('tool/result', { callId: 'c1' as CallId, content: 'x'.repeat(4000) })
+    await record.append('turn/end', { steps: 1, outcome: 'completed' })
 
     const applied = await ctx.serial('loop/context-overflow', {
       record,

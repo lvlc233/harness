@@ -614,7 +614,7 @@ export class LlmRegistry extends Service {
               : Object.freeze({ ...request, route })
             const result = yield * this.invoke(provider, targetRequest, route, signal)
             outcome = result
-            this.notify(options, attemptReport(attempt, target, result))
+            await this.notify(options, attemptReport(attempt, target, result))
           }
         } finally {
           release()
@@ -783,18 +783,17 @@ export class LlmRegistry extends Service {
   }
 
   /**
-   * 交付一条 attempt 报告；回调异常被捕获并忽略，不影响调用。
+   * 交付一条 attempt 报告；调用方等它完成。
+   *
+   * 回调的异常不再被吞掉：调用方用它写已提交事件，写不进去意味着这次调用的记录
+   * 没有落盘，把它当作没发生会把失败藏起来。
    * @param options - 调用选项。
    * @param report - 本次 attempt 的报告。
    */
-  private notify(options: LlmCallOptions | undefined, report: LlmAttemptReport): void {
+  private async notify(options: LlmCallOptions | undefined, report: LlmAttemptReport): Promise<void> {
     const callback = options?.onAttempt
     if (callback === undefined) return
-    try {
-      callback(report)
-    } catch {
-      // 报告是可观测性，不是调用路径：它的异常不能改变这次调用的结果。
-    }
+    await callback(report)
   }
 
   /**

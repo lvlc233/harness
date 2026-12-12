@@ -127,7 +127,7 @@ export class Compaction extends Service {
       if (failure.code === 'FLUSH_FAILED' || failure.code === 'CONFIG_INVALID'
         || failure.code === 'CAPACITY_TOO_SMALL') throw failure
       if (!isCompactionFailureReason(failure.code)) throw failure
-      this.appendFailure(record, request, failure.code, failure)
+      await this.appendFailure(record, request, failure.code, failure)
       if (request.trigger === 'manual') throw failure
       if (request.trigger === 'pressure' && failure.code.startsWith('SUMMARY_')) {
         this.suppressed.set(record.id, request.turn ?? eventIdentity(record.events()).turn)
@@ -198,7 +198,7 @@ export class Compaction extends Service {
       }
     }
 
-    const pruned = this.prune(record, policy, turn, step)
+    const pruned = await this.prune(record, policy, turn, step)
     if (pruned > 0) history = this.historyOf(record)
     // 修剪已经释放出空间时不再付费摘要；手动入口不看阈值，仍然走到摘要。
     if (trigger !== 'manual' && capacity !== undefined && pruned > 0) {
@@ -370,7 +370,7 @@ export class Compaction extends Service {
     }
 
     const checkpoint: Message = { role: 'user', content }
-    const event = record.append('compaction/checkpoint', {
+    const event = await record.append('compaction/checkpoint', {
       replace: { startSeq: 0, endSeq, message: checkpoint },
       trigger,
       turn,
@@ -445,7 +445,12 @@ export class Compaction extends Service {
    * @param step - 事件身份。
    * @returns 写入的修剪条数。
    */
-  private prune(record: Record, policy: ResolvedCompactionPolicy, turn: number, step: number): number {
+  private async prune(
+    record: Record,
+    policy: ResolvedCompactionPolicy,
+    turn: number,
+    step: number,
+  ): Promise<number> {
     if (policy.pruneTokens <= 0) return 0
     const entries = this.deps.deriveEntries(record.events())
     let pruned = 0
@@ -456,7 +461,7 @@ export class Compaction extends Service {
       if (plan === undefined) continue
       const replacement: Message = { ...message, content: plan.content }
       try {
-        record.append('compaction/prune', {
+        await record.append('compaction/prune', {
           replace: { startSeq: entry.seq, endSeq: entry.seq, message: replacement },
           historyBeforeTokens: plan.beforeTokens,
           historyAfterTokens: plan.afterTokens,
@@ -482,14 +487,14 @@ export class Compaction extends Service {
    * @param reason - 稳定失败原因（事件枚举）。
    * @param failure - 失败详情。
    */
-  private appendFailure(
+  private async appendFailure(
     record: Record,
     request: CompactRequest,
     reason: CompactionFailureReason,
     failure: CompactionError,
-  ): void {
+  ): Promise<void> {
     const identity = eventIdentity(record.events())
-    record.append('compaction/failed', {
+    await record.append('compaction/failed', {
       trigger: request.trigger,
       turn: request.turn ?? identity.turn,
       step: request.step ?? identity.step,

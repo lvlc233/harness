@@ -83,7 +83,7 @@ test('6) 接受写 present/action：寿命、环境文本都在事件里', async
   await ctx.use(ContextRegistry)
   await ctx.use(RecordStore)
   mountPresent(ctx, { cwd: process.cwd() })
-  const record = ctx.records.create(brandString<RecordId>('session-1'))
+  const record = ctx.records.create({ kind: 'memory' }, brandString<RecordId>('session-1'))
   const payload = {
     ok: true as const,
     present: {
@@ -93,7 +93,7 @@ test('6) 接受写 present/action：寿命、环境文本都在事件里', async
       blocks: [{ state: 'subagents', params: {} }],
     },
   }
-  ctx.present.accept(record, payload)
+  await ctx.present.accept(record, payload)
   const events = record.events().filter((event) => event.type.startsWith('present/'))
   assert.equal(events.length, 1)
   const event = events[0]!
@@ -119,12 +119,12 @@ test('7) 状态不存在与形态不可用都写 present/failed，失败可见',
   await ctx.use(ContextRegistry)
   await ctx.use(RecordStore)
   mountPresent(ctx, { cwd: process.cwd() })
-  const record = ctx.records.create(brandString<RecordId>('session-2'))
-  ctx.present.accept(record, {
+  const record = ctx.records.create({ kind: 'memory' }, brandString<RecordId>('session-2'))
+  await ctx.present.accept(record, {
     ok: true,
     present: { by: 'agent', reason: '试试', form: 'focused', blocks: [{ state: 'frobnicate', params: {} }] },
   })
-  ctx.present.accept(record, {
+  await ctx.present.accept(record, {
     ok: true,
     present: { by: 'agent', reason: '试试', form: 'ambient', blocks: [{ state: 'usage', params: {} }] },
   })
@@ -143,10 +143,10 @@ test('8) 目录进 system 且每次组装现读（不是注册时算一次）', 
   await ctx.use(RecordStore)
   mountPresent(ctx, { cwd: process.cwd() })
   const recordId = brandString<RecordId>('session-3')
-  const record = ctx.records.create(recordId)
+  const record = ctx.records.create({ kind: 'memory' }, recordId)
   const first = ctx.context.assemble({ agentId: brandString<AgentId>('a1'), recordId })
   assert.match(first.system, /usage「用量」：inline \/ focused · 没有内容/)
-  record.append('assistant/attempt', {
+  await record.append('assistant/attempt', {
     step: 1,
     attempt: 1,
     provider: 'p',

@@ -190,7 +190,7 @@ interface RecordAppender {
    * @param type - 事件类型。
    * @param data - 事件负载。
    */
-  append(type: string, data: unknown): unknown
+  append(type: string, data: unknown): Promise<unknown>
 }
 
 /** record 注册表的最小形状。 */
@@ -340,7 +340,7 @@ export class JobsService extends Service {
       settled: false,
     }
     this.jobs.set(id, job)
-    this.appendRecord(job, 'job/start', {
+    await this.appendRecord(job, 'job/start', {
       id,
       kind: job.kind,
       label: job.label,
@@ -593,7 +593,9 @@ export class JobsService extends Service {
     if (detail !== undefined) job.detail = detail
     // 保留未消费字节：裁剪起点最多到模型游标，不能超过它。
     trimRing(job.ring, this.settledRetainBytes, job.consumedBytes)
-    this.appendRecord(job, 'job/end', {
+    // 结算可能在同步回调里：这条提交不阻塞结算本身（内部已经捕获并上报失败），
+    // 读方按 record.seq 切新增事件时用 record.settled() 等它排空。
+    void this.appendRecord(job, 'job/end', {
       id: job.id,
       status: job.status,
       ...(job.exitCode === undefined ? {} : { exitCode: job.exitCode }),
@@ -624,7 +626,7 @@ export class JobsService extends Service {
    * @param type - 事件类型。
    * @param data - 事件负载。
    */
-  private appendRecord(job: TrackedJob, type: 'job/start' | 'job/end', data: unknown): void {
+  private async appendRecord(job: TrackedJob, type: 'job/start' | 'job/end', data: unknown): Promise<void> {
     const record = job.record
     if (record === undefined) {
       if (job.owner !== undefined) {
@@ -633,7 +635,7 @@ export class JobsService extends Service {
       return
     }
     try {
-      record.append(type, data)
+      await record.append(type, data)
     } catch (error) {
       process.stderr.write(
         `jobs: failed to persist ${type} for "${job.owner ?? '(unowned)'}": ${error instanceof Error ? error.message : String(error)}\n`,

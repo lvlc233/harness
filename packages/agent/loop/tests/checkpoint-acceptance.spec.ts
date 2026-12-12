@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createHarness } from '@new-harness/base'
+import { repairDanglingToolCalls } from '@new-harness/record'
 import type { Message, RecordEvent } from '@new-harness/record'
 import type { StreamEvent } from '@new-harness/llm'
 
@@ -34,11 +35,6 @@ interface ToolResultData {
   callId: string
   content: string
   isError?: boolean
-}
-
-interface CheckpointFailedData {
-  barrier: string
-  error: string
 }
 
 interface TurnEndData {
@@ -119,6 +115,8 @@ test('恢复按 tool/call 区分悬空调用：有 tool/call 记 TOOL_OUTCOME_UN
     let eventCountAfterFirstOpen = 0
     let diskAfterFirstOpen: Array<Record<string, unknown>> = []
     try {
+      // open 是纯读：补写发生在轮次开头（loop 的 #turn），这里显式走同一条路。
+      await repairDanglingToolCalls(first.record)
       const events = first.record.events()
       eventCountAfterFirstOpen = events.length
       const started = toolResults(events).filter((result) => result.callId === 'call-started')
@@ -173,6 +171,7 @@ test('恢复按 tool/call 区分悬空调用：有 tool/call 记 TOOL_OUTCOME_UN
 
     const second = await createHarness({ cwd, home, sessionId, ...LIGHT_OPTIONS })
     try {
+      await repairDanglingToolCalls(second.record)
       const events = second.record.events()
       assert.equal(events.length, eventCountAfterFirstOpen, '再次打开不允许重复追加修复事件')
       assert.equal(toolResults(events).filter((result) => result.callId === 'call-started').length, 1)
@@ -220,11 +219,8 @@ test('模型请求前的 checkpoint flush 失败时 fail-closed：不请求模�
 
       assert.equal(modelCalls, 0, 'flush 失败后不能发起模型请求')
       const events = harness.record.events()
-      const failures = events.filter((event) => event.type === 'checkpoint/failed')
-      assert.equal(failures.length, 1, '应当写入恰好一条 checkpoint/failed')
-      const failure = failures[0].data as CheckpointFailedData
-      assert.ok(['step', 'request', 'tool'].includes(failure.barrier), `barrier 必须是 step/request/tool，实际 ${failure.barrier}`)
-      assert.match(failure.error, /injected flush failure/)
+      // 提交点已经在 append() 上：屏障失败当场抛出，不再为它写 checkpoint/failed。
+      assert.equal(events.some((event) => event.type === 'checkpoint/failed'), false)
 
       const turnEnds = events.filter((event) => event.type === 'turn/end')
       assert.equal(turnEnds.length, 1)
@@ -238,10 +234,7 @@ test('模型请求前的 checkpoint flush 失败时 fail-closed：不请求模�
       disposed = true
 
       const disk = await readSessionFile(home, harness.sessionId)
-      assert.ok(
-        disk.some((line) => line.type === 'checkpoint/failed'),
-        'checkpoint/failed 必须随会话落盘',
-      )
+      assert.equal(disk.some((line) => line.type === 'checkpoint/failed'), false)
       const diskEnd = disk.filter((line) => line.type === 'turn/end').at(-1)
       assert.equal((diskEnd?.data as TurnEndData | undefined)?.outcome, 'failed')
     } finally {

@@ -177,10 +177,13 @@ function scenarioOf(seed: number): Scenario {
  * @param record - 目标 record。
  * @param route - 摘要路由，只写进事件身份。
  */
-function appendCheckpoint(record: RecordLog, route: { readonly provider: string; readonly model: string }): void {
+async function appendCheckpoint(
+  record: RecordLog,
+  route: { readonly provider: string; readonly model: string },
+): Promise<void> {
   const events = record.events()
   const endSeq = events.at(-1)!.seq
-  record.append('compaction/checkpoint', {
+  await record.append('compaction/checkpoint', {
     replace: { startSeq: 0, endSeq, message: { role: 'user', content: '[上下文检查点] 早前历史已压缩' } },
     trigger: 'pressure',
     turn: 1,
@@ -318,7 +321,7 @@ test('replay 性质：30 条随机会话的请求可深等重建，失败步只�
           if (scenario.compact && index === 1) {
             const record = app.ctx.records.get(app.recordId)
             assert.ok(record !== undefined)
-            appendCheckpoint(record, ROUTE)
+            await appendCheckpoint(record, ROUTE)
             sawCompact = true
           }
           sawImage ||= turns[index]!.sawImage

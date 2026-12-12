@@ -9,15 +9,18 @@
  * @module @new-harness/session-persistence-jsonl
  */
 
-import { appendFile, mkdir, readdir, readFile, stat } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, stat, truncate } from 'node:fs/promises'
+import type { FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import { brandString } from '@new-harness/brand'
-import { SessionPersistenceService, repairDanglingToolCalls } from '@new-harness/session-persistence'
+import { SessionPersistenceService } from '@new-harness/session-persistence'
 import { withFileLock, writeFileAtomic } from '@new-harness/atomic-write'
 import type { OpenedSession, OpenSessionOptions, SessionMeta } from '@new-harness/session-persistence'
 import type { Context } from 'cordis'
 import { sessionFile } from '@new-harness/home-paths'
+import { RecordPoisonedError } from '@new-harness/record'
 import type {
+  Durability,
   RecordEvent,
   RecordId,
   RecordMeta,
@@ -95,8 +98,16 @@ function assertHeader(file: string, header: SessionHeader): void {
  * @param file - JSONL 文件。
  * @returns header 与事件。
  */
-async function readSession(file: string): Promise<{ header: SessionHeader; events: RecordEvent[]; truncated: boolean }> {
+async function readSession(file: string): Promise<{
+  header: SessionHeader
+  events: RecordEvent[]
+  /** 末尾有一行没写完；它必须被截掉，否则下一次追加会把它挤到中间。 */
+  truncated: boolean
+  /** 文件不以换行结尾：最后一行完整但缺换行，下一次追加会与它粘成一行。 */
+  missingNewline: boolean
+}> {
   const text = await readFile(file, 'utf8')
+  const missingNewline = text.length > 0 && !text.endsWith('\n')
   const lines = text.split('\n').filter((line) => line.trim().length > 0)
   const first = lines.shift()
   if (first === undefined) throw new Error(`session file "${file}" is empty`)
@@ -122,7 +133,7 @@ async function readSession(file: string): Promise<{ header: SessionHeader; event
       throw new Error(`session file "${file}" has an invalid event at seq ${index}`)
     }
   }
-  return { header, events, truncated }
+  return { header, events, truncated, missingNewline }
 }
 
 /**
@@ -291,8 +302,6 @@ export interface SessionSummary {
   readonly reasoningEffort?: string
   /** 父会话 id；subagent 子会话使用。 */
   readonly parent?: string
-  /** 计划是否激活；没有进入过计划或读不出会话头时省略。 */
-  readonly plan?: boolean
   /** 第一条 user 消息的单行预览；没有或读不出时省略。 */
   readonly preview?: string
   /**
@@ -368,44 +377,50 @@ export async function listSessions(home: string): Promise<readonly SessionSummar
   return Object.freeze(summaries.sort((left, right) => right.updatedAt - left.updatedAt))
 }
 
-/** 一次没能落盘的追加。 */
-export interface SessionWriteFailure {
+/**
+ * 一次没能提交的追加。
+ *
+ * 名字里带 `seq` 是刻意的：调用方需要知道**哪一条**事件没有进入文件，而不只是
+ * 「写失败了」。这条事件从未存在过——文件已经截回已提交长度，内存日志也没有
+ * 推进，所以下一条事件复用同一个 seq，文件不会因此出现洞。
+ */
+export class SessionCommitError extends Error {
   /** 事件属于哪个会话。 */
   readonly sessionId: string
-  /** 被丢掉的事件的 seq；日志里因此会留下这个洞。 */
+
+  /** 没有提交的事件的 seq。 */
   readonly seq: number
-  /** 失败原因。 */
-  readonly error: Error
-}
-
-/**
- * `flush()` 报告的写入失败。
- *
- * 名字里带 `seq` 是刻意的：调用方需要知道**哪几条**事件没进文件，而不只是
- * 「写失败了」；重放时那个洞就是这么定位的。
- */
-export class SessionWriteError extends Error {
-  /** 本次报告涉及的追加，按发生顺序。 */
-  readonly failures: readonly SessionWriteFailure[]
-
-  /** 该实例累计没能落盘的追加数（含本次）。 */
-  readonly lostEvents: number
 
   /**
-   * @param failures - 本次报告涉及的追加。
-   * @param lostEvents - 累计丢失条数。
+   * @param sessionId - 会话 id。
+   * @param seq - 没有提交的事件的 seq。
+   * @param cause - 底层失败。
    */
-  constructor(failures: readonly SessionWriteFailure[], lostEvents: number) {
-    const seqs = failures.map((failure) => `${failure.sessionId}:${failure.seq}`).join(', ')
-    const first = failures[0]
+  constructor(sessionId: string, seq: number, cause: unknown) {
     super(
-      `session log append failed ${failures.length} time(s) since the last flush (${lostEvents} in total); not persisted: ${seqs}: ${first?.error.message ?? 'unknown error'}`,
-      first === undefined ? undefined : { cause: first.error },
+      `session "${sessionId}" event ${seq} was not committed: `
+        + (cause instanceof Error ? cause.message : String(cause)),
+      { cause },
     )
-    this.name = 'SessionWriteError'
-    this.failures = Object.freeze([...failures])
-    this.lostEvents = lostEvents
+    this.name = 'SessionCommitError'
+    this.sessionId = sessionId
+    this.seq = seq
   }
+}
+
+/** 一个已打开会话文件的写入状态。 */
+interface FileState {
+  /** 文件路径。 */
+  readonly file: string
+  /**
+   * 已确认的字节长度。
+   *
+   * 前 `committedLength` 字节是完整行，且最后一个字节是换行。写入失败时截回这里，
+   * 这一行就要么完整可见、要么完全不可见。
+   */
+  committedLength: number
+  /** 串行链：提交写入与 header 改写共用，保证两者不交错。 */
+  chain: Promise<unknown>
 }
 
 /** 把一个 record 的日志持久化到 JSONL；实现 seam 的 `ctx.sessionPersistence`。 */
@@ -416,22 +431,11 @@ export class SessionPersistence extends SessionPersistenceService {
   /** harness home。 */
   readonly home: string
 
-  /** record id → 文件路径。 */
-  private readonly files = new Map<string, string>()
+  /** record id → 文件写入状态。 */
+  private readonly files = new Map<string, FileState>()
 
-  /** 每个文件一条写入链，保证追加不交错。 */
-  private readonly chains = new Map<string, Promise<void>>()
-
-  /**
-   * 自上次 `flush()` 起没能落盘的追加。
-   *
-   * 事件已经交给 `record.append()`、调用方不可能收到同步错误，所以失败在这里
-   * 留底，由下一个 `flush()`（loop 的检查点屏障）抛出；不静默吞掉、也不重试。
-   */
-  private failures: SessionWriteFailure[] = []
-
-  /** 累计没有落盘的追加数；跨 `flush()` 不清零，作为已发生的事实留下。 */
-  private lostEvents = 0
+  /** 锁释放失败的累计次数。 */
+  private lockReleaseFailures = 0
 
   private disposed = false
 
@@ -442,41 +446,106 @@ export class SessionPersistence extends SessionPersistenceService {
   constructor(ctx: Context, options: SessionPersistenceOptions) {
     super(ctx)
     this.home = options.home
-    const files = this.files
-    const chains = this.chains
-    const ensureDir = async (): Promise<void> => {
-      await mkdir(join(this.home, 'sessions'), { recursive: true })
-    }
-    const writeLine = (sessionId: string, file: string, line: string, seq: number): Promise<void> => {
-      const previous = chains.get(file) ?? Promise.resolve()
-      const next = previous.then(async () => {
-        await ensureDir()
-        // header 改写拿的是同一把跨进程锁：不取锁的 append 会被 header 的
-        // 「读-合并-整文件替换」盖掉，跨进程时丢事件。
-        await withFileLock(file, { waitMs: 5_000 }, async () => {
-          await appendFile(file, line + '\n', 'utf8')
-        })
-      })
-      // 失败不留在写入链上：链继续推进后续写入，失败由 flush（也就是 loop 的
-      // 检查点屏障）统一暴露；否则一次失败会让该文件后续 append 永不执行，
-      // 并在没人 flush 时变成未处理的 rejection。
-      const settled = next.catch((error: unknown) => {
-        this.failures.push({ sessionId, seq, error: error instanceof Error ? error : new Error(String(error)) })
-        this.lostEvents += 1
-      })
-      chains.set(file, settled)
-      return settled
-    }
-    this.ctx.on('record/append', (record, event) => {
-      if (this.disposed) return
-      const file = files.get(String(record.id))
-      if (file === undefined) return
-      void writeLine(String(record.id), file, JSON.stringify(event), event.seq)
-    })
     ctx.effect(() => async () => {
       this.disposed = true
       await this.flush()
     }, 'sessionPersistence.flush()')
+  }
+
+  /**
+   * 锁释放失败的累计次数。
+   *
+   * 写入已经成功时锁文件残留是独立事件：提交不受影响，但「锁删不掉」必须查得到，
+   * 否则这个目录会悄悄变成谁都要等到超时的死锁。
+   */
+  get releaseFailures(): number {
+    return this.lockReleaseFailures
+  }
+
+  /**
+   * 构造某条 record 的提交端口。
+   *
+   * 端口是 `Record.append()` 的提交点：它返回成功，这条事件才算存在。写入失败时
+   * 文件截回已提交长度，调用方拿到 `SessionCommitError`；截断也失败时拿到
+   * `RecordPoisonedError`，record 自此拒绝追加。
+   * @param sessionId - 会话 id。
+   * @param state - 该文件的写入状态。
+   * @returns 提交端口。
+   */
+  private commitOf(sessionId: string, state: FileState): (event: RecordEvent) => Promise<void> {
+    return async (event) => {
+      if (this.disposed) {
+        throw new SessionCommitError(
+          sessionId,
+          event.seq,
+          new Error('session persistence is already disposed'),
+        )
+      }
+      const line = JSON.stringify(event) + '\n'
+      const bytes = Buffer.byteLength(line, 'utf8')
+      const run = state.chain.then(() => this.appendCommitted(sessionId, state, line, bytes, event.seq))
+      // 链只负责先后：失败照常拒绝调用方，不留在链上阻断后续提交。
+      state.chain = run.then(() => undefined, () => undefined)
+      return run
+    }
+  }
+
+  /**
+   * 在锁内追加一行；失败时截回已提交长度。
+   * @param sessionId - 会话 id。
+   * @param state - 该文件的写入状态。
+   * @param line - 已序列化的一行（含换行）。
+   * @param bytes - 这一行的字节数。
+   * @param seq - 事件 seq，只用于错误信息。
+   */
+  private async appendCommitted(
+    sessionId: string,
+    state: FileState,
+    line: string,
+    bytes: number,
+    seq: number,
+  ): Promise<void> {
+    try {
+      await withFileLock(state.file, {
+        waitMs: 5_000,
+        onReleaseError: () => {
+          this.lockReleaseFailures += 1
+        },
+      }, async () => {
+        let handle: FileHandle
+        try {
+          handle = await open(state.file, 'a')
+        } catch (error) {
+          // 打开就失败：一个字节都没写，文件没变，不需要回退。
+          throw new SessionCommitError(sessionId, seq, error)
+        }
+        try {
+          // 自己循环补短写：write 可能只写一部分而不报错，留下的半行会与下一行粘
+          // 在一起。
+          const buffer = Buffer.from(line, 'utf8')
+          let offset = 0
+          while (offset < buffer.length) {
+            const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset)
+            offset += bytesWritten
+          }
+          await handle.close()
+          state.committedLength += bytes
+        } catch (error) {
+          // 截回已提交长度：这一行要么完整可见，要么完全不可见。截断也失败时文件
+          // 状态未知，继续写只会造出重复 seq 或粘行。
+          try {
+            await truncate(state.file, state.committedLength)
+          } catch (rollbackError) {
+            throw new RecordPoisonedError(brandString<RecordId>(sessionId), { cause: rollbackError })
+          }
+          throw new SessionCommitError(sessionId, seq, error)
+        }
+      })
+    } catch (error) {
+      if (error instanceof SessionCommitError || error instanceof RecordPoisonedError) throw error
+      // 取锁失败：这一行一个字节都没写。
+      throw new SessionCommitError(sessionId, seq, error)
+    }
   }
 
   /**
@@ -492,18 +561,25 @@ export class SessionPersistence extends SessionPersistenceService {
     const id = sessionId === undefined ? newSessionId() : assertSessionId(sessionId)
     const existing = this.ctx.records.get(brandString<RecordId>(id))
     if (existing !== undefined) {
+      // 纯内存 record 不能被当成已打开的会话交出去：它的事件从来不会落盘，
+      // 认领它等于把「没有持久化」伪装成「已经持久化」。
+      if (!existing.isDurable) {
+        throw new Error(
+          `record "${id}" already exists as a memory-only record; refusing to adopt it as session "${id}"`,
+        )
+      }
       return { record: existing, sessionId: id, created: false }
     }
     const file = sessionFile(this.home, id)
     let header: SessionHeader | undefined
     let events: RecordEvent[] = []
-    let truncated = false
+    let needsRewrite = false
     let created = false
     try {
       const loaded = await readSession(file)
       events = loaded.events
       header = loaded.header
-      truncated = loaded.truncated
+      needsRewrite = loaded.truncated || loaded.missingNewline
     } catch (error) {
       if (!(error instanceof Error) || !('code' in error) || (error as NodeJS.ErrnoException).code !== 'ENOENT') {
         throw error
@@ -524,9 +600,9 @@ export class SessionPersistence extends SessionPersistenceService {
       await mkdir(join(this.home, 'sessions'), { recursive: true })
       await writeFileAtomic(file, serializeSession(header, []), { permissions: 0o644 })
     }
-    // 末尾半行已经被忽略；如果还留在文件里，下一次追加会把它挤到中间。
-    // 在恢复前原子重写为「header + 已校验事件」，截断只做一次。
-    if (truncated) {
+    // 末尾半行已经被忽略；缺换行的最后一行会在下一次追加时与新行粘在一起。
+    // 在恢复前原子重写为「header + 已校验事件」，只做一次。
+    if (needsRewrite) {
       await writeFileAtomic(file, serializeSession(header, events), { permissions: 0o644 })
     }
     // header 里的 recordId 是文件自述的身份；复制/改名后的文件不能按新文件名
@@ -534,17 +610,20 @@ export class SessionPersistence extends SessionPersistenceService {
     if (header.recordId !== id) {
       throw new Error(`session file "${file}" declares record id "${header.recordId}", expected "${id}"`)
     }
+    // 已提交长度取重写之后的实际大小：截断重写会重新序列化，字节数可能变。
+    const state: FileState = {
+      file,
+      committedLength: (await stat(file)).size,
+      chain: Promise.resolve(),
+    }
+    this.files.set(id, state)
+    const durability: Durability = { kind: 'durable', commit: this.commitOf(id, state) }
     const record = this.ctx.records.restore(
       brandString<RecordId>(id),
       events,
+      durability,
       header.meta,
     )
-    this.files.set(id, file)
-    // 恢复时先补悬空工具调用的明确结果（未开始 / 结果未知），再 flush：修复本身
-    // 必须落盘，否则下次恢复会重复修复；flush 失败则 open 失败，不把一个只修在
-    // 内存里的会话交出去。
-    const repaired = repairDanglingToolCalls(record)
-    if (repaired.length > 0) await this.flush()
     return { record, sessionId: id, created }
   }
 
@@ -567,22 +646,27 @@ export class SessionPersistence extends SessionPersistenceService {
   }
 
   /**
-   * 在写入链上合并元数据，避免与事件追加交错。
+   * 在提交链上合并元数据，避免与事件追加交错。
+   *
+   * header 改写是整文件替换：它必须排在已提交的写入之后，读到的行数才不少于已
+   * 提交 seq；替换之后已提交长度也要跟着更新，否则下一次写入失败时截回的是旧
+   * 长度。
    * @param sessionId - 会话 id。
    * @param patch - 要覆盖的字段。
    */
   private async mutateMeta(sessionId: string, patch: Partial<SessionMeta>): Promise<void> {
     const file = sessionFile(this.home, sessionId)
-    const previous = this.chains.get(file) ?? Promise.resolve()
+    const state = this.files.get(sessionId)
+    const previous = state?.chain ?? Promise.resolve()
     // 合并发生在 writeSessionMeta 的跨进程锁内，这里不再预读，避免陈旧快照覆盖。
-    // 前一次写入失败不该拦住这一次：排队只保证先后，不承担失败传播；每次写入的
-    // 成败都由各自的调用方从 `await next` 上看到。
+    // 前一次操作失败不该拦住这一次：排队只保证先后，不承担失败传播。
     const next = previous.catch(() => {}).then(async () => {
       await writeSessionMeta(this.home, sessionId, patch)
+      if (state !== undefined) state.committedLength = (await stat(file)).size
     })
-    // 链上留的这份只用于排下一次写入：它不是任何调用方的结果，所以它自己的拒绝
+    // 链上留的这份只用于排下一次操作：它不是任何调用方的结果，所以它自己的拒绝
     // 必须先被消化，否则一次锁超时就会变成无人处理的拒绝，把整个宿主带走。
-    this.chains.set(file, next.catch(() => {}))
+    if (state !== undefined) state.chain = next.catch(() => {})
     await next
   }
 
@@ -633,22 +717,14 @@ export class SessionPersistence extends SessionPersistenceService {
   }
 
   /**
-   * 等待所有写入落盘。
+   * 等待所有在途的提交与 header 改写完成。
    *
-   * 任何一次 append 失败都会在这里抛出（第一次失败的原因）；事件已经交给
-   * `record.append()`，调用方只能通过这个检查点屏障得知写入没有成功。
-   *
-   * 报过就清空：再抛一次旧失败不会带来新信息，却会把一个只是瞬时写不动的会话
-   * 永久判死。失败清单随报随清，累计条数 `lostEvents` 保留，所以「丢过几次」
-   * 仍然查得到。
-   * @returns 全部写入链完成时 resolve。
+   * 提交点已经在 `append()` 上：写失败当场 reject，不存在「已提交但没落盘」的状态，
+   * 所以这里没有失败可汇报。它只是给关闭与检查点一个「链已排空」的屏障。
+   * @returns 全部链完成时 resolve。
    */
   async flush(): Promise<void> {
-    await Promise.all([...this.chains.values()])
-    if (this.failures.length === 0) return
-    const failures = this.failures
-    this.failures = []
-    throw new SessionWriteError(failures, this.lostEvents)
+    await Promise.all([...this.files.values()].map((state) => state.chain))
   }
 }
 

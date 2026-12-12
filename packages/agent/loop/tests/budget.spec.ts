@@ -49,7 +49,7 @@ async function boot(): Promise<App> {
   await ctx.use(ContextRegistry)
   await ctx.use(ToolRegistry)
   await ctx.use(AgentLoop)
-  const record = ctx.records.create()
+  const record = ctx.records.create({ kind: 'memory' })
   const noop: ToolDefinition = {
     name: 'noop',
     description: 'test tool that returns a fixed line',

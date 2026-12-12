@@ -1,6 +1,9 @@
 /**
- * 恢复修复的契约测试：手工构造带悬空 tool call 的 JSONL，open 后派生历史出现
- * 明确的 unknown 结果；已有结果不动、重复恢复不重复追加、正常会话无额外事件。
+ * 悬空工具调用修复的契约测试：手工构造带悬空 tool call 的 JSONL。
+ *
+ * `open()` 是纯读：它不补任何事件。补写发生在轮次开头（loop 的 `#turn`），这里
+ * 直接调 `repairDanglingToolCalls` 验证补出来的结果；已有结果不动、重复修复不
+ * 重复追加、正常会话无额外事件。
  */
 
 import { test } from 'node:test'
@@ -9,7 +12,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
-import RecordStore from '@new-harness/record'
+import RecordStore, { repairDanglingToolCalls } from '@new-harness/record'
 import { brandString } from '@new-harness/brand'
 import type { CallId } from '@new-harness/record'
 import SessionPersistence, { SESSION_FORMAT_VERSION } from '../src/index.ts'
@@ -48,7 +51,7 @@ async function tempHome(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'harness-checkpoint-'))
 }
 
-test('1) 有 tool/call 的悬空调用：追加 TOOL_OUTCOME_UNKNOWN 结果，已有结果不动', async () => {
+test('1) 有 tool/call 的悬空调用：open 不写事件，轮首修复补 TOOL_OUTCOME_UNKNOWN', async () => {
   const root = await tempHome()
   await writeSession(root, 'session-cut', [
     { type: 'turn/start', data: { input: 'first' } },
@@ -77,6 +80,9 @@ test('1) 有 tool/call 的悬空调用：追加 TOOL_OUTCOME_UNKNOWN 结果，�
   const persistence = new SessionPersistence(first, { home: root })
   try {
     const opened = await persistence.open('session-cut')
+    // open 是纯读：悬空调用原样留着，不补任何事件。
+    assert.equal(opened.record.events().length, 12)
+    await repairDanglingToolCalls(opened.record)
     const events = opened.record.events()
     assert.equal(events.length, 13)
     const repair = events[12]!
@@ -99,18 +105,20 @@ test('1) 有 tool/call 的悬空调用：追加 TOOL_OUTCOME_UNKNOWN 结果，�
     )
     assert.equal(done.length, 1)
     assert.equal((done[0] as { content: string }).content, 'already done')
-    // open 自己会把修复 flush 到文件。
+    // 修复是普通提交：写进去就落盘。
+    await persistence.flush()
     assert.equal((await readSessionEvents(root, 'session-cut')).length, 13)
   } finally {
     await first.fiber.dispose()
   }
 
-  // 再恢复一次：修复幂等，不再追加第二条。
+  // 再恢复一次并再修一次：修复幂等，不再追加第二条。
   const second = new Context()
   await second.use(RecordStore)
   const again = new SessionPersistence(second, { home: root })
   try {
     const opened = await again.open('session-cut')
+    await repairDanglingToolCalls(opened.record)
     assert.equal(opened.record.events().length, 13)
     assert.equal(
       opened.record.events().filter((event) => event.type === 'tool/result').length,
@@ -127,15 +135,15 @@ test('2) 正常会话恢复不追加任何事件', async () => {
   await first.use(RecordStore)
   const persistence = new SessionPersistence(first, { home })
   const opened = await persistence.open()
-  opened.record.append('turn/start', { input: 'hello' })
-  opened.record.append('user/message', { content: 'hello' })
-  opened.record.append('assistant/message', {
+  await opened.record.append('turn/start', { input: 'hello' })
+  await opened.record.append('user/message', { content: 'hello' })
+  await opened.record.append('assistant/message', {
     content: '',
     toolCalls: [{ callId: brandString<CallId>('call-ok'), name: 'read_file', arguments: '{}' }],
   })
-  opened.record.append('tool/result', { callId: brandString<CallId>('call-ok'), content: 'ok' })
-  opened.record.append('step/end', { index: 1, toolCalls: 1 })
-  opened.record.append('turn/end', { steps: 1, outcome: 'completed' })
+  await opened.record.append('tool/result', { callId: brandString<CallId>('call-ok'), content: 'ok' })
+  await opened.record.append('step/end', { index: 1, toolCalls: 1 })
+  await opened.record.append('turn/end', { steps: 1, outcome: 'completed' })
   await persistence.flush()
   const before = opened.record.events().length
   await first.fiber.dispose()

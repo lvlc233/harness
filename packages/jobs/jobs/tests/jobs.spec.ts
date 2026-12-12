@@ -204,7 +204,7 @@ test('4) owner 隔离：别人的任务读不到、停不了；无主任务对�
 test('5) 生命周期事件写进 owner 的 record：job/start + job/end', async () => {
   const ctx = new Context()
   await ctx.use(RecordStore)
-  const record = ctx.records.create()
+  const record = ctx.records.create({ kind: 'memory' })
   const owner = String(record.id)
   const service = new JobsService(ctx)
   const job = await service.start({
@@ -280,7 +280,7 @@ test('7) 释放时取消运行中的任务并写结算事件', async () => {
   await ctx.use(RecordStore)
   new LocalSubprocessProvider(ctx)
   new LocalSandboxProvider(ctx, { root: cwd })
-  const record = ctx.records.create()
+  const record = ctx.records.create({ kind: 'memory' })
   const owner = String(record.id)
   const agent = { id: 'agent-1', sessionId: owner } as never
   mountJobTools(ctx, { cwd, approve: () => true, timeoutMs: 5000, killTimeoutMs: 1000 })

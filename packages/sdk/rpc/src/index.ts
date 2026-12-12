@@ -264,10 +264,13 @@ export async function createRpcServer(options: RpcServerOptions): Promise<RpcSer
    * @param meta - 请求 id。
    */
   const executeRun = async (run: ActiveRun, prompt: string, meta: RequestMeta): Promise<void> => {
+    // 旁路写入可能还在队列里：切点与读取都要先等队列排空。
+    await harness.record.settled()
     const startSeq = harness.record.seq
     try {
       harness.agent.send({ content: prompt })
       await harness.agent.whenIdle()
+      await harness.record.settled()
       const events = harness.record.events()
       let content = ''
       for (let index = startSeq; index < events.length; index += 1) {

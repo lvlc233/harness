@@ -403,9 +403,9 @@ export class PresentService extends Service {
    * @param record - 当前会话的 record。
    * @param payload - 从模型正文里拆出来的一段 present。
    */
-  accept(record: RecordLog, payload: PresentPayload): void {
+  async accept(record: RecordLog, payload: PresentPayload): Promise<void> {
     if (!payload.ok) {
-      record.append('present/failed', { error: payload.error })
+      await record.append('present/failed', { error: payload.error })
       return
     }
     const present = payload.present
@@ -414,14 +414,14 @@ export class PresentService extends Service {
     for (const block of present.blocks) {
       const owner = this.owners.find((candidate) => candidate.state === block.state)
       if (owner === undefined) {
-        record.append('present/failed', {
+        await record.append('present/failed', {
           error: `没有「${block.state}」这个状态；现在能上屏的是 ${this.owners.map((entry) => entry.state).join('、')}`,
         })
         return
       }
       const forms = formsOf(owner)
       if (!forms.includes(present.form)) {
-        record.append('present/failed', {
+        await record.append('present/failed', {
           error: `「${owner.title}」不支持 ${present.form} 形态；它能用的形态是 ${forms.join(' / ')}`,
         })
         return
@@ -434,7 +434,7 @@ export class PresentService extends Service {
         ...(present.form === 'ambient' ? { text: ambientTextOf(owner, context) } : {}),
       })
     }
-    record.append('present/action', {
+    await record.append('present/action', {
       by: present.by,
       reason: present.reason,
       form: present.form,

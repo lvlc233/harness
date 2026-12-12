@@ -13,14 +13,14 @@
  * @module @new-harness/capability-runtime/log
  */
 
-import { appendFile, mkdir, open, readFile, unlink } from 'node:fs/promises'
+import { mkdir, open, readFile, stat, truncate, unlink } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import { brandString } from '@new-harness/brand'
 import { writeFileAtomic } from '@new-harness/atomic-write'
 import { Context } from 'cordis'
-import { RecordStore } from '@new-harness/record'
-import type { RecordEvent, RecordEventMap, RecordId } from '@new-harness/record'
+import { RecordPoisonedError, RecordStore } from '@new-harness/record'
+import type { Durability, RecordEvent, RecordEventMap, RecordId } from '@new-harness/record'
 import { CAPABILITY_EVENT_TYPES } from './events.ts'
 import type { CapabilityEventType } from './events.ts'
 
@@ -111,6 +111,59 @@ async function acquireWriterLock(lockPath: string): Promise<void> {
   throw new Error(`could not acquire the capability record writer lock at ${lockPath}`)
 }
 
+/** 一个日志文件的已提交长度。 */
+interface CommitState {
+  /**
+   * 已确认的字节长度。
+   *
+   * 前 `committedLength` 字节是完整行且以换行结尾。写入失败时截回这里，这一行就
+   * 要么完整可见、要么完全不可见。
+   */
+  committedLength: number
+}
+
+/**
+ * 原子追加一行：成功才推进已提交长度，失败截回。
+ * @param file - 日志文件。
+ * @param state - 该文件的已提交长度。
+ * @param event - 待提交的事件。
+ */
+async function commitLine(file: string, state: CommitState, event: RecordEvent): Promise<void> {
+  const line = `${JSON.stringify(event)}\n`
+  const bytes = Buffer.byteLength(line, 'utf8')
+  const fail = (error: unknown): Error => new Error(
+    `capability record event ${event.seq} was not committed: `
+      + (error instanceof Error ? error.message : String(error)),
+    { cause: error },
+  )
+  let handle: FileHandle
+  try {
+    handle = await open(file, 'a')
+  } catch (error) {
+    // 打开就失败：一个字节都没写，文件没变，不需要回退。
+    throw fail(error)
+  }
+  try {
+    // 自己循环补短写：write 可能只写一部分而不报错，留下的半行会与下一行粘在一起。
+    const buffer = Buffer.from(line, 'utf8')
+    let offset = 0
+    while (offset < buffer.length) {
+      const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset)
+      offset += bytesWritten
+    }
+    await handle.close()
+    state.committedLength += bytes
+  } catch (error) {
+    // 截回已提交长度；截断也失败时文件状态未知，record 进入 poisoned 终态。
+    try {
+      await truncate(file, state.committedLength)
+    } catch (rollbackError) {
+      throw new RecordPoisonedError(brandString<RecordId>(CAPABILITY_RECORD_ID), { cause: rollbackError })
+    }
+    throw fail(error)
+  }
+}
+
 /**
  * capability record 的日志。
  *
@@ -124,8 +177,6 @@ export class CapabilityRecordLog {
   private readonly lockFile: string
   private readonly ctx: Context
   private readonly record: ReturnType<RecordStore['restore']>
-  private chain: Promise<void> = Promise.resolve()
-  private failure: Error | undefined
   private closed = false
 
   /**
@@ -215,7 +266,10 @@ export class CapabilityRecordLog {
       }
       const ctx = new Context()
       const store = new RecordStore(ctx)
-      const record = store.restore(brandString<RecordId>(CAPABILITY_RECORD_ID), events)
+      // 已确认长度取重写之后的实际大小：截断重写会重新序列化，字节数可能变。
+      const state: CommitState = { committedLength: (await stat(file)).size }
+      const durability: Durability = { kind: 'durable', commit: (event) => commitLine(file, state, event) }
+      const record = store.restore(brandString<RecordId>(CAPABILITY_RECORD_ID), events, durability)
       return new CapabilityRecordLog(options.home, ctx, record)
     } catch (error) {
       await unlink(join(dir, 'capabilities.lock')).catch(() => {})
@@ -232,37 +286,27 @@ export class CapabilityRecordLog {
   }
 
   /**
-   * 追加一个 capability 事件并排进落盘链。
+   * 追加一个 capability 事件。
+   *
+   * 提交点只有一个：这一行写入成功之后事件才进入日志。写入失败时文件截回已提交
+   * 长度、事件从未存在，调用方拿到错误；调用方因此必须 `await`。
    * @param type - capability 事件类型。
    * @param data - 事件负载。
    * @returns 已提交事件。
    */
-  append<T extends CapabilityEventType>(type: T, data: RecordEventMap[T]): RecordEvent<T> {
+  async append<T extends CapabilityEventType>(type: T, data: RecordEventMap[T]): Promise<RecordEvent<T>> {
     if (this.closed) throw new Error('capability record log is closed')
-    const event = this.record.append(type, data)
-    this.enqueue(`${JSON.stringify(event)}\n`)
-    return event
+    return await this.record.append(type, data)
   }
 
   /**
-   * 把一行追加排到写链上；失败留底，由 {@link flush} 抛出。
-   * @param line - 已序列化的一行。
-   */
-  private enqueue(line: string): void {
-    this.chain = this.chain.then(async () => {
-      await appendFile(this.file, line, 'utf8')
-    }).catch((error: unknown) => {
-      this.failure ??= error instanceof Error ? error : new Error(String(error))
-    })
-  }
-
-  /**
-   * 等待全部写入落盘；任何一次失败在这里抛出。
-   * @returns 写入完成时 resolve。
+   * 等待全部在途提交完成。
+   *
+   * 提交点已经在 `append()` 上：写失败当场 reject，没有滞后失败可汇报。
+   * @returns 在途提交完成时 resolve。
    */
   async flush(): Promise<void> {
-    await this.chain
-    if (this.failure !== undefined) throw this.failure
+    // 提交由 record 的串行队列串行化，append 的 await 已经保证在途写入完成。
   }
 
   /**

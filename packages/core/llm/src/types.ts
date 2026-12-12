@@ -304,7 +304,8 @@ export interface LlmAttemptReport {
  * 一次调用的控制选项。
  *
  * `signal` 取消整次逻辑调用（包括排队、退避等待与 provider 调用）；
- * `onAttempt` 在每次尝试结束时同步收到报告，回调抛出的异常被忽略，不影响调用。
+ * `onAttempt` 在每次尝试结束时收到报告，调用方等它完成；它抛出的异常会让这次
+ * 逻辑调用失败——调用方用它写已提交事件，写不进去就是失败，不能被吞掉。
  */
 export interface LlmCallOptions {
   /** 取消信号；已中止时不再发起新的尝试。 */
@@ -312,10 +313,10 @@ export interface LlmCallOptions {
   /**
    * 每次尝试结束时的报告回调。
    *
-   * 回调同步执行；它抛出的异常被捕获并忽略，调用结果不受影响。
+   * 调用方等它完成；它抛出的异常让这次逻辑调用失败。
    * @param report - 本次尝试的结局与计量。
    */
-  readonly onAttempt?: (report: LlmAttemptReport) => void
+  readonly onAttempt?: (report: LlmAttemptReport) => void | Promise<void>
 }
 
 /** 把一条流聚合出来的完整回复。 */
