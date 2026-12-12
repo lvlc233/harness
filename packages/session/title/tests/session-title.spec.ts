@@ -28,7 +28,7 @@ test('2) 第一条 user 消息写入标题，显式标题不覆盖', { timeout: 
   // 等 onSettled，而不是轮询侧车文件：写入完成时回调一定已经触发，测试不再
   // 受并行负载下“2 秒还没等到”的影响；5s 只是兜住“回调根本没来”的错误。
   const autoWritten = new Promise<string | undefined>((resolve) => {
-    watchAutoTitle(ctx, { home, record: auto.record, persistence, onSettled: resolve })
+    watchAutoTitle(ctx, { home, record: auto.record, persistence, onSettled: resolve, onError: () => {} })
   })
   await auto.record.append('user/message', { content: 'Explain the build' })
   assert.equal(await autoWritten, 'Explain the build')
@@ -37,7 +37,7 @@ test('2) 第一条 user 消息写入标题，显式标题不覆盖', { timeout: 
   const explicit = await persistence.open('explicit')
   await persistence.setTitle('explicit', 'Manual')
   const explicitSettled = new Promise<string | undefined>((resolve) => {
-    watchAutoTitle(ctx, { home, record: explicit.record, persistence, onSettled: resolve })
+    watchAutoTitle(ctx, { home, record: explicit.record, persistence, onSettled: resolve, onError: () => {} })
   })
   await explicit.record.append('user/message', { content: 'other' })
   // 已有标题时处理完回调 undefined，侧车保持手工标题。

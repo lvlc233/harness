@@ -20,6 +20,7 @@ import SessionPersistence, {
   readSessionMeta,
   SESSION_FORMAT_VERSION,
   SessionCommitError,
+  SessionWriteConflictError,
 } from '../src/index.ts'
 
 /**
@@ -191,29 +192,70 @@ test('8) 非当前格式版本直接失败，不迁移也不读旧旁路文件',
   await ctx.fiber.dispose()
 })
 
-test('9) 两个真实子进程并发更新 header 的不同字段都保留（跨进程锁）', async () => {
+test('9) 一个会话文件同一时刻只有一个写者：持有者活着时第二个进程打不开', async () => {
   const { ctx, persistence, home } = await boot()
-  const sessionId = (await persistence.open('concurrent')).sessionId
+  const opened = await persistence.open('exclusive')
+  await opened.record.append('user/message', { content: 'hello' })
+  await persistence.flush()
+
   const here = dirname(fileURLToPath(import.meta.url))
   const repoRoot = resolve(here, '..', '..', '..', '..')
-  const child = join(here, 'meta-child.ts')
+  const child = join(here, 'open-child.ts')
   const tsxCli = join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs')
-  const run = (field: string, value: string): Promise<number> => new Promise((resolveChild, reject) => {
-    const childProcess = spawn(process.execPath, [tsxCli, child, home, sessionId, field, value], {
+  const run = (): Promise<{ code: number; stdout: string }> => new Promise((resolveChild, reject) => {
+    const childProcess = spawn(process.execPath, [tsxCli, child, home, opened.sessionId], {
       cwd: repoRoot,
       windowsHide: true,
-      stdio: 'ignore',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    childProcess.stdout?.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8')
     })
     childProcess.on('error', reject)
-    childProcess.on('close', (code) => resolveChild(code ?? -1))
+    childProcess.on('close', (code) => resolveChild({ code: code ?? -1, stdout }))
   })
-  const [providerCode, modelCode] = await Promise.all([run('provider', 'p-concurrent'), run('model', 'm-concurrent')])
-  assert.equal(providerCode, 0)
-  assert.equal(modelCode, 0)
-  const meta = await readSessionMeta(home, sessionId)
-  assert.equal(meta.provider, 'p-concurrent')
-  assert.equal(meta.model, 'm-concurrent')
+
+  // 父进程持有租约：第二个进程必须当场失败，而不是各自从文件内容起编号。
+  const blocked = await run()
+  assert.equal(blocked.code, 1, `第二个进程应被拒绝：${blocked.stdout}`)
+  assert.match(blocked.stdout, /conflict/)
+
+  // 父进程释放之后才轮得到它；它读到的正是父进程已提交的全部事件。
   await ctx.fiber.dispose()
+  const allowed = await run()
+  assert.equal(allowed.code, 0, `租约释放后应能打开：${allowed.stdout}`)
+  assert.match(allowed.stdout, /events=1/)
+})
+
+test('9b) 同进程第二个实例打开同一个会话直接失败，交接才接得过去', async () => {
+  const { ctx, persistence, home } = await boot()
+  const opened = await persistence.open('handover')
+  await opened.record.append('user/message', { content: 'hello' })
+  await persistence.flush()
+
+  const second = await boot(home)
+  try {
+    await assert.rejects(
+      () => second.persistence.open('handover'),
+      (error: unknown) => error instanceof SessionWriteConflictError
+        && error.sessionId === 'handover'
+        && error.holderPid === process.pid,
+    )
+    // 交接：record 带着已提交的日志与 seq 过去，新持有者接着编号。
+    const adopted = await second.persistence.open('handover', { takeOver: persistence })
+    assert.equal(adopted.record, opened.record)
+    assert.equal(adopted.record.seq, 1)
+    const next = await adopted.record.append('assistant/message', { content: 'hi' })
+    assert.equal(next.seq, 1)
+    // 旧持有者不再写这个会话：写权已经交出去了。
+    await assert.rejects(() => persistence.updateMeta('handover', { title: 'x' }), /not held by this persistence/)
+  } finally {
+    await second.ctx.fiber.dispose()
+    await ctx.fiber.dispose()
+  }
+  const events = await readSessionEvents(home, 'handover')
+  assert.deepEqual(events.map((event) => event.seq), [0, 1])
 })
 test('10) 一次 append 失败：事件从未存在，文件逐字节不变，下一条复用同一个 seq', async () => {
   const { ctx, persistence, home } = await boot()
@@ -247,10 +289,10 @@ test('10) 一次 append 失败：事件从未存在，文件逐字节不变，�
   const text = await readFile(file, 'utf8')
   assert.match(text, /"after"/)
   assert.equal(text.includes('"lost"'), false)
-  // 重新打开：密排校验通过，会话没有被打坏。
+  // 重新打开：密排校验通过，会话没有被打坏。先释放写权——同一时刻只有一个写者。
+  await ctx.fiber.dispose()
   const reopened = await boot(home)
   const restored = await reopened.persistence.open(opened.sessionId)
   assert.equal(restored.record.seq, seqBefore + 1)
   await reopened.ctx.fiber.dispose()
-  await ctx.fiber.dispose()
 })

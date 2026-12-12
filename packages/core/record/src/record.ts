@@ -615,8 +615,8 @@ export class Record {
   /** 供 fork 使用的来源信息。 */
   readonly meta: RecordMeta
 
-  private readonly store: RecordStore
-  private readonly durability: Durability
+  private store: RecordStore
+  private durability: Durability
   private readonly log: RecordEvent[] = []
   private detached = false
   private poisoned = false
@@ -706,6 +706,26 @@ export class Record {
    */
   async settled(): Promise<void> {
     await this.tail
+  }
+
+  /**
+   * 把这条 record 的归属与提交端口交给另一个 store。
+   *
+   * 一个文件同一时刻只有一个写者（编号权唯一），所以写权交接时 record 本身不必
+   * 重建：它带着已提交的日志与 seq 过去，新持有者从当前长度接着编号。交接排在
+   * 串行队列里——换之前入队的提交仍走旧端口，换之后走新端口，中间不会有一条提交
+   * 落在旧端口上却被新持有者当成自己的。
+   * @param store - 新的注册表。
+   * @param durability - 新的持久化契约。
+   * @returns 交接完成（此前入队的提交全部走完）时 resolve。
+   */
+  rebind(store: RecordStore, durability: Durability): Promise<void> {
+    const run = this.tail.then(() => {
+      this.store = store
+      this.durability = durability
+    })
+    this.tail = run.then(() => undefined, () => undefined)
+    return run
   }
 
   /**

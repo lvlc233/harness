@@ -100,6 +100,35 @@ export class RecordStore extends Service {
   }
 
   /**
+   * 把一条已经存在的 record 登记进本注册表。
+   *
+   * 写权交接用：会话的 record 换持有者时，record 实例带着已提交的日志过去，
+   * 由 {@link Record.rebind} 把它的 store 与提交端口一并换掉。登记进来的 record
+   * 从此能按 id 在本 context 里查到；它自己的 store 引用必须已经指向这里，
+   * 否则 `record/append` 会发给旧 context 的监听者。
+   * @param record - 要登记的 record。
+   */
+  adopt(record: Record): void {
+    if (this.records.has(record.id)) {
+      throw new Error(`record "${record.id}" already exists`)
+    }
+    this.records.set(record.id, record)
+  }
+
+  /**
+   * 只从注册表里忘掉一条 record，不阻止它继续追加。
+   *
+   * 写权交接用：record 换持有者之后旧注册表不再列出它，但它本身仍然活着（现在
+   * 属于另一个 store）。`remove()` 会 detach，交接不能用它——那会把一条正在被
+   * 新持有者写的 record 变成拒绝追加。
+   * @param record - 要忘掉的 record；注册表里同 id 是另一条实例时不动。
+   */
+  forget(record: Record): void {
+    if (this.records.get(record.id) !== record) return
+    this.records.delete(record.id)
+  }
+
+  /**
    * 读取当前挂载的附件服务；没有 provider 时返回 undefined。
    *
    * 用 `ctx.get()` 而不是 `static inject`：附件是可选能力，纯文本会话不需要

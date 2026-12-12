@@ -37,7 +37,7 @@ import type { ContextPressurePayload, FilePayload, LlmConfigPayload, LlmConfigPr
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { searchSessions } from '@new-harness/session-query'
-import { forkSession, listSessions, readSessionMeta, writeSessionMeta } from '@new-harness/session-persistence-jsonl'
+import { forkSession, listSessions, readSessionMeta } from '@new-harness/session-persistence-jsonl'
 import { readTrace } from '@new-harness/session-trace'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import { measureContext } from '@new-harness/llm-token-meter'
@@ -1597,7 +1597,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     },
   }
   const build = async (
-    target: { sessionId?: string; mode?: string; deferModeMeta?: boolean },
+    target: { sessionId?: string; mode?: string; deferModeMeta?: boolean; takeOverFrom?: Harness },
     source: HarnessOptions = baseOptions,
   ): Promise<Harness> => {
     let sessionId: string | undefined
@@ -1632,6 +1632,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         .join('\n\n'),
       approve,
       ...(target.deferModeMeta === true ? { deferModeMeta: true } : {}),
+      ...(target.takeOverFrom === undefined ? {} : { takeOverFrom: target.takeOverFrom }),
     })
     for (const warning of harness.composeWarnings) process.stderr.write(`profile: ${warning}\n`)
     // 模型可发起的动作通道：目录由能力清单现读、进系统提示词；正文里的
@@ -1745,14 +1746,30 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     if (closing) return
     const previous = sessionHost
     const activeId = previous.sessionId
+    // 重建要接同一个已打开的会话：写权由旧 harness 显式交接过来。两个写者各自从
+    // 文件内容起编号会造出重复 seq，事后无法分辨谁对谁错。
+    const previousHarness = activeId === undefined ? undefined : previous.get(activeId)
     let rebuilt: Harness
     try {
-      rebuilt = await build(activeId === undefined ? {} : { sessionId: activeId })
+      rebuilt = await build(
+        activeId === undefined
+          ? {}
+          : { sessionId: activeId, ...(previousHarness === undefined ? {} : { takeOverFrom: previousHarness }) },
+      )
     } catch (error) {
       noteReloadFailure('harness rebuild failed', error)
       return
     }
     if (closing) {
+      // 关闭发生在重建之后：写权已经交出去，必须先交回，否则旧 harness 剩下的
+      // record 再也写不进这个会话。
+      if (previousHarness !== undefined) {
+        try {
+          await rebuilt.ctx.sessionPersistence.handOver(activeId!, previousHarness.ctx.sessionPersistence)
+        } catch (error) {
+          noteReloadFailure('harness hand-back failed', error)
+        }
+      }
       await rebuilt.dispose()
       return
     }
@@ -1817,7 +1834,8 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       if (harness === undefined) throw new Error(`session "${sessionId}" is not open`)
       if (mode === null) {
         // 显式 undefined 让 header 合并时删掉这个键；pinnedMode 因此被清空。
-        await writeSessionMeta(dataHome, sessionId, { pinnedMode: undefined })
+        // header 改写走持有写权的那一个实例：会话文件同一时刻只有一个写者。
+        await harness.ctx.sessionPersistence.updateMeta(sessionId, { pinnedMode: undefined })
         return {}
       }
       if (mode !== harness.mode.id) {
@@ -1826,7 +1844,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
           `pinning "${mode}" is a mode switch; POST /api/session/mode with {"mode":"${mode}"} instead`,
         )
       }
-      await writeSessionMeta(dataHome, sessionId, { pinnedMode: mode })
+      await harness.ctx.sessionPersistence.updateMeta(sessionId, { pinnedMode: mode })
       return { pinnedMode: mode }
     },
     listSessions: async () => {
@@ -1891,8 +1909,9 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         },
         commit: async (staged) => {
           // 只有用户显式换方式才写 pin（“我定的方式”）；路由器自动切不写。
-          // mode 与 pin 在同一次 writeSessionMeta 里落盘，重载后不会只生效一半。
-          await writeSessionMeta(dataHome, sessionId, {
+          // mode 与 pin 在同一次 header 合并里落盘，重载后不会只生效一半。
+          // 写的是 staging：写权在阶段 1 已经交到它手里，旧 harness 此刻不再持有。
+          await staged.ctx.sessionPersistence.updateMeta(sessionId, {
             mode: staged.mode.id,
             ...(switchOptions.pin ? { pinnedMode: staged.mode.id } : {}),
           })

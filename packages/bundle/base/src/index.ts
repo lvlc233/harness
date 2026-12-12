@@ -388,6 +388,14 @@ export interface CreateHarnessOptions extends HarnessOptions {
    * 不能设置这个字段。
    */
   readonly deferModeMeta?: boolean
+  /**
+   * 从这个 context 的持久化服务接管会话的写权。
+   *
+   * 一个会话文件同一时刻只有一个写者：重建 harness（重载 profile、切换模式）要接
+   * 同一个已打开的会话时必须显式交接，否则第二个写者会各自从文件内容起编号。
+   * 只取它的 `ctx.sessionPersistence`，不把整个 harness 传进来。
+   */
+  readonly takeOverFrom?: { readonly ctx: Context }
 }
 
 /**
@@ -415,11 +423,14 @@ export async function createHarness(options: CreateHarnessOptions = {}): Promise
   // 缺口启动），运行中每次组装也由 loop 再查一遍服务是否还在。
   assertModeCapabilities(ctx, mode)
   const persistence = ctx.sessionPersistence
+  // 重建 harness 接同一个已打开的会话时，写权由上一个持有者显式交接过来。
+  const takeOver = options.takeOverFrom?.ctx.sessionPersistence
   // resume 指定了具体 id 时它必须已经存在：找不到就报错，不新建同名空会话。
   const opened = await persistence.open(composed.requestedSession, {
     ...(resolvedOptions.resume === true && resolvedOptions.sessionId !== undefined
       ? { mustExist: true }
       : {}),
+    ...(takeOver === undefined ? {} : { takeOver }),
   })
   // 恢复一个已存在的会话却只能落到缺省模式：当前格式建会话时必写 mode，这只
   // 可能是坏头/旧格式。直接报错，不把 react 冒充成它的模式。
