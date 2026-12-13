@@ -221,9 +221,15 @@
   top: 68px;
   right: 20px;
   left: auto;
-  width: min(420px, calc(100vw - 32px));
-  max-height: min(72vh, 680px);
-  border-radius: var(--r-xl);
+  width: min(400px, calc(100vw - 32px));
+  height: min(72vh, 520px);
+  max-height: calc(100vh - 96px);
+  border-radius: var(--r-lg);
+  border-color: var(--line-strong);
+  background: var(--surface-solid);
+  box-shadow: var(--shadow-sheet);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   transform-origin: top right;
   animation: popover-in var(--dur-3) var(--ease-spring);
 }
@@ -538,6 +544,7 @@
     right: 12px;
     left: 12px;
     width: auto;
+    height: min(74vh, 520px);
   }
 
   .session-bar {
