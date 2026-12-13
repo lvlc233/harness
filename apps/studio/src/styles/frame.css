@@ -219,7 +219,8 @@
 
 .surface.popover {
   top: 68px;
-  right: max(16px, calc((100vw - var(--content-w)) / 2 - 24px));
+  right: 20px;
+  left: auto;
   width: min(420px, calc(100vw - 32px));
   max-height: min(72vh, 680px);
   border-radius: var(--r-xl);
