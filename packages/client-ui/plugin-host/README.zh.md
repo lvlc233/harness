@@ -11,6 +11,8 @@ kind: "package-reference"
 
 UI 插件协议的浏览器半边。宿主把 `<home>/ui-plugins/*` 合成为启动图（`GET /ui-plugins/boot.json`）；这个包校验启动图、把插件声明的每一行做成惰性 import 的 React 组件、把插件的 `apply(api)` 跑在各自的 Cordis fiber 里，并在宿主推来新 revision 时原地热替换。它不包含任何表现：行挂到哪里（工作台 slot、被召唤的表面、面板）由宿主决定。
 
+合法 slot 是 `stage` / `overlay` / `inspector` / `dock`。`dock` 表示宿主把这一行做成会话条上的常驻入口 chip，点击后召唤对应表面——它是「怎么呈现这一行」的声明，不含能力语义；删掉声明了 dock 的插件，入口随插件一起消失。
+
 ## Table of Contents
 
 - [使用这个包](#使用这个包)

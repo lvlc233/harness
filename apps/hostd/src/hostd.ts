@@ -34,6 +34,7 @@ import { CapabilityHostError, argsHashOf, createCapabilityDaemon, createCapabili
 import type { CapabilityRuntime, GestureStore } from '@new-harness/capability-runtime'
 import { LeaseError, openHomeLease } from './lease.ts'
 import type { HomeLease } from './lease.ts'
+import { addNote, readNotes } from './notes.ts'
 import type { ContextPressurePayload, FilePayload, LlmConfigPayload, LlmConfigProvider, LlmConfigUpdate, ModeRouteResult, ModelsProviderModel, TreePayload, UsageModelRow, UsagePayload } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
@@ -170,7 +171,7 @@ const UI_PLUGIN_CONTENT_TYPES: Readonly<Record<string, string>> = {
 }
 
 /** 插件行允许的挂载点。 */
-const UI_PLUGIN_SLOTS: ReadonlySet<string> = new Set(['stage', 'overlay', 'inspector'])
+const UI_PLUGIN_SLOTS: ReadonlySet<string> = new Set(['stage', 'overlay', 'inspector', 'dock'])
 
 /** 文件事件到 revision 重算之间的去抖窗口。 */
 const UI_WATCH_DEBOUNCE_MS = 200
@@ -238,7 +239,7 @@ interface UiPluginRow {
   /** slot 内唯一的行标识；与客户端内建行同 id 时覆盖它。 */
   readonly id: string
   /** 行所属挂载点。 */
-  readonly slot: 'stage' | 'overlay' | 'inspector'
+  readonly slot: 'stage' | 'overlay' | 'inspector' | 'dock'
   /** 人类可读的名字，只用于说明与调试。 */
   readonly title?: string
   /** 同 slot 内的排序值，缺省为 0。 */
@@ -2055,6 +2056,9 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     // 两者都每次现读 `<home>/commands`：往里放一个 md 立刻生效，不用重启进程。
     commands: async () => ({ schemaVersion: 1, commands: await listCommandSummaries(dataHome) }),
     expandSlashCommand: (text) => expandSlashText(dataHome, text),
+    // 灵感集：落 <home>/notes/ideas.jsonl，插件经 /api/notes 读写；宿主只注入能力。
+    readNotes: () => readNotes(dataHome),
+    addNote: (text) => addNote(dataHome, text),
     tree: (path) => listDirectory(cwd, path),
     file: (path) => readTextFile(cwd, path),
   })

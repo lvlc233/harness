@@ -8,10 +8,10 @@ import {
 } from '@new-harness/client-ui-plugin-host'
 import type { SurfaceDef, SurfaceKind, SurfaceRenderProps } from './surfaces'
 
-/** 插件行在 Studio 里的表面形态：stage→舞台、overlay→纸页、inspector→面板。 */
+/** 插件行在 Studio 里的表面形态：stage→舞台、inspector/dock→面板、overlay→纸页。 */
 function kindOf(slot: UiPluginRow['slot']): SurfaceKind {
   if (slot === 'stage') return 'stage'
-  if (slot === 'inspector') return 'panel'
+  if (slot === 'inspector' || slot === 'dock') return 'panel'
   return 'sheet'
 }
 
@@ -33,6 +33,10 @@ function defsFromRows(rows: readonly UiPluginRow[]): SurfaceDef[] {
       group: '插件',
       icon: 'extensions',
       keywords: ['插件', 'plugin', row.id],
+      // dock 行由会话条的常驻 chip 打开，不在命令中心再列一遍；label 用插件标题。
+      ...(row.slot === 'dock'
+        ? { hidden: true, dock: { label: row.title ?? row.id } }
+        : {}),
       component: row.component as ComponentType<SurfaceRenderProps>,
     })
   }

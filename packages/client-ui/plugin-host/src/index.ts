@@ -21,8 +21,8 @@ import * as ReactDOMClient from 'react-dom/client'
 import { Context } from 'cordis'
 import type { Fiber } from 'cordis'
 
-/** 插件行允许的挂载点。 */
-export type UiPluginSlot = 'stage' | 'overlay' | 'inspector'
+/** 插件行允许的挂载点；dock 是宿主把它做成会话条常驻入口的声明。 */
+export type UiPluginSlot = 'stage' | 'overlay' | 'inspector' | 'dock'
 
 /**
  * 插件运行时产出的一行。
@@ -49,7 +49,7 @@ const BOOT_URL = '/ui-plugins/boot.json'
 const EVENTS_URL = '/ui-plugins/events'
 
 /** 合法挂载点，用于运行时校验插件声明。 */
-const SLOT_NAMES: ReadonlySet<string> = new Set<UiPluginSlot>(['stage', 'overlay', 'inspector'])
+const SLOT_NAMES: ReadonlySet<string> = new Set<UiPluginSlot>(['stage', 'overlay', 'inspector', 'dock'])
 
 /**
  * 固定模块表：插件不允许自己打包 React，只能从宿主这里取。

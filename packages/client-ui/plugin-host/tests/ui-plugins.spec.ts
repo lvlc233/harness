@@ -239,6 +239,20 @@ test('非法条目与坏行被丢弃，重复 id 只留第一个', () => {
   assert.deepEqual(boot.entries[0]?.rows.map((def) => def.id), ['ok'])
 })
 
+test('dock 是合法挂载点，sidebar 仍被丢弃', () => {
+  const boot = parsePluginBoot({
+    entries: [{
+      id: 'dock-plugin',
+      url: '/ui-plugins/dock/client.js',
+      rows: [
+        { id: 'ideas', slot: 'dock', title: '想法' },
+        { id: 'nope', slot: 'sidebar' },
+      ],
+    }],
+  })
+  assert.deepEqual(boot.entries[0]?.rows, [{ id: 'ideas', slot: 'dock', title: '想法' }])
+})
+
 test('不认识的整体形状归一化为空启动图，不抛错', () => {
   const empty: PluginBoot = { release: null, revision: null, entries: [], warnings: [] }
   assert.deepEqual(parsePluginBoot(null), empty)

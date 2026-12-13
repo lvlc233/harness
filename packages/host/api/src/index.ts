@@ -788,6 +788,26 @@ export interface CommandsPayload {
   readonly commands: readonly SlashCommandPayload[]
 }
 
+/**
+ * 一条灵感：灵感集里的一条想法。
+ *
+ * `text` 是正文，`at` 是宿主写入时的 ISO 时间；顺序由返回数组给出。
+ */
+export interface NoteEntry {
+  /** 正文，非空。 */
+  readonly text: string
+  /** 写入时间（ISO 8601）。 */
+  readonly at: string
+}
+
+/** `GET /api/notes` 的灵感集载荷。 */
+export interface NotesPayload {
+  /** 载荷版本；当前为 1。 */
+  readonly schemaVersion: 1
+  /** 灵感条目，按写入顺序从旧到新。 */
+  readonly notes: readonly NoteEntry[]
+}
+
 /** `GET /api/usage` 的会话用量。 */
 export interface UsagePayload {
   /** 载荷版本；当前为 1。 */
@@ -1202,6 +1222,21 @@ export interface ModeRouteResult {
    * 带附件（`blocks`）的消息不展开：命令只认纯文本。
    */
   readonly expandSlashCommand?: (text: string) => string | Promise<string>
+  /**
+   * 读取灵感集；提供时启用 `GET /api/notes`。
+   *
+   * 宿主从自己的 home 读，本包只声明载荷形状与路由。
+   */
+  readonly readNotes?: () => NotesPayload | Promise<NotesPayload>
+  /**
+   * 追加一条灵感；提供时启用 `POST /api/notes`。
+   *
+   * 只有非空字符串能写入；宿主落盘失败时抛出，路由回 400 并带上原因，不伪装成功。
+   *
+   * @param text - 灵感正文。
+   * @returns 追加后的完整载荷。
+   */
+  readonly addNote?: (text: string) => NotesPayload | Promise<NotesPayload>
   /** 列一层目录（path 相对 cwd）；提供时启用 `GET /api/tree`。 */
   readonly tree?: (path: string) => Promise<TreePayload>
   /** 读一个文本文件（path 相对 cwd）；提供时启用 `GET /api/file`。 */
@@ -2439,6 +2474,27 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         }
         if (request.method === 'GET' && url.pathname === '/api/commands' && options.commands !== undefined) {
           json(response, 200, await options.commands())
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/notes' && options.readNotes !== undefined) {
+          try {
+            json(response, 200, await options.readNotes())
+          } catch (error) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/notes' && options.addNote !== undefined) {
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { text?: unknown }
+            if (typeof parsed.text !== 'string' || parsed.text.trim() === '') {
+              json(response, 400, { error: 'text must be a non-empty string' })
+              return
+            }
+            json(response, 200, await options.addNote(parsed.text))
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/history') {

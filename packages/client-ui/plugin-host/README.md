@@ -11,6 +11,8 @@ English | [中文](README.zh.md)
 
 The browser half of the UI plugin protocol. The host composes `<home>/ui-plugins/*` into a boot graph at `GET /ui-plugins/boot.json`; this package validates that graph, turns each declared row into a lazily imported React component, applies each plugin's `apply(api)` inside its own Cordis fiber, and hot-swaps plugins when the host pushes a new revision. It has no presentation of its own: hosts decide where the returned rows are mounted (a workbench slot, a summoned surface, a panel).
 
+Valid slots are `stage` / `overlay` / `inspector` / `dock`. `dock` asks the host to render the row as a persistent entry chip on the session bar that summons the surface on click — it says how to present the row, not what it does; removing a plugin that declares a dock entry removes the chip with it.
+
 ## Table of Contents
 
 - [Use this package](#use-this-package)

@@ -45,6 +45,13 @@ export interface SurfaceDef {
   initialFocus?: string
   /** 不在命令中心列出；只能由代码/路由打开（例如破坏性操作的确认页）。 */
   hidden?: boolean
+  /**
+   * 常驻入口标记：有值时宿主在会话条上渲染一个 chip，点击打开这个表面。
+   *
+   * 只是「怎么把这个表面放到用户眼前」的呈现信息，不含任何能力语义——插件
+   * 声明了才出现，删掉插件就消失。label 取插件给的标题，宿主不写死具体名字。
+   */
+  dock?: { readonly label: string; readonly icon?: IconName }
   /** 表面内容。 */
   component: ComponentType<SurfaceRenderProps>
 }
