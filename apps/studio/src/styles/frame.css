@@ -222,8 +222,9 @@
   right: 20px;
   left: auto;
   width: min(400px, calc(100vw - 32px));
-  height: min(72vh, 520px);
-  max-height: calc(100vh - 96px);
+  height: auto;
+  min-height: 320px;
+  max-height: min(72vh, 560px);
   border-radius: var(--r-lg);
   border-color: var(--line-strong);
   background: var(--surface-solid);
