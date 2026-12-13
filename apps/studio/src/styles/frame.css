@@ -204,6 +204,29 @@
   animation: sheet-in var(--dur-3) var(--ease-spring);
 }
 
+/* 轻量悬浮小窗：透明捕获层只负责点外部关闭，不模糊、不压暗对话。 */
+.surface-veil {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-surface);
+  background: transparent;
+  animation: veil-in var(--dur-2) var(--ease-out);
+}
+
+.surface-veil.is-closing {
+  animation: veil-out var(--dur-2) var(--ease-out) forwards;
+}
+
+.surface.popover {
+  top: 68px;
+  right: max(16px, calc((100vw - var(--content-w)) / 2 - 24px));
+  width: min(420px, calc(100vw - 32px));
+  max-height: min(72vh, 680px);
+  border-radius: var(--r-xl);
+  transform-origin: top right;
+  animation: popover-in var(--dur-3) var(--ease-spring);
+}
+
 .surface.stage {
   inset: 24px;
   border-radius: var(--r-2xl);
@@ -224,7 +247,8 @@
 .surface.panel.is-closing,
 .surface.sheet.is-closing,
 .surface.stage.is-closing,
-.surface.command.is-closing {
+.surface.command.is-closing,
+.surface.popover.is-closing {
   animation: none;
   pointer-events: none;
   opacity: 0;
@@ -245,6 +269,10 @@
 
 .surface.command.is-closing {
   transform: translateX(-50%) translateY(-6px) scale(0.992);
+}
+
+.surface.popover.is-closing {
+  transform: translateY(-8px) scale(0.97);
 }
 
 .surface-head {
@@ -504,6 +532,13 @@
     max-height: 88vh;
   }
 
+  .surface.popover {
+    top: 64px;
+    right: 12px;
+    left: 12px;
+    width: auto;
+  }
+
   .session-bar {
     padding-left: 18px;
   }
@@ -548,6 +583,11 @@
 @keyframes command-in {
   from { opacity: 0; transform: translateX(-50%) translateY(-8px) scale(0.99); }
   to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+}
+
+@keyframes popover-in {
+  from { opacity: 0; transform: translateY(-10px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 @keyframes toast-in {

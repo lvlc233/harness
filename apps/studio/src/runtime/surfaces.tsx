@@ -12,8 +12,8 @@ import {
 import type { IconName } from '../ui/icons'
 import { SurfaceFrame } from '../surfaces/frame'
 
-/** 表面形态：右侧面板、居中纸页、铺满画布的舞台、命令中心。 */
-export type SurfaceKind = 'panel' | 'sheet' | 'stage' | 'command'
+/** 表面形态：右侧面板、居中纸页、铺满画布的舞台、命令中心、轻量悬浮小窗。 */
+export type SurfaceKind = 'panel' | 'sheet' | 'stage' | 'command' | 'popover'
 
 /** 表面内容组件拿到的绑定。 */
 export interface SurfaceRenderProps {
@@ -94,7 +94,7 @@ export interface SurfaceApi {
    * 按 id 打开一个表面；id 不存在时只告警。
    *
    * panel 进 dock：同一 id 再打开就是更新参数并提到最后；不同 id 同时存在。
-   * sheet/stage/command 是独占浮层：替换当前浮层，但不动 dock 里的面板。
+   * sheet/stage/command/popover 是独占浮层：替换当前浮层，但不动 dock 里的面板。
    */
   open(id: string, params?: Record<string, unknown>, options?: SurfaceOpenOptions): void
   /** 关闭当前表面：有浮层关浮层，没有浮层关最后打开的面板。 */
@@ -153,7 +153,7 @@ export interface SurfaceProviderProps {
 }
 
 /**
- * 表面栈：dock 里的面板可以多个同时存在，sheet/stage/command 是独占浮层。
+ * 表面栈：dock 里的面板可以多个同时存在，sheet/stage/command/popover 是独占浮层。
  *
  * 面板按打开顺序垂直排在 dock 里，各有头、钉住与关闭，互不替换；浮层打开时
  * 不销毁 dock，关闭后回到 dock。焦点在召唤点与表面之间往返；浮层按模态处理，

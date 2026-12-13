@@ -8,10 +8,11 @@ import {
 } from '@new-harness/client-ui-plugin-host'
 import type { SurfaceDef, SurfaceKind, SurfaceRenderProps } from './surfaces'
 
-/** 插件行在 Studio 里的表面形态：stage→舞台、inspector/dock→面板、overlay→纸页。 */
+/** 插件行在 Studio 里的表面形态：stage→舞台、inspector→面板、dock→悬浮小窗、overlay→纸页。 */
 function kindOf(slot: UiPluginRow['slot']): SurfaceKind {
   if (slot === 'stage') return 'stage'
-  if (slot === 'inspector' || slot === 'dock') return 'panel'
+  if (slot === 'inspector') return 'panel'
+  if (slot === 'dock') return 'popover'
   return 'sheet'
 }
 

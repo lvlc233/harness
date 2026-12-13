@@ -37,6 +37,27 @@ export function SurfaceFrame({ def, params, closing, close }: SurfaceFrameProps)
     )
   }
 
+  // 轻量悬浮小窗：一层透明点击捕获层用于点外部关闭，不模糊整屏；
+  // 头部与内容全由插件自控，通过 close 收尾。
+  if (def.kind === 'popover') {
+    return (
+      <>
+        <div className={`surface-veil${closing ? ' is-closing' : ''}`} aria-hidden="true" onClick={close} />
+        <section
+          className={className}
+          role="dialog"
+          aria-modal="true"
+          aria-label={def.title}
+          data-surface-root
+          data-surface-id={def.id}
+          tabIndex={-1}
+        >
+          <Body {...bodyProps} />
+        </section>
+      </>
+    )
+  }
+
   const content = (
     <>
       <header className="surface-head">
