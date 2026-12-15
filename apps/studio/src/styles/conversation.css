@@ -291,6 +291,165 @@
   }
 }
 
+/* ---- 回复依据：段落与列表项可点，悬停露出依据入口 ---- */
+
+.md-claim {
+  cursor: pointer;
+  border-radius: var(--r-xs);
+}
+
+.md-claim:hover {
+  background: color-mix(in srgb, var(--text) 3.5%, transparent);
+}
+
+.md-claim-source {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--surface-raised);
+  color: var(--text-3);
+  font: inherit;
+  font-size: var(--t-micro);
+  line-height: 1;
+  vertical-align: 1px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.md-claim:hover .md-claim-source,
+.md-claim-source:focus-visible {
+  opacity: 1;
+}
+
+.md-claim-source:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+@media (hover: none) {
+  .md-claim-source {
+    opacity: 1;
+  }
+}
+
+.msg-sources-toggle {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--t-micro);
+  cursor: pointer;
+}
+
+.msg-sources-toggle:hover {
+  background: color-mix(in srgb, var(--text) 4.5%, transparent);
+  color: var(--text);
+}
+
+.msg-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-raised);
+}
+
+.msg-sources-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.msg-sources-title {
+  color: var(--text-2);
+  font-size: var(--t-micro);
+  font-weight: 600;
+}
+
+.msg-sources-close {
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  color: var(--text-3);
+  font: inherit;
+  font-size: var(--t-micro);
+  cursor: pointer;
+}
+
+.msg-sources-close:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 4.5%, transparent);
+}
+
+.msg-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.msg-source-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--t-caption);
+}
+
+.msg-source-name {
+  flex: none;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.msg-source-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+}
+
+.msg-source-status {
+  flex: none;
+  color: var(--text-3);
+  font-size: var(--t-micro);
+}
+
+.msg-source-action {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--t-micro);
+  cursor: pointer;
+}
+
+.msg-source-action:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
 /* ---- 用户消息 ---- */
 
 .msg-user {

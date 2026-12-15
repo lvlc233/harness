@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import type { ComponentProps, ReactNode } from 'react'
+import type { ComponentProps, MouseEvent, ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
@@ -53,6 +53,10 @@ export interface MarkdownProps {
   readonly source: string
   /** 额外类名。 */
   readonly className?: string
+  /** 段落/列表项的可点击依据入口；不给时不加任何位置。 */
+  readonly onClaim?: () => void
+  /** 依据条数，只用于按钮文案。 */
+  readonly sourceCount?: number
 }
 
 /**
@@ -60,10 +64,35 @@ export interface MarkdownProps {
  *
  * 语言注册只有一处：`@new-harness/client-ui-core/highlight` 的 `languageDefs`；
  * 未注册的语言按纯文本显示，不高亮、不报错。
- * @param props - 原文与类名。
+ * 传入 `onClaim` 时，段落与列表项带一个「依据」按钮，点文字也能触发。
+ * @param props - 原文、类名与依据入口。
  * @returns 渲染后的正文。
  */
-export function Markdown({ source, className }: MarkdownProps) {
+export function Markdown({ source, className, onClaim, sourceCount }: MarkdownProps) {
+  const activate = (event: MouseEvent<HTMLElement>) => {
+    if (onClaim === undefined) return
+    const target = event.target as HTMLElement
+    if (target.closest('a, button, code, pre') !== null) return
+    if (window.getSelection()?.toString() !== '') return
+    onClaim()
+  }
+  const claimProps = onClaim === undefined ? {} : {
+    onClick: activate,
+    'data-claim': 'true',
+  }
+  const claimButton = onClaim === undefined ? null : (
+    <button
+      type="button"
+      className="md-claim-source"
+      title="查看这条回复的依据"
+      onClick={(event) => {
+        event.stopPropagation()
+        onClaim()
+      }}
+    >
+      依据{sourceCount === undefined ? '' : ` ${sourceCount}`}
+    </button>
+  )
   return (
     <div className={className === undefined ? 'md' : `md ${className}`}>
       <ReactMarkdown
@@ -71,6 +100,18 @@ export function Markdown({ source, className }: MarkdownProps) {
         rehypePlugins={[[rehypeHighlight, { detect: false, ignoreMissing: true, languages: languageDefs }]]}
         components={{
           pre: CodeBlock,
+          p: ({ children }) => (
+            <p className="md-claim" {...claimProps}>
+              {children}
+              {claimButton}
+            </p>
+          ),
+          li: ({ children }) => (
+            <li className="md-claim" {...claimProps}>
+              {children}
+              {claimButton}
+            </li>
+          ),
           a: ({ children, href }) => (
             <a href={href} target="_blank" rel="noreferrer noopener">
               {children}
