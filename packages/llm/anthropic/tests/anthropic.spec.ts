@@ -797,3 +797,23 @@ test('23) 回复里的 image 块发 image 事件；非 base64 source 报 PROVIDE
     (error: unknown) => error instanceof LlmProviderError && error.code === 'PROVIDER_ERROR',
   )
 })
+test('cache usage: Anthropic cache_read/cache_creation 与 delta 输出合并', async () => {
+  const provider = createAnthropicProvider({
+    apiKey: 'k',
+    fetch: (async () => sse([
+      {
+        type: 'message_start',
+        message: { usage: { input_tokens: 50, output_tokens: 0, cache_read_input_tokens: 700, cache_creation_input_tokens: 250 } },
+      },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 12 } },
+    ])) as typeof fetch,
+  })
+  const events = []
+  for await (const event of provider.stream(baseRequest())) events.push(event)
+  assert.deepEqual((events.at(-1) as { usage?: unknown }).usage, {
+    inputTokens: 1000,
+    outputTokens: 12,
+    cacheReadTokens: 700,
+    cacheWriteTokens: 250,
+  })
+})

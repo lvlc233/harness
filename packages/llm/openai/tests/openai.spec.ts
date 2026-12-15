@@ -758,3 +758,31 @@ test('23) 网络失败的 cause 进入错误消息：建连超时与多地址失
   const bareError = await expectFailure(bare, 'PROVIDER_ERROR')
   assert.match(bareError.message, /request failed: ECONNREFUSED$/)
 })
+
+test('cache usage: OpenAI prompt_tokens_details.cached_tokens 归一成 cacheReadTokens', async () => {
+  const provider = createOpenAICompatibleProvider({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1',
+    fetch: (async () => sse([
+      { choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] },
+      { usage: { prompt_tokens: 100, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 60 } } },
+    ])) as typeof fetch,
+  })
+  const events = []
+  for await (const event of provider.stream(request())) events.push(event)
+  assert.deepEqual((events.at(-1) as { usage?: unknown }).usage, { inputTokens: 100, outputTokens: 4, cacheReadTokens: 60 })
+})
+
+test('cache usage: DeepSeek prompt_cache_hit_tokens 归一成 cacheReadTokens', async () => {
+  const provider = createOpenAICompatibleProvider({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1',
+    fetch: (async () => sse([
+      { choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] },
+      { usage: { prompt_tokens: 100, completion_tokens: 4, prompt_cache_hit_tokens: 80, prompt_cache_miss_tokens: 20 } },
+    ])) as typeof fetch,
+  })
+  const events = []
+  for await (const event of provider.stream(request())) events.push(event)
+  assert.deepEqual((events.at(-1) as { usage?: unknown }).usage, { inputTokens: 100, outputTokens: 4, cacheReadTokens: 80 })
+})

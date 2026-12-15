@@ -257,6 +257,18 @@ interface WireDeltaPart {
   readonly image_url?: { readonly url?: string }
 }
 
+/** OpenAI 兼容端点的 usage 形状；OpenAI 与 DeepSeek 的缓存在不同字段里。 */
+interface WireUsage {
+  readonly prompt_tokens?: number
+  readonly completion_tokens?: number
+  /** DeepSeek：命中的提示缓存 token。 */
+  readonly prompt_cache_hit_tokens?: number
+  /** DeepSeek：未命中的提示缓存 token。 */
+  readonly prompt_cache_miss_tokens?: number
+  /** OpenAI：prompt_tokens_details.cached_tokens 是命中缓存的输入 token。 */
+  readonly prompt_tokens_details?: { readonly cached_tokens?: number }
+}
+
 /** OpenAI 兼容的流式 chunk。 */
 interface WireChunk {
   readonly choices?: readonly {
@@ -272,7 +284,55 @@ interface WireChunk {
     }
     readonly finish_reason?: string | null
   }[]
-  readonly usage?: { readonly prompt_tokens?: number; readonly completion_tokens?: number }
+  readonly usage?: WireUsage | null
+}
+
+/**
+ * 合并多次 usage chunk：有的兼容端点分块上报，后面只带输出字段。
+ * @param previous - 已累计的原始 usage。
+ * @param raw - 本 chunk 的原始 usage。
+ * @returns 合并后的原始 usage。
+ */
+function mergeWireUsage(previous: WireUsage | undefined, raw: WireUsage): WireUsage {
+  const next: { -readonly [K in keyof WireUsage]: WireUsage[K] } = { ...(previous ?? {}) }
+  if (raw.prompt_tokens !== undefined) next.prompt_tokens = raw.prompt_tokens
+  if (raw.completion_tokens !== undefined) next.completion_tokens = raw.completion_tokens
+  if (raw.prompt_cache_hit_tokens !== undefined) next.prompt_cache_hit_tokens = raw.prompt_cache_hit_tokens
+  if (raw.prompt_cache_miss_tokens !== undefined) next.prompt_cache_miss_tokens = raw.prompt_cache_miss_tokens
+  if (raw.prompt_tokens_details !== undefined) next.prompt_tokens_details = raw.prompt_tokens_details
+  return next
+}
+
+/** 取非负有限数字；其他值当没有，不用 0 冒充。 */
+function nonNegativeNumberOf(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+/**
+ * 把 wire usage 归一成 LlmUsage：inputTokens 始终是总提示 token，包含缓存读。
+ * 只有回执真的带了缓存字段才写 cacheReadTokens；字段缺席不补 0。
+ * @param raw - 合并后的原始 usage。
+ * @returns 归一后的用量。
+ */
+function usageFromWire(raw: WireUsage): LlmUsage {
+  const prompt = nonNegativeNumberOf(raw.prompt_tokens)
+  const hit = nonNegativeNumberOf(raw.prompt_cache_hit_tokens)
+  const miss = nonNegativeNumberOf(raw.prompt_cache_miss_tokens)
+  const details = raw.prompt_tokens_details !== null && typeof raw.prompt_tokens_details === 'object'
+    ? raw.prompt_tokens_details
+    : undefined
+  const openaiCached = nonNegativeNumberOf(details?.cached_tokens)
+  const inputTokens = prompt ?? ((hit ?? 0) + (miss ?? 0))
+  const cacheReadTokens = openaiCached !== undefined
+    ? Math.min(openaiCached, inputTokens)
+    : hit !== undefined
+      ? Math.min(hit, inputTokens)
+      : undefined
+  return {
+    inputTokens,
+    outputTokens: nonNegativeNumberOf(raw.completion_tokens) ?? 0,
+    ...(cacheReadTokens === undefined ? {} : { cacheReadTokens }),
+  }
 }
 
 /**
@@ -603,7 +663,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
     // 推理正文按到达顺序累积成块；兼容端点只给文本、没有 signature。
     let reasoningContent = ''
     let finishReason: FinishReason | undefined
-    let usage: LlmUsage | undefined
+    let wireUsage: WireUsage | undefined
 
     for await (const data of sseData(response.body)) {
       if (data === '[DONE]') break
@@ -617,10 +677,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
         )
       }
       if (chunk.usage !== null && chunk.usage !== undefined) {
-        usage = {
-          inputTokens: chunk.usage.prompt_tokens ?? 0,
-          outputTokens: chunk.usage.completion_tokens ?? 0,
-        }
+        wireUsage = mergeWireUsage(wireUsage, chunk.usage)
       }
       const choice = chunk.choices?.[0]
       if (choice === undefined) continue
@@ -662,6 +719,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
       yield { type: 'tool-call', callId: call.callId, name: call.name, arguments: call.arguments }
     }
     // 推理内容作为完整块随 done 交出；没有内容时不写空块。
+    const usage = wireUsage === undefined ? undefined : usageFromWire(wireUsage)
     yield {
       type: 'done',
       finishReason,

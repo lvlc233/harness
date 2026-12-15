@@ -148,10 +148,20 @@ export interface ToolSchema {
 
 /** 一次调用消耗的 token 计量。 */
 export interface LlmUsage {
-  /** 输入侧 token 数。 */
+  /** 输入侧总 token 数（包含缓存读与缓存写）。 */
   readonly inputTokens: number
   /** 输出侧 token 数。 */
   readonly outputTokens: number
+  /**
+   * 输入中从缓存读取的 token 数；已包含在 `inputTokens` 内。
+   * 只有 provider 回执带回缓存计量时才出现，缺失不按 0 猜。
+   */
+  readonly cacheReadTokens?: number
+  /**
+   * 输入中写入缓存的 token 数；已包含在 `inputTokens` 内。
+   * 只有 provider 回执带回缓存计量时才出现，缺失不按 0 猜。
+   */
+  readonly cacheWriteTokens?: number
 }
 
 /** 一次完整的模型调用请求。 */

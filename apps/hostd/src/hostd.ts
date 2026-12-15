@@ -39,7 +39,7 @@ import type { ContextPressurePayload, FilePayload, LlmConfigPayload, LlmConfigPr
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { searchSessions } from '@new-harness/session-query'
-import { forkSession, listSessions, readSessionMeta } from '@new-harness/session-persistence-jsonl'
+import { forkSession, listSessions, readSessionEvents, readSessionMeta } from '@new-harness/session-persistence-jsonl'
 import { readTrace } from '@new-harness/session-trace'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import { measureContext } from '@new-harness/llm-token-meter'
@@ -1896,6 +1896,30 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         }
         throw error
       }
+    },
+    recordView: async (name, sessionId, args) => {
+      const open = sessionHost.get(sessionId)
+      const owner = open ?? sessionHost.active
+      // 视图实现归插件；这里只从当前 harness 的注册表取，宿主不认识具体视图名。
+      const registry = (owner.ctx as unknown as {
+        recordViews?: {
+          has(view: string): boolean
+          run(view: string, events: readonly unknown[], request: { sessionId: string; args: Readonly<Record<string, string>> }): Promise<unknown>
+        }
+      }).recordViews
+      if (registry === undefined || !registry.has(name)) return undefined
+      let events: readonly unknown[]
+      if (open !== undefined) {
+        events = open.record.events()
+      } else {
+        try {
+          events = await readSessionEvents(dataHome, sessionId)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+          throw error
+        }
+      }
+      return await registry.run(name, events, { sessionId, args })
     },
     searchSessions: async (query, options) => await searchSessions(dataHome, query, options),
     switchSession: async (target) => {

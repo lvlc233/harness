@@ -212,7 +212,7 @@ interface WireEvent {
   readonly type?: string
   readonly error?: { readonly type?: string; readonly message?: string }
   readonly message?: {
-    readonly usage?: { readonly input_tokens?: number; readonly output_tokens?: number }
+    readonly usage?: AnthropicWireUsage
   }
   readonly index?: number
   readonly content_block?: {
@@ -236,7 +236,48 @@ interface WireEvent {
     readonly partial_json?: string
     readonly stop_reason?: string | null
   }
-  readonly usage?: { readonly input_tokens?: number; readonly output_tokens?: number }
+  readonly usage?: AnthropicWireUsage
+}
+
+/** Anthropic 原始 usage：input_tokens 不含缓存读/写，三者共同组成总输入。 */
+interface AnthropicWireUsage {
+  readonly input_tokens?: number
+  readonly output_tokens?: number
+  readonly cache_read_input_tokens?: number
+  readonly cache_creation_input_tokens?: number
+}
+
+/** 取非负有限数字；其他值当没有，不用 0 冒充。 */
+function nonNegativeNumberOf(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+/** 合并 message_start 与 message_delta 的 usage：delta 常常只带输出字段。 */
+function mergeAnthropicUsage(previous: AnthropicWireUsage | undefined, raw: AnthropicWireUsage): AnthropicWireUsage {
+  const next: { -readonly [K in keyof AnthropicWireUsage]: AnthropicWireUsage[K] } = { ...(previous ?? {}) }
+  if (raw.input_tokens !== undefined) next.input_tokens = raw.input_tokens
+  if (raw.output_tokens !== undefined) next.output_tokens = raw.output_tokens
+  if (raw.cache_read_input_tokens !== undefined) next.cache_read_input_tokens = raw.cache_read_input_tokens
+  if (raw.cache_creation_input_tokens !== undefined) next.cache_creation_input_tokens = raw.cache_creation_input_tokens
+  return next
+}
+
+/**
+ * 归一 Anthropic usage：inputTokens 变成总提示 token（基础输入 + 缓存读 + 缓存写），
+ * 与 OpenAI 的 prompt_tokens 口径及 pricing 的拆分假设一致。只有回执带了某字段才写对应缓存项。
+ * @param raw - 合并后的原始 usage。
+ * @returns 归一后的用量。
+ */
+function usageFromAnthropic(raw: AnthropicWireUsage): LlmUsage {
+  const baseInput = nonNegativeNumberOf(raw.input_tokens) ?? 0
+  const cacheRead = nonNegativeNumberOf(raw.cache_read_input_tokens)
+  const cacheWrite = nonNegativeNumberOf(raw.cache_creation_input_tokens)
+  return {
+    inputTokens: baseInput + (cacheRead ?? 0) + (cacheWrite ?? 0),
+    outputTokens: nonNegativeNumberOf(raw.output_tokens) ?? 0,
+    ...(cacheRead === undefined ? {} : { cacheReadTokens: cacheRead }),
+    ...(cacheWrite === undefined ? {} : { cacheWriteTokens: cacheWrite }),
+  }
 }
 
 /**
@@ -548,7 +589,7 @@ export class AnthropicProvider implements LlmProvider {
     // 进行中的 thinking 块：正文与 signature 都按 index 累积，流结束时随 done 整块交出。
     const thoughts = new Map<number, { text: string; signature?: string }>()
     let finishReason: FinishReason | undefined
-    let usage: LlmUsage | undefined
+    let rawUsage: AnthropicWireUsage | undefined
 
     for await (const data of sseData(response.body)) {
       let event: WireEvent
@@ -564,10 +605,7 @@ export class AnthropicProvider implements LlmProvider {
         throw streamFailure(event.error?.type, event.error?.message ?? 'unknown error')
       }
       if (event.type === 'message_start' && event.message?.usage !== undefined) {
-        usage = {
-          inputTokens: event.message.usage.input_tokens ?? 0,
-          outputTokens: event.message.usage.output_tokens ?? 0,
-        }
+        rawUsage = mergeAnthropicUsage(rawUsage, event.message.usage)
       }
       if (event.type === 'content_block_start' && event.index !== undefined) {
         if (event.content_block?.type === 'tool_use') {
@@ -626,10 +664,7 @@ export class AnthropicProvider implements LlmProvider {
       if (event.type === 'message_delta') {
         if (event.delta?.stop_reason !== undefined) finishReason = mapStopReason(event.delta.stop_reason)
         if (event.usage !== undefined) {
-          usage = {
-            inputTokens: event.usage.input_tokens ?? usage?.inputTokens ?? 0,
-            outputTokens: event.usage.output_tokens ?? usage?.outputTokens ?? 0,
-          }
+          rawUsage = mergeAnthropicUsage(rawUsage, event.usage)
         }
       }
     }
@@ -652,6 +687,7 @@ export class AnthropicProvider implements LlmProvider {
         ...(thought.signature === undefined ? {} : { signature: thought.signature }),
       }))
       .filter((block) => block.text !== '')
+    const usage = rawUsage === undefined ? undefined : usageFromAnthropic(rawUsage)
     yield {
       type: 'done',
       finishReason,

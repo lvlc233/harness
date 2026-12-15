@@ -38,6 +38,7 @@ export * from './artifact.ts'
 export * from './lockfile.ts'
 export * from './transaction.ts'
 export * from './registry.ts'
+export * from './record-views.ts'
 
 /**
  * 插件作用域里改由 scope fiber 承载的 ctx 成员。

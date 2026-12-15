@@ -129,10 +129,14 @@ export type Message =
 
 /** 一次模型调用的 token 用量。 */
 export interface TokenUsage {
-  /** 输入 token。 */
+  /** 输入总 token（包含缓存读与缓存写）。 */
   readonly inputTokens: number
   /** 输出 token。 */
   readonly outputTokens: number
+  /** 输入中从缓存读取的 token；已包含在 `inputTokens` 内，只有回执带字段时出现。 */
+  readonly cacheReadTokens?: number
+  /** 输入中写入缓存的 token；已包含在 `inputTokens` 内，只有回执带字段时出现。 */
+  readonly cacheWriteTokens?: number
 }
 
 /**

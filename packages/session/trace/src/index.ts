@@ -703,7 +703,7 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
         model?: unknown
         outcome?: unknown
         error?: unknown
-        usage?: { inputTokens?: unknown; outputTokens?: unknown }
+        usage?: { inputTokens?: unknown; outputTokens?: unknown; cacheReadTokens?: unknown; cacheWriteTokens?: unknown }
       }
       const provider = typeof data.provider === 'string' ? data.provider : undefined
       const modelName = typeof data.model === 'string' ? data.model : undefined
@@ -737,6 +737,8 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
         ...(typeof data.error === 'string' ? { error: data.error } : {}),
         ...(isFiniteNumber(data.usage?.inputTokens) ? { inputTokens: data.usage.inputTokens } : {}),
         ...(isFiniteNumber(data.usage?.outputTokens) ? { outputTokens: data.usage.outputTokens } : {}),
+        ...(isFiniteNumber(data.usage?.cacheReadTokens) ? { cacheReadTokens: data.usage.cacheReadTokens } : {}),
+        ...(isFiniteNumber(data.usage?.cacheWriteTokens) ? { cacheWriteTokens: data.usage.cacheWriteTokens } : {}),
       })
       continue
     }

@@ -28,7 +28,7 @@ import { mountFeedbackTool } from '@new-harness/feedback'
 import { mountGoalTools } from '@new-harness/goal'
 import { toLlmMessage } from '@new-harness/loop'
 import { mountPresent } from '@new-harness/present'
-import { PluginHost } from '@new-harness/plugin'
+import { PluginHost, RecordViews } from '@new-harness/plugin'
 import { deriveMessageEntries } from '@new-harness/record'
 import type { ProfileBundle, RowMount } from '@new-harness/profile'
 import { mountScheduleTools } from '@new-harness/schedule'
@@ -195,9 +195,13 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     id: 'plugins',
     configSchema: ENABLED_CONFIG_SCHEMA,
     mount: async (ctx, input, config) => {
-      input.state.plugins = rowEnabled(config, input.options.plugins)
-        ? await new PluginHost(ctx, { home: input.home }).load()
-        : []
+      if (!rowEnabled(config, input.options.plugins)) {
+        input.state.plugins = []
+        return
+      }
+      // 先提供只读视图服务，插件加载时才能注册自己的 record 视图。
+      new RecordViews(ctx)
+      input.state.plugins = await new PluginHost(ctx, { home: input.home }).load()
     },
   },
   {

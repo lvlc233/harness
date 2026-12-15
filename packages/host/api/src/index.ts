@@ -1073,6 +1073,18 @@ export interface ModeRouteResult {
    * 回 404，构建错误则抛出并回 500。省略 `sessionId` 时路由传当前会话 id。
    */
   readonly trace?: (sessionId: string) => Promise<unknown | undefined>
+  /**
+   * 运行插件注册的只读 record 视图；提供时启用
+   * `GET /api/record-views/<name>?sessionId=&...`。
+   *
+   * 宿主只转发视图名、会话与查询参数；未知会话或没注册的视图返回 `undefined`
+   * 让路由回 404。省略 `sessionId` 时路由传当前会话 id。
+   */
+  readonly recordView?: (
+    name: string,
+    sessionId: string,
+    args: Readonly<Record<string, string>>,
+  ) => Promise<unknown | undefined>
   /** 新建/切换会话；提供时启用 `POST /api/session`。 */
   readonly switchSession?: (target: { sessionId?: string; mode?: string }) => Promise<{ sessionId: string }>
   /**
@@ -2565,6 +2577,39 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
               return
             }
             json(response, 200, trace)
+          } catch (error) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'GET' && url.pathname.startsWith('/api/record-views/') && options.recordView !== undefined) {
+          let name: string
+          try {
+            name = decodeURIComponent(url.pathname.slice('/api/record-views/'.length))
+          } catch {
+            json(response, 400, { error: 'record view name is not valid URL encoding' })
+            return
+          }
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+            json(response, 400, { error: 'record view name must match [A-Za-z0-9][A-Za-z0-9._-]*' })
+            return
+          }
+          const requested = url.searchParams.get('sessionId')
+          if (requested !== null && requested.trim() === '') {
+            json(response, 400, { error: 'sessionId must be a non-empty string when present' })
+            return
+          }
+          const args: Record<string, string> = {}
+          for (const [key, value] of url.searchParams) {
+            if (key !== 'sessionId') args[key] = value
+          }
+          try {
+            const result = await options.recordView(name, requested ?? getHarness().sessionId, args)
+            if (result === undefined) {
+              json(response, 404, { error: `record view "${name}" or session "${requested ?? getHarness().sessionId}" not found` })
+              return
+            }
+            json(response, 200, result)
           } catch (error) {
             json(response, 500, { error: error instanceof Error ? error.message : String(error) })
           }
