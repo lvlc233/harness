@@ -7,7 +7,7 @@
     "client": {
       "platform": "web",
       "rows": [
-        { "id": "context-audit", "slot": "inspector", "title": "上下文" }
+        { "id": "context-audit", "slot": "overlay", "title": "上下文" }
       ],
       "styles": ["styles.css"],
       "external": ["react"]

@@ -1,32 +1,13 @@
 /* 上下文审计插件：对齐 Studio 的纸白表面，全部样式都收在 ca- 前缀内。 */
 
-/*
- * 不参与 Studio 的横向布局：这个面板打开时浮在对话右侧的空白区域上，
- * 对话列保持原宽度；没有遮罩、没有焦点陷阱，输入和滚动照常可用。
- * 只在当前插件存在时生效，关闭后 dock 恢复壳自己的布局。
- */
-.surface-dock:has(> .surface[data-surface-id="plugin:context-audit"]) {
-  position: fixed;
-  top: 56px;
-  right: 12px;
-  bottom: 16px;
-  z-index: 30;
-  width: min(300px, calc(100vw - 32px));
-  height: auto;
-  border: 1px solid var(--line-strong, rgba(24, 24, 26, 0.14));
-  border-radius: var(--r-lg, 20px);
-  overflow: hidden;
-  background: var(--surface-solid, #fff);
-  box-shadow: var(--shadow-panel, 0 24px 72px rgba(40, 36, 28, 0.12));
-}
-
+/* 纸页主视图：插件只画自己的内容，容器、宽度与关闭由 Studio 的 sheet 表面提供。 */
 .ca-root {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 18px;
   width: 100%;
   margin: 0;
-  padding: 12px 12px 18px;
+  padding: 8px 24px 28px;
   box-sizing: border-box;
   color: var(--text, #1b1b1d);
   font-family: var(--font-sans, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif);
@@ -39,11 +20,11 @@
 .ca-root *::before,
 .ca-root *::after { box-sizing: border-box; }
 
-.ca-head { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
-.ca-head-left { min-width: 0; display: flex; align-items: baseline; gap: 8px; }
-.ca-heading { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: -0.005em; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+.ca-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: nowrap; gap: 8px 16px; }
+.ca-head-left { min-width: 0; flex: 1 1 0; display: flex; align-items: baseline; gap: 8px; }
+.ca-heading { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.005em; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .ca-session { font-family: var(--font-mono, "Cascadia Code", Consolas, monospace); font-size: 10.5px; color: var(--text-3, #8b8b8f); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.ca-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ca-head-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; flex-wrap: nowrap; }
 
 .ca-btn {
   border: 1px solid var(--line-strong, rgba(24, 24, 26, 0.14));
@@ -75,7 +56,7 @@
 }
 .ca-select:focus { border-color: var(--accent, #2c5bd8); }
 
-.ca-verdict { display: flex; flex-direction: column; }
+.ca-verdict { display: flex; flex-direction: column; padding: 14px 18px; border: 1px solid var(--line, rgba(24, 24, 26, 0.08)); border-radius: var(--r-lg, 16px); background: var(--surface-raised, #fbfaf7); }
 .ca-verdict-row {
   display: grid;
   grid-template-columns: 58px minmax(0, 1fr);
@@ -108,7 +89,8 @@
 .ca-hint { font-size: 10.5px; color: var(--text-3, #8b8b8f); white-space: nowrap; }
 .ca-gap-top { margin-top: 14px; }
 
-.ca-river { display: flex; align-items: flex-end; gap: 1px; height: 126px; padding-top: 4px; border-bottom: 1px solid var(--line-strong, rgba(24, 24, 26, 0.14)); }
+.ca-river-block { padding: 14px 16px; border: 1px solid var(--line, rgba(24, 24, 26, 0.08)); border-radius: var(--r-lg, 16px); background: var(--surface-solid, #fff); }
+.ca-river { display: flex; align-items: flex-end; gap: 1px; height: 150px; padding-top: 4px; border-bottom: 1px solid var(--line-strong, rgba(24, 24, 26, 0.14)); }
 .ca-bar {
   flex: 1 1 0;
   min-width: 1px;
@@ -163,7 +145,7 @@
 .ca-step-sub { font-family: var(--font-mono, monospace); font-size: 10px; color: var(--text-3, #8b8b8f); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ca-step-range { flex: 0 0 100%; width: 100%; accent-color: var(--accent, #2c5bd8); height: 16px; margin: 0; }
 
-.ca-step-card { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--line-strong, rgba(24, 24, 26, 0.14)); margin-top: 2px; }
+.ca-step-card { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px; border: 1px solid var(--line, rgba(24, 24, 26, 0.08)); border-radius: var(--r-lg, 16px); background: var(--surface-solid, #fff); margin-top: 2px; }
 
 .ca-stack { display: flex; height: 9px; border-radius: 5px; overflow: hidden; background: var(--surface-raised, #fbfaf7); }
 .ca-stack span { display: block; height: 100%; min-width: 1px; }
@@ -343,6 +325,14 @@
 .ca-error p { margin: 0; }
 .ca-error-inline { font-size: 11px; }
 
+@media (min-width: 640px) {
+  .ca-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .ca-metric { border-right: 1px solid var(--line, rgba(24, 24, 26, 0.08)); border-bottom: none; }
+  .ca-metric:last-child { border-right: none; }
+  .ca-select { max-width: 220px; }
+  .ca-compare-bar-row { grid-template-columns: 180px minmax(0, 1fr) 72px; }
+}
+
 @media (max-width: 620px) {
   .ca-root { padding: 18px 16px; }
   .ca-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -353,6 +343,7 @@
   .ca-heat-row { grid-template-columns: 84px minmax(0, 1fr); }
   .ca-culprit { grid-template-columns: minmax(80px, 1fr) 52px auto; }
   .ca-culprit-bar { display: none; }
-  .ca-head { flex-direction: column; }
+  .ca-head { flex-direction: column; flex-wrap: wrap; align-items: stretch; }
   .ca-head-actions { flex-wrap: wrap; }
+  .ca-select { max-width: none; }
 }

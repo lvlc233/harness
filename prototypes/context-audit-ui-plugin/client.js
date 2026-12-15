@@ -1,7 +1,7 @@
 /**
- * 上下文审计的 Studio 表面：inspector 侧栏，读宿主通用 record view
+ * 上下文审计的 Studio 表面：overlay 纸页主视图，读宿主通用 record view
  * `/api/record-views/context-audit`，不读文件、不算缓存。打开的是当前会话（或
- * 从会话列表里挑一个历史会话）的只读视图；固定卡与对比只属于这一面板。
+ * 从会话列表里挑一个历史会话）的只读视图；固定卡与对比只属于这个表面。
  */
 
 const COLORS = {
@@ -505,7 +505,7 @@ export default function apply(api) {
     }, [pickedSession, nonce, auditNonce])
 
     useEffect(() => {
-      // 会话在跑的时候，侧栏跟着 record 的新结果走；页面不可见时不拉数据。
+      // 会话在跑的时候，主视图跟着 record 的新结果走；页面不可见时不拉数据。
       const timer = window.setInterval(() => {
         if (document.visibilityState === 'visible') setAuditNonce((value) => value + 1)
       }, 4000)
