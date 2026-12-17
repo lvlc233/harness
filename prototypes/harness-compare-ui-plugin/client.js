@@ -218,6 +218,35 @@ async function readChatStream(response, handlers) {
   return { text, errors, usage, sawDone }
 }
 
+/**
+ * 从会话真实历史里读最近一轮的 token 用量（/api/history 的 turn 摘要）。
+ * 摘要没有用量字段时返回 null，不估算；读取失败直接抛，由调用方标到该列。
+ */
+async function readTurnUsage(sessionId, signal) {
+  const response = await fetch('/api/history', {
+    headers: authHeaders({ 'x-session-id': sessionId }),
+    cache: 'no-store',
+    signal,
+  })
+  if (!response.ok) throw new Error(await errorOfResponse(response))
+  const body = await response.json()
+  if (body === null || typeof body !== 'object' || !Array.isArray(body.turns)) {
+    throw new Error('GET /api/history 没有返回 turns 数组。')
+  }
+  for (let index = body.turns.length - 1; index >= 0; index -= 1) {
+    const turn = body.turns[index]
+    const inputTokens = finiteNumber(turn?.inputTokens)
+    const outputTokens = finiteNumber(turn?.outputTokens)
+    if (inputTokens === null && outputTokens === null) continue
+    return {
+      inputTokens,
+      outputTokens,
+      totalTokens: (inputTokens ?? 0) + (outputTokens ?? 0),
+    }
+  }
+  return null
+}
+
 function emptyDrafts() {
   return Array.from({ length: COLUMN_COUNT }, () => ({ mode: '', model: null }))
 }
@@ -234,6 +263,7 @@ function emptyColumn() {
     approval: '',
     runMode: '',
     runModel: '',
+    usageError: '',
   }
 }
 
@@ -274,21 +304,53 @@ function shortId(id) {
 
 export default function apply(api) {
   const { React, h } = api
-  const { useEffect, useMemo, useRef, useState } = React
+  const { useCallback, useEffect, useMemo, useState } = React
+
+  // 表面关闭后仍保留的对比状态：只在页面刷新或插件热替换时清空。
+  // 关闭表面不中止在飞请求，结果继续写进这里，重新打开时原样看到。
+  const kept = new Map()
+  function boxOf(key, initial) {
+    if (kept.has(key)) return kept.get(key)
+    let value = initial()
+    const listeners = new Set()
+    const box = {
+      get: () => value,
+      set: (next) => {
+        value = typeof next === 'function' ? next(value) : next
+        for (const listener of listeners) listener()
+      },
+      subscribe: (listener) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    }
+    kept.set(key, box)
+    return box
+  }
+  function useKept(key, initial) {
+    const box = boxOf(key, initial)
+    const [, force] = useState(0)
+    const subscribe = useCallback(() => box.subscribe(() => force((value) => value + 1)), [box])
+    useEffect(() => {
+      force((value) => value + 1)
+      return subscribe()
+    }, [subscribe])
+    return [box.get(), box.set]
+  }
+  // 运行代数与中止句柄放在组件外：卸载不丢，重开仍能对上同一轮。
+  const runtime = { seq: 0, controller: null }
 
   function CompareView() {
-    const [prompt, setPrompt] = useState('')
-    const [drafts, setDrafts] = useState(emptyDrafts)
-    const [cols, setCols] = useState(emptyColumns)
-    const [running, setRunning] = useState(false)
+    const [prompt, setPrompt] = useKept('prompt', () => '')
+    const [drafts, setDrafts] = useKept('drafts', emptyDrafts)
+    const [cols, setCols] = useKept('cols', emptyColumns)
+    const [running, setRunning] = useKept('running', () => false)
     const [clock, setClock] = useState(0)
     const [modes, setModes] = useState(null)
     const [modesError, setModesError] = useState(null)
     const [catalog, setCatalog] = useState(null)
     const [modelsError, setModelsError] = useState(null)
     const [dataNonce, setDataNonce] = useState(0)
-    const runRef = useRef(0)
-    const abortRef = useRef(null)
 
     const modesLoading = modes === null && modesError === null
     const modelsLoading = catalog === null && modelsError === null
@@ -359,13 +421,7 @@ export default function apply(api) {
       return () => window.clearInterval(timer)
     }, [running])
 
-    // 关闭表面（卸载）时中止所有在飞请求；宿主看到连接断开会把对应轮次取消。
-    useEffect(() => () => {
-      runRef.current += 1
-      const controller = abortRef.current
-      abortRef.current = null
-      if (controller !== null) controller.abort()
-    }, [])
+    // 关闭表面只卸载组件，不中止在飞请求：运行状态与结果留在表面外，重开还在。
 
     const defaultModelLabel = useMemo(() => {
       const fallback = '默认（宿主默认）'
@@ -429,7 +485,7 @@ export default function apply(api) {
 
     const runColumn = async (index, config, message, seq, signal) => {
       const update = (patch) => {
-        if (seq !== runRef.current) return
+        if (seq !== runtime.seq) return
         setCols((previous) => previous.map((col, i) => {
           if (i !== index) return col
           return typeof patch === 'function' ? { ...col, ...patch(col) } : { ...col, ...patch }
@@ -462,11 +518,22 @@ export default function apply(api) {
           result.errors.push(messageText)
           update((col) => ({ errors: [...col.errors, messageText] }))
         }
+        let usage = result.usage
+        let usageError = ''
+        if (usage === null) {
+          try {
+            usage = await readTurnUsage(sessionId, signal)
+          } catch (error) {
+            if (signal.aborted) return
+            usageError = describe(error)
+          }
+        }
         update({
           status: result.errors.length > 0 ? 'error' : 'done',
           text: result.text,
           errors: result.errors,
-          usage: result.usage,
+          usage,
+          usageError,
           approval: '',
           durationMs: Math.max(0, Math.round(performance.now() - chatStart)),
         })
@@ -488,10 +555,10 @@ export default function apply(api) {
       const message = prompt.trim()
       if (message === '') return
       const snapshot = drafts.map((draft) => ({ mode: draft.mode, model: draft.model }))
-      const seq = ++runRef.current
-      if (abortRef.current !== null) abortRef.current.abort()
+      const seq = ++runtime.seq
+      if (runtime.controller !== null) runtime.controller.abort()
       const controller = new AbortController()
-      abortRef.current = controller
+      runtime.controller = controller
       setClock(performance.now())
       setRunning(true)
       setCols(snapshot.map((config) => ({
@@ -501,17 +568,17 @@ export default function apply(api) {
         runModel: config.model === null ? '' : config.model.label,
       })))
       await Promise.all(snapshot.map((config, index) => runColumn(index, config, message, seq, controller.signal)))
-      if (seq === runRef.current) {
-        abortRef.current = null
+      if (seq === runtime.seq) {
+        runtime.controller = null
         setRunning(false)
       }
     }
 
     const stopAll = () => {
       if (!running) return
-      runRef.current += 1
-      const controller = abortRef.current
-      abortRef.current = null
+      runtime.seq += 1
+      const controller = runtime.controller
+      runtime.controller = null
       if (controller !== null) controller.abort()
       const now = performance.now()
       setRunning(false)
@@ -527,9 +594,9 @@ export default function apply(api) {
     }
 
     const clearAll = () => {
-      runRef.current += 1
-      const controller = abortRef.current
-      abortRef.current = null
+      runtime.seq += 1
+      const controller = runtime.controller
+      runtime.controller = null
       if (controller !== null) controller.abort()
       setRunning(false)
       setCols(emptyColumns())
@@ -599,7 +666,10 @@ export default function apply(api) {
             h('div', { className: 'hc-meta-cell' },
               h('span', { className: 'hc-meta-label' }, '用量'),
               h('span', { className: 'hc-meta-value' + (col.usage === null ? ' is-none' : '') },
-                fmtUsage(col.usage)))),
+                fmtUsage(col.usage)),
+              col.usageError !== ''
+                ? h('span', { className: 'hc-meta-error' }, '用量读取失败：' + col.usageError)
+                : null)),
           col.sessionId !== ''
             ? h('div', { className: 'hc-session', title: col.sessionId }, '会话 ' + shortId(col.sessionId))
             : null,
@@ -687,7 +757,7 @@ export default function apply(api) {
             },
           }),
           h('div', { className: 'hc-prompt-foot' },
-            h('span', { className: 'hc-prompt-hint' }, '三列同时发出 · 每列一个临时会话 · 结果只显示宿主真实返回'),
+            h('span', { className: 'hc-prompt-hint' }, '三列同时发出 · 每列一个临时会话（会留在会话列表里） · 关掉表面不停跑，重开还在'),
             h('div', { className: 'hc-actions' },
               h('button', {
                 type: 'button',
@@ -709,7 +779,7 @@ export default function apply(api) {
         alerts.length > 0 ? h('div', { className: 'hc-alerts' }, alerts) : null,
         h('div', { className: 'hc-grid' }, COLUMN_TAGS.map((_, index) => renderColumn(index))),
         h('p', { className: 'hc-foot' },
-          '耗时 = 从发出 POST /api/chat 到收到 done（或失败）的时间；用量只在事件流带用量帧时显示。模式来自 GET /api/modes，模型目录来自 GET /api/models；模型留空时不调用 /api/session/model，由宿主决定。'),
+          '耗时 = 从发出 POST /api/chat 到收到 done（或失败）的时间；用量取这一列会话的真实轮次摘要（/api/history），拿不到显示「暂无」并标出读取失败。三列共用同一工作区与权限，react 会真的动文件或跑命令。'),
       ),
     )
   }

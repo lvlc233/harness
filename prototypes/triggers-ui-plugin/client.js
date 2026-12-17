@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 守护触发器表面：读宿主 record view `triggers`，展示触发器快照。
  *
  * 创建与取消由 Agent 调 trigger_create / trigger_cancel 工具完成；这里只看
@@ -22,16 +22,20 @@ export default function apply(api) {
     }
     const body = await response.json()
     if (!Array.isArray(body?.triggers)) throw new Error('record view 返回里没有 triggers 数组')
-    return body.triggers
+    return {
+      triggers: body.triggers,
+      restoreError: typeof body.restoreError === 'string' ? body.restoreError : '',
+    }
   }
 
   function Board() {
-    const [rows, setRows] = useState()
+    const [data, setData] = useState()
     const [error, setError] = useState()
+    const rows = data?.triggers
 
     const refresh = useCallback(async () => {
       try {
-        setRows(await read())
+        setData(await read())
         setError(undefined)
       } catch (failure) {
         setError(failure instanceof Error ? failure.message : String(failure))
@@ -48,23 +52,27 @@ export default function apply(api) {
       h('div', null,
         h('div', { className: 'tg-kicker' }, '守护触发器'),
         h('h1', { className: 'tg-title' }, '有变化，就叫醒我'),
-        h('p', { className: 'tg-sub' }, '当前进程里的文件监听。让 Agent 用 trigger_create 建一个：“foo.md 变了就提醒我”。只在本 harness 活着时有效。')),
+        h('p', { className: 'tg-sub' }, '按会话落盘的文件监听：重启后自动恢复。让 Agent 用 trigger_create 建一个：“foo.md 变了就提醒我”。')),
+
       h('button', { type: 'button', className: 'tg-btn', onClick: () => void refresh() }, '刷新'))
 
     if (error !== undefined) {
       return h('div', { className: 'tg-wrap' }, head,
         h('div', { className: 'tg-error' }, '触发器读取失败：' + error))
     }
-    if (rows === undefined) {
+    if (data === undefined) {
       return h('div', { className: 'tg-wrap' }, head, h('p', { className: 'tg-muted' }, '正在读取触发器…'))
     }
+    const restoreWarning = data.restoreError === ''
+      ? null
+      : h('div', { className: 'tg-error' }, '恢复触发器失败：' + data.restoreError)
     if (rows.length === 0) {
-      return h('div', { className: 'tg-wrap' }, head,
+      return h('div', { className: 'tg-wrap' }, head, restoreWarning,
         h('div', { className: 'tg-empty' },
           h('strong', null, '还没有触发器'),
           h('p', null, '在对话里对 Agent 说：“监听 notes.md，变了就用这个文件的内容做一次总结”，它调用 trigger_create 后这里就会出现。')))
     }
-    return h('div', { className: 'tg-wrap' }, head,
+    return h('div', { className: 'tg-wrap' }, head, restoreWarning,
       h('div', { className: 'tg-list' },
         rows.map((row) => h('article', { className: 'tg-row', key: row.id },
           h('div', { className: 'tg-row-head' },

@@ -588,3 +588,5 @@
   .hc-waiting { animation: none; }
   .hc-prompt-card { transition: none; }
 }
+
+.hc-meta-error { display: block; margin-top: 4px; color: #a26b62; font-size: 11px; line-height: 1.4; }
