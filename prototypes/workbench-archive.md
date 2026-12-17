@@ -155,8 +155,8 @@ $env:HARNESS_DIST='G:\work\harness\apps\studio\dist'; npx tsx apps/web/src/bin.t
 |---|---|---|
 | `57098b9d` | 工作台原型——平行试衣间、插件工坊、动态 present 与引用带入 | 已推送到 `origin/idea/answer-provenance` |
 | `5f8fc25f` | 工作台原型补完——真实用量、可关闭后台运行、触发器持久化与自定义器官 | 已推送 |
-| `a762f7ad` | 单会话删除与隔离工作区会话，平行试衣间可清理临时列并切回原会话 | 本地已提交；推送时 GitHub TLS/网络失败，网络恢复后 `git push origin HEAD` |
-| 本归档提交 | `prototypes/workbench-archive.md` | 见 `git log` |
+| `a762f7ad` | 单会话删除与隔离工作区会话，平行试衣间可清理临时列并切回原会话 | 已推送到 `origin/idea/answer-provenance` |
+| 本归档提交 `affe860f` | 工作台原型创意小队归档 | 已推送到 `origin/idea/answer-provenance` |
 
 ## 6. 验证记录
 
@@ -180,7 +180,7 @@ $env:HARNESS_DIST='G:\work\harness\apps\studio\dist'; npx tsx apps/web/src/bin.t
 6. **造器官 / 工坊**：候选保留/安装走直接文件操作无事务；`node --check` 只保证语法；候选没有版本、哈希、权限声明校验；工坊 UI 只造说明卡模板，真实界面目前要 Agent 给 `client` 源码。
 7. **present 插件状态**：owner 注册不校验壳表面；插件卸载后旧 present 记录仍指向失效表面（壳显示不支持）；`plugin:triggers` 当前只是注册了 owner，尚未验证模型能否在目录里发现并主动 present（目录会进 system prompt，但未接真实成功用例）。
 8. **人机共写**：引用只在内存；没有独立批注持久化；`[用户引用]` 是简单拼接文本，无防注入/引用转义策略；只对 assistant/tool 输出提供入口，user 消息无反向引用。
-9. **分支/推送**：`a762f7ad` 尚未推到远端；继续前先确认 `git push origin HEAD` 成功，再开始下一步。
+9. **分支/推送**：`57098b9d`、`5f8fc25f`、`a762f7ad`、归档提交 `affe860f` 均已推到 `origin/idea/answer-provenance`；本归档之后的新提交以 `git status -sb` 为准。
 
 ## 8. 给下一位接手者的最短路径
 
