@@ -1,0 +1,11 @@
+{
+  "name": "organ-forge",
+  "version": "0.1.0",
+  "entry": "index.mjs",
+  "description": "造器官：给 Agent 一个 forge_organ 工具，把当前会话缺的小界面写成候选 UI 插件。",
+  "dependencies": {},
+  "permissions": {
+    "tools": ["forge_organ"],
+    "services": []
+  }
+}

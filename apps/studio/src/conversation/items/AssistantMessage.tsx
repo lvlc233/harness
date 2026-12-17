@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ChatAssistantItem, ChatToolItem } from '@new-harness/client-ui-core/types'
+import { useUIStore } from '@new-harness/client-ui-core/store'
 import { useSurfaces } from '../../runtime/surfaces'
 import { Icon } from '../../ui/icons'
 import { MessageAttachments } from '../AttachmentView'
@@ -39,6 +40,16 @@ export function AssistantMessage({
     setSourcesOpen((value) => !value)
   }
   const hasSources = sources.length > 0
+  const addQuote = useUIStore((state) => state.addQuote)
+
+  /** 把用户在这条回复里选中（没有选中就整条）的文字带进输入框，用户再补一句批注。 */
+  const quoteToComposer = () => {
+    const selected = window.getSelection()?.toString().trim() ?? ''
+    const text = selected !== '' ? selected : item.text
+    if (text.trim() === '') return
+    addQuote({ label: selected !== '' ? '选中一段回复' : '助手回复', text })
+    window.dispatchEvent(new CustomEvent('studio:focus-composer'))
+  }
 
   return (
     <article
@@ -105,6 +116,16 @@ export function AssistantMessage({
             </button>
           ) : null}
           {item.text === '' ? null : <CopyButton text={item.text} label="复制这条回复" />}
+          {item.text === '' ? null : (
+            <button
+              type="button"
+              className="msg-sources-toggle"
+              title="把选中文字（未选中则整条）带回输入框，下一轮连同你的批注一起发给 Agent"
+              onClick={quoteToComposer}
+            >
+              引用这条
+            </button>
+          )}
         </div>
       )}
     </article>

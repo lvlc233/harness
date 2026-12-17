@@ -1,0 +1,16 @@
+{
+  "name": "@local/triggers-board",
+  "version": "1.0.0",
+  "private": true,
+  "description": "守护触发器：查看当前进程里正在监听文件变化的事件触发。",
+  "newHarness": {
+    "client": {
+      "platform": "web",
+      "rows": [
+        { "id": "triggers", "slot": "stage", "title": "守护触发器" }
+      ],
+      "styles": ["styles.css"],
+      "external": ["react"]
+    }
+  }
+}

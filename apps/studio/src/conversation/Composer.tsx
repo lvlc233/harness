@@ -112,6 +112,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
 
   const draft = useUIStore((state) => state.composerDraft)
   const attachments = useUIStore((state) => state.composerAttachments)
+  const quotes = useUIStore((state) => state.composerQuotes)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const hasSession = useUIStore((state) => state.sessions.some((entry) => entry.id === state.activeSessionId))
   const status = useUIStore(
@@ -127,6 +128,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const setComposerDraft = useUIStore((state) => state.setComposerDraft)
   const addAttachment = useUIStore((state) => state.addAttachment)
   const removeAttachment = useUIStore((state) => state.removeAttachment)
+  const removeQuote = useUIStore((state) => state.removeQuote)
   const sendMessage = useUIStore((state) => state.sendMessage)
   const stopRun = useUIStore((state) => state.stopRun)
   const pushToast = useUIStore((state) => state.pushToast)
@@ -585,6 +587,26 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
               void handleFiles(files)
             }}
           />
+        ) : null}
+
+        {docked && quotes.length > 0 ? (
+          <div className="composer-attachments composer-quotes" aria-label="带入下一轮的引用">
+            {quotes.map((quote) => (
+              <span className="composer-quote" key={quote.id} title={quote.text}>
+                <span className="composer-quote-label">{quote.label}</span>
+                <span className="composer-quote-text">{quote.text.replace(/\s+/g, ' ').slice(0, 48)}</span>
+                <button
+                  type="button"
+                  className="chip-remove"
+                  onClick={() => removeQuote(quote.id)}
+                  aria-label={`移除引用 ${quote.label}`}
+                  title="移除"
+                >
+                  <Icon name="close" size={11} />
+                </button>
+              </span>
+            ))}
+          </div>
         ) : null}
 
         {docked && (attachments.length > 0 || uploads.length > 0) ? (

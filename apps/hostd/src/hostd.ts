@@ -9,10 +9,10 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { watch } from 'node:fs'
 import type { FSWatcher } from 'node:fs'
-import { lstat, readdir, readFile, realpath, stat, unlink } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -2689,7 +2689,109 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
   }
 
   const uiPlugins = join(dataHome, UI_PLUGINS_DIRNAME)
+  const uiPluginCandidates = join(dataHome, 'ui-plugin-candidates')
   const uiPluginEvents = createUiPluginEvents(uiPlugins)
+
+  /**
+   * UI 插件工坊的 id：只允许小写字母、数字与短横，避免目录逃逸。
+   * @param value - 请求里的 id。
+   * @returns 合法 id。
+   */
+  const workshopIdOf = (value: unknown): string => {
+    if (typeof value !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(value)) {
+      throw new Error('id must match /^[a-z0-9][a-z0-9-]{0,63}$/')
+    }
+    return value
+  }
+
+  /**
+   * 读一个 UI 插件目录的卡片信息；清单坏了直接报错，不伪装成没有插件。
+   * @param dir - 插件目录。
+   * @param fallbackId - 目录名。
+   * @returns 工坊列表行。
+   */
+  const uiPluginCardOf = async (
+    dir: string,
+    fallbackId: string,
+  ): Promise<{ id: string; title: string; description: string; dir: string }> => {
+    const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8')) as {
+      name?: unknown
+      description?: unknown
+      newHarness?: { client?: { rows?: Array<{ title?: unknown }> } }
+    }
+    const id = typeof manifest.name === 'string' && manifest.name !== '' ? manifest.name : fallbackId
+    const rows = manifest.newHarness?.client?.rows
+    const title = Array.isArray(rows) && typeof rows[0]?.title === 'string' ? rows[0].title : id
+    return {
+      id,
+      title,
+      description: typeof manifest.description === 'string' ? manifest.description : '',
+      dir: fallbackId,
+    }
+  }
+
+  /**
+   * 写一个候选 UI 插件（清单 + 一个自包含的卡片表面）。
+   * @param dir - 候选目录。
+   * @param id - 插件行 id。
+   * @param title - 标题。
+   * @param description - 一句说明。
+   * @param body - 正文。
+   */
+  const writeForgeCandidate = async (
+    dir: string,
+    id: string,
+    title: string,
+    description: string,
+    body: string,
+  ): Promise<void> => {
+    const manifest = {
+      name: `@local/${id}`,
+      version: '1.0.0',
+      private: true,
+      description,
+      newHarness: {
+        client: {
+          platform: 'web',
+          rows: [{ id, slot: 'stage', title }],
+          external: ['react'],
+        },
+      },
+    }
+    const client = `// 由插件工坊生成的 UI 插件：一个自包含的卡片表面。
+const TITLE = ${JSON.stringify(title)}
+const DESCRIPTION = ${JSON.stringify(description)}
+const BODY = ${JSON.stringify(body)}
+
+export default function apply(api) {
+  const { h } = api
+  const page = () => h(
+    'article',
+    {
+      style: {
+        maxWidth: '720px',
+        margin: '48px auto',
+        padding: '32px 36px',
+        background: '#fbfaf7',
+        border: '1px solid #e6e2d8',
+        borderRadius: '12px',
+        color: '#25241f',
+        fontFamily: 'inherit',
+        lineHeight: 1.7,
+      },
+    },
+    h('div', { style: { fontSize: '11px', letterSpacing: '0.12em', color: '#8b877c' } }, 'AGENT 现场生成'),
+    h('h1', { style: { margin: '12px 0 8px', fontSize: '24px', fontWeight: 600 } }, TITLE),
+    DESCRIPTION === '' ? null : h('p', { style: { margin: '0 0 16px', color: '#6d6a61' } }, DESCRIPTION),
+    BODY === '' ? null : h('pre', { style: { margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'inherit' } }, BODY),
+  )
+  return { render: { [${JSON.stringify(id)}]: page } }
+}
+`
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'package.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8')
+    await writeFile(join(dir, 'client.js'), client, 'utf8')
+  }
 
   const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     try {
@@ -2827,6 +2929,103 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       }
       if (capabilityPath !== undefined && capabilityPath.startsWith(CAPABILITY_PREFIX)) {
         await handleCapability(request, response, capabilityPath)
+        return
+      }
+      // 插件工坊：候选的造、看、保留、丢弃、移除。UI 插件的热更新由目录事件负责。
+      if (infoPath !== undefined && infoPath.startsWith('/api/ui-plugins/workshop')) {
+        if (!authorized(request)) {
+          sendJson(response, 401, { error: { code: 'unauthorized', message: 'token required' } })
+          return
+        }
+        const workshopList = async (): Promise<{
+          installed: Array<{ id: string; title: string; description: string; dir: string }>
+          candidates: Array<{ id: string; title: string; description: string; createdAt: number }>
+        }> => {
+          const installed: Array<{ id: string; title: string; description: string; dir: string }> = []
+          const dirs = await readdir(uiPlugins, { withFileTypes: true }).catch(() => [])
+          for (const dirent of dirs.filter((entry) => entry.isDirectory()).sort((left, right) => compareText(left.name, right.name))) {
+            const dir = join(uiPlugins, dirent.name)
+            if (await lstat(join(dir, 'package.json')).then((info) => info.isFile()).catch(() => false)) {
+              const card = await uiPluginCardOf(dir, dirent.name)
+              // 工坊动作对目录操作：id 用目录名，manifest 里的 name 只用于显示身份。
+              installed.push({ ...card, id: dirent.name, dir: dirent.name })
+            }
+          }
+          const candidates: Array<{ id: string; title: string; description: string; createdAt: number }> = []
+          const candidateDirs = await readdir(uiPluginCandidates, { withFileTypes: true }).catch(() => [])
+          for (const dirent of candidateDirs.filter((entry) => entry.isDirectory()).sort((left, right) => compareText(left.name, right.name))) {
+            const dir = join(uiPluginCandidates, dirent.name)
+            const card = await uiPluginCardOf(dir, dirent.name)
+            const created = await stat(dir).catch(() => undefined)
+            candidates.push({ id: dirent.name, title: card.title, description: card.description, createdAt: created?.mtimeMs ?? 0 })
+          }
+          return { installed, candidates }
+        }
+        if (infoPath === '/api/ui-plugins/workshop') {
+          if (request.method !== 'GET') {
+            sendJson(response, 405, { error: { code: 'method-not-allowed', message: 'workshop is GET' } })
+            return
+          }
+          sendJson(response, 200, await workshopList())
+          return
+        }
+        if (request.method !== 'POST') {
+          sendJson(response, 405, { error: { code: 'method-not-allowed', message: 'workshop actions are POST' } })
+          return
+        }
+        const body = await readJsonBody(request)
+        if (infoPath === '/api/ui-plugins/workshop/forge') {
+          const title = typeof body.title === 'string' ? body.title.trim() : ''
+          if (title === '' || title.length > 80) {
+            sendJson(response, 400, { error: { code: 'invalid-request', message: 'title must be 1–80 characters' } })
+            return
+          }
+          const description = typeof body.description === 'string' ? body.description.trim().slice(0, 200) : ''
+          const content = typeof body.body === 'string' ? body.body.slice(0, 4000) : ''
+          const id = `forge-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`
+          await writeForgeCandidate(join(uiPluginCandidates, id), id, title, description, content)
+          const createdAt = Date.now()
+          const candidate = { id, title, description, createdAt }
+          sendJson(response, 200, { ...candidate, candidate })
+          return
+        }
+        if (infoPath === '/api/ui-plugins/workshop/keep') {
+          const id = workshopIdOf(body.id)
+          const source = join(uiPluginCandidates, id)
+          if (!await stat(source).then((info) => info.isDirectory()).catch(() => false)) {
+            sendJson(response, 404, { error: { code: 'not-found', message: `candidate "${id}" not found` } })
+            return
+          }
+          const target = join(uiPlugins, id)
+          await rm(target, { recursive: true, force: true })
+          await mkdir(uiPlugins, { recursive: true })
+          await rename(source, target)
+          sendJson(response, 200, { ok: true, id, installed: (await workshopList()).installed })
+          return
+        }
+        if (infoPath === '/api/ui-plugins/workshop/discard') {
+          const id = workshopIdOf(body.id)
+          const source = join(uiPluginCandidates, id)
+          if (!await lstat(source).then((info) => info.isDirectory()).catch(() => false)) {
+            sendJson(response, 404, { error: { code: 'not-found', message: `candidate "${id}" not found` } })
+            return
+          }
+          await rm(source, { recursive: true, force: true })
+          sendJson(response, 200, { ok: true, id })
+          return
+        }
+        if (infoPath === '/api/ui-plugins/workshop/remove') {
+          const id = workshopIdOf(body.id)
+          const target = join(uiPlugins, id)
+          if (!await lstat(target).then((info) => info.isDirectory()).catch(() => false)) {
+            sendJson(response, 404, { error: { code: 'not-found', message: `installed plugin "${id}" not found` } })
+            return
+          }
+          await rm(target, { recursive: true, force: true })
+          sendJson(response, 200, { ok: true, id })
+          return
+        }
+        sendJson(response, 404, { error: { code: 'unknown-route', message: `no workshop route for ${infoPath}` } })
         return
       }
       if (url.startsWith('/api/')) {

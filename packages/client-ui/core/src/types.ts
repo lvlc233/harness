@@ -115,6 +115,13 @@ export interface Mention {
   kind: 'file' | 'folder' | 'mcp' | 'skill'
 }
 
+/** 输入区里待带入下一轮的引用：助手回复、工具输出或用户在消息里选中的一段。 */
+export interface ComposerQuote {
+  id: string
+  label: string
+  text: string
+}
+
 export interface Source {
   title: string
   url: string

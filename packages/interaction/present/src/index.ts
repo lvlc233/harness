@@ -356,7 +356,7 @@ export class PresentService extends Service {
   static inject = ['context', 'records']
 
   private readonly options: PresentServiceOptions
-  private readonly owners: readonly PresentOwner[]
+  private readonly owners: PresentOwner[]
 
   /**
    * @param ctx - 拥有该 service 的 context。
@@ -365,12 +365,45 @@ export class PresentService extends Service {
   constructor(ctx: Context, options: PresentServiceOptions) {
     super(ctx, 'present')
     this.options = options
-    this.owners = options.owners ?? builtinOwners(ctx)
+    this.owners = [...(options.owners ?? builtinOwners(ctx))]
     const seen = new Set<string>()
     for (const owner of this.owners) {
       if (seen.has(owner.state)) throw new Error(`present state "${owner.state}" is registered twice`)
       seen.add(owner.state)
       if (owner.forms.length === 0) throw new Error(`present state "${owner.state}" declares no form`)
+    }
+  }
+
+  /**
+   * 校验一个动态 owner：id 不与现有 owner 冲突，且至少声明一种形态。
+   * @param owner - 要登记的状态 owner。
+   */
+  private assertOwner(owner: PresentOwner): void {
+    if (owner.state === '') throw new Error('present owner must have a non-empty state id')
+    if (this.owners.some((existing) => existing.state === owner.state)) {
+      throw new Error(`present state "${owner.state}" is registered twice`)
+    }
+    if (owner.forms.length === 0) throw new Error(`present state "${owner.state}" declares no form`)
+  }
+
+  /**
+   * 注册一个插件提供的状态 owner：目录下一次现读就能看到它，卸载时撤回。
+   *
+   * 状态 id 同时是壳里要画的表面 id；插件状态通常用 `plugin:<rowId>`，由同一个
+   * UI 插件声明的表面来画。幂等不在这一层做：同名注册就是错误，避免两个来源
+   * 争一个状态。
+   * @param owner - 要登记的状态 owner。
+   * @returns 撤回这次登记的 disposer。
+   */
+  registerOwner(owner: PresentOwner): () => void {
+    this.assertOwner(owner)
+    this.owners.push(owner)
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      const index = this.owners.indexOf(owner)
+      if (index >= 0) this.owners.splice(index, 1)
     }
   }
 
