@@ -34,6 +34,11 @@ export interface SessionTarget {
    * context；交接失败（staging 建不起来）时旧会话完全不受影响。
    */
   readonly takeOverFrom?: Harness
+  /**
+   * 仅新建会话可用：`isolated` 表示宿主为该会话准备一份工作区副本并在其中运行，
+   * 不碰主工作区。提供者决定副本在哪里、何时清理；会话表只透传这个要求。
+   */
+  readonly workspace?: 'isolated'
 }
 
 /** `SessionHost` 的选项。 */
@@ -94,6 +99,22 @@ export class SessionHost {
    */
   get(sessionId: string): Harness | undefined {
     return this.sessions.get(sessionId)
+  }
+
+  /**
+   * 释放并移除一个非当前会话；当前 active 会话不能从表里悄悄删掉。
+   * @param sessionId - 要移除的会话 id。
+   * @returns 表里原先有它时为 true；没有时为 false。
+   */
+  async remove(sessionId: string): Promise<boolean> {
+    const harness = this.sessions.get(sessionId)
+    if (harness === undefined) return false
+    if (this.activeId === sessionId) {
+      throw new Error(`session "${sessionId}" is active and cannot be removed`)
+    }
+    await harness.dispose()
+    this.sessions.delete(sessionId)
+    return true
   }
 
   /**

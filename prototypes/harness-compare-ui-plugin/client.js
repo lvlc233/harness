@@ -56,13 +56,16 @@ async function readJson(response) {
   return await response.json()
 }
 
-/** POST /api/session：不带 mode 时由宿主选默认模式。 */
+/** POST /api/session：新建会话，并要宿主给每列准备独立工作区副本。 */
 async function createSession(mode, signal) {
-  const body = mode === '' ? undefined : JSON.stringify({ mode })
+  const body = JSON.stringify({
+    ...(mode === '' ? {} : { mode }),
+    workspace: 'isolated',
+  })
   const response = await fetch('/api/session', {
     method: 'POST',
-    headers: authHeaders(body === undefined ? {} : { 'content-type': 'application/json' }),
-    ...(body === undefined ? {} : { body }),
+    headers: authHeaders({ 'content-type': 'application/json' }),
+    body,
     cache: 'no-store',
     signal,
   })
@@ -71,6 +74,36 @@ async function createSession(mode, signal) {
     throw new Error('POST /api/session 没有返回 sessionId。')
   }
   return created.sessionId
+}
+
+/** GET /api/session：当前宿主 active 的会话 id；没有活跃会话时返回 null。 */
+async function readActiveSession(signal) {
+  const response = await fetch('/api/session', { headers: authHeaders(), cache: 'no-store', signal })
+  if (!response.ok) return null
+  const body = await response.json()
+  return body !== null && typeof body.sessionId === 'string' && body.sessionId !== '' ? body.sessionId : null
+}
+
+/** 把宿主 active 切回原会话；切回失败抛出原文，不假装成功。 */
+async function switchActiveSession(sessionId) {
+  const response = await fetch('/api/session', {
+    method: 'POST',
+    headers: authHeaders({ 'content-type': 'application/json' }),
+    body: JSON.stringify({ sessionId }),
+    cache: 'no-store',
+  })
+  if (!response.ok) throw new Error(await errorOfResponse(response))
+}
+
+/** POST /api/session/delete：删一个非 active 会话；失败返回宿主原文。 */
+async function deleteSessionById(sessionId) {
+  const response = await fetch('/api/session/delete', {
+    method: 'POST',
+    headers: authHeaders({ 'content-type': 'application/json' }),
+    body: JSON.stringify({ sessionId }),
+    cache: 'no-store',
+  })
+  if (!response.ok) throw new Error(await errorOfResponse(response))
 }
 
 /** POST /api/session/model：切的是 x-session-id 指定的那个会话。 */
@@ -338,13 +371,14 @@ export default function apply(api) {
     return [box.get(), box.set]
   }
   // 运行代数与中止句柄放在组件外：卸载不丢，重开仍能对上同一轮。
-  const runtime = { seq: 0, controller: null }
+  const runtime = { seq: 0, controller: null, previousActiveId: null }
 
   function CompareView() {
     const [prompt, setPrompt] = useKept('prompt', () => '')
     const [drafts, setDrafts] = useKept('drafts', emptyDrafts)
     const [cols, setCols] = useKept('cols', emptyColumns)
     const [running, setRunning] = useKept('running', () => false)
+    const [notice, setNotice] = useKept('notice', () => '')
     const [clock, setClock] = useState(0)
     const [modes, setModes] = useState(null)
     const [modesError, setModesError] = useState(null)
@@ -495,6 +529,13 @@ export default function apply(api) {
       try {
         const sessionId = await createSession(config.mode, signal)
         update({ sessionId })
+        if (runtime.previousActiveId !== null && runtime.previousActiveId !== sessionId) {
+          try {
+            await switchActiveSession(runtime.previousActiveId)
+          } catch (error) {
+            if (!signal.aborted) setNotice('切回原会话失败：' + describe(error))
+          }
+        }
         if (config.model !== null) await applySessionModel(sessionId, config.model, signal)
         chatStart = performance.now()
         update({ status: 'running', startedAt: chatStart })
@@ -559,6 +600,13 @@ export default function apply(api) {
       if (runtime.controller !== null) runtime.controller.abort()
       const controller = new AbortController()
       runtime.controller = controller
+      setNotice('')
+      try {
+        runtime.previousActiveId = await readActiveSession(controller.signal)
+      } catch (error) {
+        runtime.previousActiveId = null
+        if (!controller.signal.aborted) setNotice('读取原会话失败：' + describe(error))
+      }
       setClock(performance.now())
       setRunning(true)
       setCols(snapshot.map((config) => ({
@@ -593,6 +641,37 @@ export default function apply(api) {
       }))
     }
 
+    const cleanupSessions = async () => {
+      if (running) return
+      const ids = [...new Set(cols.map((col) => col.sessionId).filter((id) => id !== ''))]
+      if (ids.length === 0) return
+      const failed = []
+      const kept = new Set(ids)
+      for (const id of ids) {
+        try {
+          await deleteSessionById(id)
+          kept.delete(id)
+        } catch (error) {
+          failed.push(shortId(id) + '：' + describe(error))
+        }
+      }
+      setCols((previous) => previous.map((col) => (
+        kept.has(col.sessionId) ? col : { ...col, sessionId: '' }
+      )))
+      setNotice(failed.length > 0 ? '清理临时会话失败：' + failed.join('；') : '')
+      if (failed.length === 0) {
+        try {
+          const activeNow = await readActiveSession()
+          if (activeNow !== null && ids.includes(activeNow)) {
+            // 清理后宿主 active 落在一个已被删的会话上时，切回开跑前的原会话。
+            if (runtime.previousActiveId !== null) await switchActiveSession(runtime.previousActiveId)
+          }
+        } catch (error) {
+          setNotice('清理成功，但切回原会话失败：' + describe(error))
+        }
+      }
+    }
+
     const clearAll = () => {
       runtime.seq += 1
       const controller = runtime.controller
@@ -601,6 +680,7 @@ export default function apply(api) {
       setRunning(false)
       setCols(emptyColumns())
       setPrompt('')
+      setNotice('')
     }
 
     const hasRun = cols.some((col) => col.status !== 'idle')
@@ -716,6 +796,12 @@ export default function apply(api) {
     }
 
     const alerts = []
+    if (notice !== '') {
+      alerts.push(h('div', { className: 'hc-alert', role: 'alert', key: 'notice' },
+        h('span', { className: 'hc-alert-text' }, notice),
+        h('button', { type: 'button', className: 'hc-btn hc-btn-small', onClick: () => setNotice('') }, '知道了'),
+      ))
+    }
     if (modesError !== null) {
       alerts.push(h('div', { className: 'hc-alert', role: 'alert', key: 'modes' },
         h('span', { className: 'hc-alert-text' }, '模式列表读取失败：' + modesError),
@@ -736,7 +822,7 @@ export default function apply(api) {
         h('header', { className: 'hc-head' },
           h('span', { className: 'hc-eyebrow' }, 'PARALLEL TRY-ON'),
           h('h1', { className: 'hc-title' }, '平行试衣间'),
-          h('p', { className: 'hc-lead' }, '同一句 prompt，三套配置并排跑。每列在独立的临时会话里运行；回答、耗时与用量都来自宿主真实返回，没有的写「暂无」。'),
+          h('p', { className: 'hc-lead' }, '同一句 prompt，三套配置并排跑。每列在独立的临时会话与工作区副本里运行；回答、耗时与用量都来自宿主真实返回，没有的写「暂无」。'),
         ),
         h('section', { className: 'hc-prompt-card' },
           h('label', { className: 'hc-prompt-label', htmlFor: 'hc-prompt' }, '要试的那句话'),
@@ -757,8 +843,16 @@ export default function apply(api) {
             },
           }),
           h('div', { className: 'hc-prompt-foot' },
-            h('span', { className: 'hc-prompt-hint' }, '三列同时发出 · 每列一个临时会话（会留在会话列表里） · 关掉表面不停跑，重开还在'),
+            h('span', { className: 'hc-prompt-hint' }, '三列同时发出 · 每列一个临时会话 · 跑完可清理临时会话 · 关掉表面不停跑，重开还在'),
             h('div', { className: 'hc-actions' },
+              !running && cols.some((col) => col.sessionId !== '')
+                ? h('button', {
+                    type: 'button',
+                    className: 'hc-btn hc-btn-quiet',
+                    onClick: () => { void cleanupSessions() },
+                    title: '删除本表面创建的临时会话；若某列已被切为当前会话会列出失败原因',
+                  }, '清理临时会话')
+                : null,
               h('button', {
                 type: 'button',
                 className: 'hc-btn hc-btn-quiet',
@@ -779,7 +873,7 @@ export default function apply(api) {
         alerts.length > 0 ? h('div', { className: 'hc-alerts' }, alerts) : null,
         h('div', { className: 'hc-grid' }, COLUMN_TAGS.map((_, index) => renderColumn(index))),
         h('p', { className: 'hc-foot' },
-          '耗时 = 从发出 POST /api/chat 到收到 done（或失败）的时间；用量取这一列会话的真实轮次摘要（/api/history），拿不到显示「暂无」并标出读取失败。三列共用同一工作区与权限，react 会真的动文件或跑命令。'),
+          '耗时 = 从发出 POST /api/chat 到收到 done（或失败）的时间；用量取这一列会话的真实轮次摘要（/api/history），拿不到显示「暂无」并标出读取失败。每列在独立工作区副本里跑，不改主工作区；副本不复制 node_modules、.git、.harness、tmp 等，依赖构建类命令可能跑不了。'),
       ),
     )
   }

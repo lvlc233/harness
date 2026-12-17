@@ -1086,7 +1086,12 @@ export interface ModeRouteResult {
     args: Readonly<Record<string, string>>,
   ) => Promise<unknown | undefined>
   /** 新建/切换会话；提供时启用 `POST /api/session`。 */
-  readonly switchSession?: (target: { sessionId?: string; mode?: string }) => Promise<{ sessionId: string }>
+  readonly switchSession?: (target: {
+    sessionId?: string
+    mode?: string
+    /** 仅新建：`isolated` 让宿主为新会话准备独立工作区副本。 */
+    workspace?: 'isolated'
+  }) => Promise<{ sessionId: string }>
   /**
    * 在已达成的同一会话上切换 Agent 模式；提供时启用 `POST /api/session/mode`。
    *
@@ -1135,6 +1140,18 @@ export interface ModeRouteResult {
    * 启动一个全新的空会话；返回删除数量与新会话 id。
    */
   readonly clearSessions?: () => Promise<{ removed: number; sessionId: string }>
+  /**
+   * 删除一个已保存的会话；提供时启用 `POST /api/session/delete`。
+   *
+   * 当前活跃会话不能删：返回 `active: true` 让路由回 409。文件不存在且没打开
+   * 时返回 `deleted: false`（路由回 404）。删文件前宿主必须先释放写者。
+   */
+  readonly deleteSession?: (sessionId: string) => Promise<{
+    readonly sessionId: string
+    readonly deleted: boolean
+    readonly active?: true
+  }>
+
   /**
    * 列出 Agent 模式；提供时启用 `GET /api/modes`。
    *
@@ -2822,11 +2839,12 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           }
           let sessionId: string | undefined
           let mode: string | undefined
+          let workspace: 'isolated' | undefined
           let budget: SessionBudget | null | undefined
           try {
             const text = (await bodyOf(request, maxBodyBytes)).trim()
             if (text.length > 0) {
-              const parsed = JSON.parse(text) as { sessionId?: unknown; mode?: unknown; budget?: unknown }
+              const parsed = JSON.parse(text) as { sessionId?: unknown; mode?: unknown; budget?: unknown; workspace?: unknown }
               if (parsed.sessionId !== undefined && typeof parsed.sessionId !== 'string') {
                 json(response, 400, { error: 'sessionId must be a string' })
                 return
@@ -2835,6 +2853,17 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
               if (parsed.mode !== undefined && (typeof parsed.mode !== 'string' || parsed.mode.trim() === '')) {
                 json(response, 400, { error: 'mode must be a non-empty string' })
                 return
+              }
+              if (parsed.workspace !== undefined) {
+                if (parsed.workspace !== 'isolated') {
+                  json(response, 400, { error: 'workspace only accepts "isolated"' })
+                  return
+                }
+                if (parsed.sessionId !== undefined) {
+                  json(response, 400, { error: 'workspace applies to new sessions only' })
+                  return
+                }
+                workspace = 'isolated'
               }
               if (parsed.budget !== undefined) {
                 // 切换前先校验预算：坏预算不能先把会话切走再报错。
@@ -2852,6 +2881,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             switched = await options.switchSession({
               ...(sessionId === undefined ? {} : { sessionId }),
               ...(mode === undefined ? {} : { mode }),
+              ...(workspace === undefined ? {} : { workspace }),
             })
           } catch (error) {
             json(response, 400, { error: error instanceof Error ? error.message : String(error) })
@@ -2869,6 +2899,39 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
               ...(applied === undefined ? {} : { budget: applied }),
               usage: getHarness().budgetUsage,
             })
+          } catch (error) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/session/delete' && options.deleteSession !== undefined) {
+          let sessionId: unknown
+          try {
+            const parsed = JSON.parse((await bodyOf(request, maxBodyBytes)).trim()) as { sessionId?: unknown }
+            sessionId = parsed.sessionId
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          if (typeof sessionId !== 'string' || sessionId.trim() === '') {
+            json(response, 400, { error: 'sessionId must be a non-empty string' })
+            return
+          }
+          if (busySessions.has(sessionId)) {
+            json(response, 409, { error: 'agent is busy' })
+            return
+          }
+          try {
+            const result = await options.deleteSession(sessionId)
+            if (result.active === true) {
+              json(response, 409, { error: `session "${sessionId}" is active; switch away before deleting it`, sessionId })
+              return
+            }
+            if (!result.deleted) {
+              json(response, 404, { error: `session "${sessionId}" not found`, sessionId })
+              return
+            }
+            json(response, 200, { sessionId, deleted: true })
           } catch (error) {
             json(response, 500, { error: error instanceof Error ? error.message : String(error) })
           }
