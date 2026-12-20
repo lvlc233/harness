@@ -215,7 +215,7 @@ Configuration precedence, including the row-mount exception, is defined once in 
 - Shell commands ask `y/N` unless a rule matches; `--sandbox windows-low` adds OS-level write confinement.
 - `fetch_url` is available; set `TAVILY_API_KEY` to enable `web_search`.
 - `git_status` / `git_diff` / `git_log` are read-only git tools.
-- The system prompt includes the current time, time zone, working directory, and platform each turn.
+- By default, the system prompt includes the time zone, working directory, and platform. Each request carries the current time and live state in a temporary `[Harness context]` message.
 - `ask_user` asks you a question in the terminal.
 - `todo_write` / `todo_read` keep an in-memory list of developer work records for the session; items are records, not the user's current request, and the tools do not schedule or execute them.
 - `skill_list` / `skill_load` read skills from `<home>/skills/*/SKILL.md`.

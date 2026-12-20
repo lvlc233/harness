@@ -241,11 +241,15 @@ test('2) steer 注入当前轮下一步，不新开轮；结束后再 steer 报 
     assert.equal(users.length, 2)
     assert.equal(users[1]?.data.source, 'steer')
     assert.equal(users[1]?.data.content, 'steer-now')
-    // 当前轮第二次请求的 messages 里能看到 steer。
+    // steer 在工具调用前写入历史；临时上下文紧跟工具结果。
     assert.equal(requests.length, 2)
     const messages = requests[1]!.messages
-    const lastUser = [...messages].reverse().find((message) => message.role === 'user')
-    assert.match(String(lastUser?.content ?? ''), /steer-now/)
+    assert.deepEqual(messages.map((message) => message.role), ['system', 'user', 'user', 'assistant', 'tool', 'user'])
+    assert.equal(messages[1]!.content, 'start')
+    assert.equal(messages[2]!.content, 'steer-now')
+    assert.equal(messages[3]!.toolCalls?.[0]?.callId, 'call-todo')
+    assert.equal(messages[4]!.toolCallId, 'call-todo')
+    assert.match(String(messages[5]!.content), /^\[Harness context\]\n/)
 
     // 轮结束之后 steering 明确失败。
     const late = await fetch(`${host.url}/api/session/steer`, {

@@ -134,13 +134,17 @@ test('压力压缩：before-step 写检查点，下一步请求折叠成检查�
     assert.equal(requests.length, stepRequests.length + 1)
 
     assert.equal(stepRequests.length, 2)
-    // 第一步没压缩：system + 一条 user 历史。
-    assert.equal(stepRequests[0]!.messages.length, 2)
-    assert.match(textOf(stepRequests[0]!.messages[1]!), /^message 0 /)
+    // 临时上下文始终紧挨当前提问，不进入压缩历史。
+    assert.equal(stepRequests[0]!.messages.length, 3)
+    assert.match(textOf(stepRequests[0]!.messages[1]!), /^\[Harness context\]\n/)
+    assert.match(textOf(stepRequests[0]!.messages[2]!), /^message 0 /)
     // 第二步的历史被折叠：最早两条换成一条检查点消息，请求因此变短。
-    assert.equal(stepRequests[1]!.messages.length, 3)
+    assert.equal(stepRequests[1]!.messages.length, 4)
     assert.match(textOf(stepRequests[1]!.messages[1]!), /上下文检查点/)
-    assert.match(textOf(stepRequests[1]!.messages[2]!), /^message 1 /)
+    assert.match(textOf(stepRequests[1]!.messages[2]!), /^\[Harness context\]\n/)
+    assert.match(textOf(stepRequests[1]!.messages[3]!), /^message 1 /)
+    const summary = requests.find(isSummaryRequest)!
+    assert.ok(summary.messages.every((message) => !textOf(message).includes('[Harness context]')))
 
     assertReplayable(harness, stepRequests)
   } finally {

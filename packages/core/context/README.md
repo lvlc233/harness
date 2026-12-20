@@ -1,5 +1,5 @@
 ---
-description: "The `ctx.context` assembly registry: ordered sections rendered into a system string, variables with `{{name}}` interpolation, tool schema sources, and hooks that can replace the whole `Assembly`."
+description: "`ctx.context` assembles system instructions, per-request context, message history and tool declarations."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/context` provides `ctx.context`, a `ContextRegistry` that assembles the material for one model call: ordered sections rendered into a `system` string, a variable table with `{{name}}` interpolation, history messages supplied by the caller, injected text inserted as trailing user messages, tool schemas collected from sources, and a hook chain that can replace the whole result. `assemble()` returns a frozen `Assembly` and nothing else: the package does not send requests, does not read or write records, and does not define message types — history arrives already projected, and request sending, message splicing, and snapshots belong to the loop. `agentId` and `recordId` are only identifiers passed through to sources and hooks; assembling a result depends on the input and the registry alone.
+`@new-harness/context` provides `ctx.context`. Its `assemble()` method returns a frozen `Assembly` with system instructions, tool declarations, ordered messages and the exact text injected for this request. Stable instructions belong in `system`. Hooks add live facts to `draft.dynamic`. The caller supplies history derived from a record. The loop sends requests and persists snapshots.
 
 ## Table of Contents
 
@@ -43,12 +43,12 @@ ctx.context.registerToolSchemas({
   schemas: () => [{ name: 'read_file', description: 'read a file', parameters: { type: 'object' } }],
 })
 ctx.context.registerHook({
-  name: 'tag',
-  apply: (assembly) => ({ ...assembly, system: `${assembly.system}\n\n[tag]` }),
+  name: 'clock',
+  apply: (draft) => ({ ...draft, dynamic: [...draft.dynamic, new Date().toISOString()] }),
 })
 ```
 
-`registerSection` takes `{ name, order?, text }`; `registerToolSchemas` takes `{ name, schemas(input) }` and calls `schemas()` exactly once per assemble; `registerHook` takes `{ name, order?, apply(assembly, input) }`; `registerVariable(name, value)` takes strings only.
+`registerSection` accepts `{ name, order?, text }`. `registerToolSchemas` accepts `{ name, schemas(input) }` and calls `schemas()` once per assembly. `registerHook` accepts `{ name, order?, apply(draft, input) }`. `registerVariable(name, value)` takes strings.
 
 ### Assemble one step
 
@@ -61,14 +61,15 @@ const assembly = ctx.context.assemble({
   agentId: brandString<AgentId>('agent-1'),  // passed through to sources and hooks
   recordId: brandString<RecordId>('record-1'), // same: this layer never reads the record
   messages,                                    // history already projected by record
-  injected: ['workspace note'],                // user messages inserted before the last user message
+  injected: ['workspace note'],
   tools: [readFileSchema],                     // caller-supplied declarations, merged with sources
   variables: { workspace: '/tmp' },            // this call only; overrides the registered value
 })
 
-assembly.system     // 'You work in /tmp.\n\n[tag]'
+assembly.system     // 'You work in /tmp.'
 assembly.sections   // [{ name: 'persona', order: 0, text: 'You work in /tmp.' }]
-assembly.messages   // history with the injected user message before the last user message
+assembly.injected   // ['[Harness context]\n<ISO time>', 'workspace note']
+assembly.messages   // assembleMessages(messages, assembly.injected)
 assembly.tools      // input tools first, then sources in registration order
 assembly.variables  // merged table: { workspace: '/tmp' }
 ```
@@ -77,7 +78,9 @@ assembly.variables  // merged table: { workspace: '/tmp' }
 
 ### Injection placement
 
-Injected strings become `role: 'user'` messages. They go immediately before the last history message when that message is a user message, and are appended at the end otherwise:
+Hooks append facts to `draft.dynamic` in execution order. If any are present, the assembler joins them with newlines under a `[Harness context]` heading. This single entry comes first in `assembly.injected`, followed by the caller's `input.injected`. Without dynamic facts only caller injections appear.
+
+Each entry becomes a `role: 'user'` message. If history ends with a user question, the injections go immediately before it. Otherwise they follow the history, keeping tool calls together with their results.
 
 ```text
 history:  [user 'hi', assistant 'hello', user 'question']
@@ -89,7 +92,7 @@ injected: ['note']
 messages: [user 'hi', assistant 'hello', user 'note']
 ```
 
-That placement keeps the current question as the model's last message and leaves the `system` prefix untouched between steps. With no history at all, injected strings are simply the whole message list.
+Assembly and replay use the same `assembleMessages(history, injected)` function. With empty history the result consists solely of injections.
 
 -----
 
@@ -103,7 +106,7 @@ This section explains how the package realizes the behavior above; the observabl
 
 ### Design concept
 
-The package is a registry plus one pure-ish function. `assemble()` reads the registry, the input, and nothing else: no service lookup, no event, no record. Everything expensive or stateful — sending the request, remembering history, snapshotting — is deliberately outside, which is why the same registry can serve a loop, a test, or a one-off script, and why assembly is synchronous.
+`assemble()` runs synchronously. Sources and hooks can read current facts. The registry itself neither reads records nor writes logs.
 
 ### Assembly pipeline
 
@@ -111,19 +114,18 @@ The package is a registry plus one pure-ish function. `assemble()` reads the reg
 registered variables ─┐
 input.variables ──────┴─> merged table
                           ├─> sections: sort by (order, name) ─> interpolate {{name}} ─> system: join '\n\n'
-                          ├─> messages: copy history, insert injections before the last user message
                           └─> tools: input.tools, then sources in registration order (duplicate name -> throw)
                                                 │
-                                                └─> hooks by (order, name): assembly -> assembly
-                                                        │
-                                                        └─> freeze one level deep
+                                                └─> hooks by (order, name): draft -> draft
+                                                        └─> combine dynamic facts + caller injections
+                                                            └─> assembleMessages(history, injected) -> freeze
 ```
 
-Each pass is independent of the others: hooks never change how sections are rendered or how tools are merged; they only see the finished assembly.
+Hooks see the rendered system instructions and merged tool declarations. History remains available in `input.messages`. The assembler orders the messages after all hooks return.
 
 ### Ordering
 
-Sections and hooks share one rule: ascending `order` (missing means `0`), ties broken by `name` in code-unit order. `section.order` is resolved into the `ResolvedSection.order` field, so consumers never see `undefined`. `system` is the section texts joined with `\n\n`; an empty registry renders `''`, and so does a registry whose hooks removed every section.
+Sections and hooks sort by ascending `order` (default `0`), breaking ties by `name` in code-unit order. The initial `system` joins section texts with `\n\n` and is empty when no sections are registered.
 
 ### Interpolation
 
@@ -141,17 +143,17 @@ A source that throws propagates its own error unchanged; assemble does not wrap 
 
 ### Hooks and freezing
 
-Hooks receive the current assembly and the input, and each must return an object — `null`, a primitive, or `undefined` throws `hook "<name>" must return an assembly object`. Everything a hook returns is accepted as-is for the next hook and is frozen only at the very end, so a hook may replace sections, tools, messages, variables, or `system` wholesale.
+Each hook receives the current `AssemblyDraft` and the original `AssemblyInput`. Its returned draft goes to the next hook. Returning `null`, a primitive or `undefined` throws `hook "<name>" must return an assembly object`. A thrown hook error aborts assembly.
 
-Freezing copies one level: the assembly, `sections`, `tools`, `messages`, and `variables`, plus each element object, are frozen; a source-owned `ToolSchema.parameters` object is not. Mutation attempts on a frozen field fail, which is the intended signal that the assembly is a snapshot, not a builder.
+The final `Assembly` exposes `injected` and omits the draft field `dynamic`. The assembler freezes the result, variable table, arrays and their element objects. `ToolSchema.parameters` remains shared with its source.
 
 ### Source map
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `ContextRegistry`: four registration methods, `assemble()` and its passes, interpolation, merging, hooks, freezing; `ctx.context` augmentation |
-| [`src/types.ts`](src/types.ts) | `AssemblyInput`, `Section`, `ToolSchemaSource`, `AssembleHook`, `ResolvedSection`, `Assembly` |
-| [`tests/context.spec.ts`](tests/context.spec.ts) | the eighteen behavior contracts: ordering, interpolation, injection placement, tool merging, hooks, disposers, freezing |
+| [`src/index.ts`](src/index.ts) | `ContextRegistry` provides registration and assembly. `assembleMessages()` orders messages. |
+| [`src/types.ts`](src/types.ts) | `AssemblyInput`, `Section`, `ToolSchemaSource`, `AssembleHook`, `AssemblyDraft`, `ResolvedSection`, `Assembly` |
+| [`tests/context.spec.ts`](tests/context.spec.ts) | Ordering, interpolation, dynamic injection, tool merging, hooks, disposers and freezing |
 
 </details>
 
@@ -163,7 +165,7 @@ Freezing copies one level: the assembly, `sections`, `tools`, `messages`, and `v
 The package-level contract is enough for most consumers; read these when you need the surrounding mechanics or the design this package follows.
 
 - [`src/index.ts`](src/index.ts) — the whole assembly in one readable pass order.
-- [`tests/context.spec.ts`](tests/context.spec.ts) — the eighteen behavior contracts, including every error message above.
+- [`tests/context.spec.ts`](tests/context.spec.ts) covers merging runtime facts, injection order and failure behavior.
 - [`src/types.ts`](src/types.ts) — the shape a hook receives and returns, and the exact fields of `Assembly`.
 
 -----
@@ -175,7 +177,7 @@ This package produces no model request; it produces the material a request is bu
 
 ### What the model sees
 
-Everything the loop puts into the request comes from the `Assembly`: `system` becomes the leading system message, `messages` becomes the conversation in order, and `tools` becomes the available tool declarations. Injected text is visible to the model as user messages, and history order is preserved exactly.
+The loop combines `assembly.system` with the mode prompt, sends `assembly.messages` in order and declares `assembly.tools`. Dynamic facts belong to one request. The loop records `assembly.injected` in the request snapshot.
 
 ### Token effect
 
@@ -183,12 +185,11 @@ Nothing is counted, truncated, or estimated here. Every registered section contr
 
 ### KV Cache effect
 
-Injection is inserted before the last user message instead of at the end, so the `system` prefix and the earlier history stay byte-identical between steps of the same turn — that is the one cache-relevant decision this package makes. Section order is stable as long as orders and names do not change.
+Current time and live state can change on every request. `dynamic` keeps those changes at the injection point. System instructions, tool declarations and history edits also affect how much prefix the provider can reuse. The provider determines actual cache hits.
 
 <a id="known-limitations"></a>
 ## Known Limitations
 
-These are current constraints of the contract, not a task backlog.
 
 - **No request, no record, no message types.** `assemble()` never sends anything, never reads a record, and borrows `LlmMessage` from the llm package. Provider message rules (for example tool-call pairing) are not validated here; the llm service checks the request only when the loop sends it.
 - **Sections are plain strings.** No markdown structure, no headers, no per-section delimiter beyond `\n\n`, and no way to attach metadata to a section.
@@ -210,6 +211,6 @@ These are current constraints of the contract, not a task backlog.
 - `npm test` — contract tests under `packages/**/tests/*.spec.ts`.
 - The package has no demo script; `tests/context.spec.ts` is the executable reference.
 
-`assemble()` must stay synchronous and side-effect free: if a change needs the registry to be read asynchronously, it belongs in a source or a hook, not in the assembly service. The eighteen contract tests are the reference for the behavior described above.
+`assemble()` and its hooks return synchronously. Replay reads injections from the snapshot without invoking hooks.
 
 </details>

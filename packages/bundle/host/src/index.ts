@@ -2,13 +2,10 @@
  * host 行：宿主侧集成——环境、子 agent、遥测、system prompt、插件、压缩，
  * 以及会话打开之后才挂的标题、feedback、schedule 与 goal 工具。
  *
- * `rows` 的顺序等价于拆分前 `@new-harness/base` 单函数里的挂载顺序：
- * environment → subagents → delegate → team → telemetry → system-prompt
- * → project-instructions → plugins → compaction。其中 environment 在拆分前排在
- * AgentRegistry 之前、plugins 排在 web/sandbox/shell 之前；这些行只登记 hook、
- * 监听与工具，不依赖兄弟行的挂载先手，所以整批排在 core 与 tools 之后行为不变。
+ * 默认装配中，`rows` 在 core 与 tools 之后挂载。environment 和 present 登记的 hook
+ * 在每次请求组装时提供系统段与动态信息。
  *
- * `sessionRows` 是原来的尾巴：标题在 `persistence.open()` 之后才写得进元数据，
+ * `sessionRows` 依赖已打开的会话：标题在 `persistence.open()` 之后才写得进元数据，
  * feedback 要 sessionId，schedule 要已创建的 agent，goal 要 home；因此它们由
  * `createHarness` 在开会话、建 agent 之后单独挂。
  *
@@ -115,7 +112,7 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
       : undefined,
   },
   {
-    // 状态上屏的唯一通道：目录与协议进系统提示词，present 事件由 loop 结算。
+    // 目录声明与协议进系统提示词，实时状态随请求注入，present 事件由 loop 结算。
     // 它不注册工具，所以没有工具面的 chat 也能用。
     id: 'present',
     configSchema: ENABLED_CONFIG_SCHEMA,

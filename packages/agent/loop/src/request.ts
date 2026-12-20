@@ -25,7 +25,7 @@ import type { ImageAttachmentRef, StoredImage } from '@new-harness/attachment'
 import { assistantMessage, filePlaceholderText, systemMessage, toolResultMessage, userMessage } from '@new-harness/llm'
 import { estimateRequestTokens } from '@new-harness/llm-token-meter'
 import type { TokenEstimate } from '@new-harness/llm-token-meter'
-import type { ResolvedSection } from '@new-harness/context'
+import { assembleMessages, type ResolvedSection } from '@new-harness/context'
 import type { Scope } from '@new-harness/scope'
 import { deriveMessagesFromEvents } from '@new-harness/record'
 import type {
@@ -57,7 +57,7 @@ export interface BuildRequestInput {
   readonly record: RecordLog
   /** 本 agent 的 loop 绑定：route、controls、toolFilter、systemPrompt。 */
   readonly binding: LoopBinding
-  /** 本轮要注入的文本，按取出顺序。 */
+  /** 本步从宿主取出的注入文本，按取出顺序。 */
   readonly injected: readonly string[]
   /** 当步的工具解析域：装配层给的工具面按这个 Scope 的域链解析。 */
   readonly scope: Scope
@@ -108,14 +108,14 @@ export interface RequestContextSnapshot {
  * 一步请求里 record 派生不出来的输入。
  *
  * 这些是「模型看到的东西」中唯一无法从历史事件推回的部分：system 由 context
- * 注册表在当步拼出，注入是 loop 当步的选择，工具声明来自注册表快照，而历史
+ * 注册表在当步拼出，注入含动态上下文与宿主文本，工具声明来自注册表快照，而历史
  * 消息本身每步都由 record 重新派生（含压缩写入的替换事件）。合起来它就是重放
  * 一步请求所需的全部增量；生成参数与路由在 `request/header` 里记一份。
  */
 export interface RequestSnapshot {
   /** 最终 system 文本：`assembly.system` 与 `binding.systemPrompt` 拼好的结果。 */
   readonly system: string
-  /** 本步注入的文本，按 `host.takeInjected()` 给出的顺序；没有注入时为空数组。 */
+  /** 实际发送的注入文本，动态上下文在宿主注入之前；没有注入时为空数组。 */
   readonly injected: readonly string[]
   /**
    * 本步实际内联的 user 图片张数；没有 user 图片引用时省略。
@@ -792,7 +792,7 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
   // header 与快照不会各写一份而漂移。
   const snapshot: RequestSnapshot = {
     system,
-    injected: [...input.injected],
+    injected: assembly.injected,
     ...(resolved.hasImages ? { imageKept: resolved.kept } : {}),
     tools: request.tools ?? [],
     context: { sections: assembly.sections, variables: assembly.variables },
@@ -913,9 +913,8 @@ export interface ReplayRequestOptions {
  * 用一步之前的 record 事件与快照输入重建这一次请求。
  *
  * 历史与每一处派生共用同一个折叠（`deriveMessagesFromEvents`），压缩写入的替换
- * 事件因此与当时的请求同源。注入内容按 `ctx.context.assemble()` 的规则插在最后
- * 一条 user 消息之前——这里是同一套规则的纯函数版本，`assemble()` 改了插入策略
- * 就要跟着改。user 文件块总换成确定性文本占位；user 图片只有给了 `images` 才按
+ * 事件因此与当时的请求同源。注入从快照取，直接交给实发时的 `assembleMessages()`，
+ * 不重新执行 hook。user 文件块总换成确定性文本占位；user 图片只有给了 `images` 才按
  * 快照里的 `imageKept` 与 header 预算还原成内联字节/占位文本。
  * @param header - 同一步的 `request/header`，提供路由与 `prepareCall()` 结果。
  * @param snapshot - 同一步的快照，提供 system、注入、工具与 context。
@@ -932,13 +931,7 @@ function rebuildRequest(
   images: ReadonlyMap<string, StoredImage> | undefined,
 ): ChatRequest {
   const derived = deriveMessagesFromEvents(events.filter((event) => event.seq < end))
-  const messages: LlmMessage[] = derived.map(toLlmMessage)
-  if (snapshot.injected.length > 0) {
-    const injected: LlmMessage[] = snapshot.injected.map((content) => userMessage(content))
-    const last = messages[messages.length - 1]
-    if (last?.role === 'user') messages.splice(messages.length - 1, 0, ...injected)
-    else messages.push(...injected)
-  }
+  const messages = assembleMessages(derived.map(toLlmMessage), snapshot.injected)
   const replayBudgets: ImageRequestBudgets | undefined =
     header.imageTokenBudget === undefined && header.imageBytesBudget === undefined
       ? undefined

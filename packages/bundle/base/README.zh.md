@@ -136,15 +136,17 @@ console.log(composed.sessionRows) // 已经过 profile.compose 打补丁
 
 ### What the model sees
 
-一个 system section、环境块、最近一层 `AGENTS.md` 链、恢复的历史、模式 `prompt`（追加在组装出的 system 文本之后），以及组织方式允许的工具 schema（`single` 不声明任何工具）。provider 配置永不进入 prompt：它只选端点、密钥变量名与目录元数据。
+默认配置下，系统提示词包含 Harness 指令、最近一层 `AGENTS.md` 链、时区、工作目录、平台和 `present` 协议。模式的 `prompt` 排在最后。请求还包含恢复出的历史和模式允许的工具声明（`single` 不声明工具）。provider 配置不进入提示词。
+
+当前时间和 `present` 实时状态合成一条标有 `[Harness context]` 的临时消息，角色为 `user`。历史末条是用户提问时，注入放在提问之前。其余情况放在历史末尾，保持工具调用和结果相邻。请求快照保存注入内容供回放，对话历史里不增加用户输入。
 
 ### Token effect
 
-system section、环境块、指令、对话历史与工具 schema 每一步都发；文件工具结果作为 tool 消息追加。关掉工具行就去掉对应 schema。
+每一步都发送系统提示词、对话历史、本次注入和工具声明。文件工具结果作为 tool 消息追加。关掉工具行就去掉对应声明。
 
 ### KV Cache effect
 
-稳定的 system section 与前缀可以复用 provider 侧缓存；环境时间行与新工具结果追加在尾部。
+时间和实时状态变化时，系统提示词与更早的历史保持不变。共享前缀能复用多少由 provider 决定。
 
 ## Known Limitations
 

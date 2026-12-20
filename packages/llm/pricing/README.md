@@ -101,7 +101,7 @@ None on requests. Cache fields only change how already-recorded input tokens are
 
 ## Known Limitations
 
-- **Cache fields are a subset of `inputTokens`.** Nothing in the repository writes cache token fields today — record's `TokenUsage` and provider `LlmUsage` both expose only `inputTokens`/`outputTokens` — so the cache branch is dormant for current logs. An adapter that starts surfacing provider cache details must report them as subsets of `inputTokens`; the Anthropic protocol, where `input_tokens` excludes cache reads and writes, needs the excluded tokens added into `inputTokens` before they are reported here.
+- **Cache reads and writes count toward `inputTokens`.** Adapters supply `cacheReadTokens` and `cacheWriteTokens` when the provider reports them. The Anthropic adapter adds separately reported cache reads and writes to the input total. `samplesFromEvents()` reads `assistant/attempt.usage`. Without a cache read count, the hit rate is unknown.
 - **Currency is a label.** All amounts are in the table's `currency`; there is no FX conversion and no per-currency table.
 - **No prices ship with the package.** An empty or missing file makes every model unknown; cost is reported as `undefined`/`unknownCalls`, never estimated.
 - **The model id is the only key.** Two providers serving the same model id share one price entry; there is no provider-scoped override.

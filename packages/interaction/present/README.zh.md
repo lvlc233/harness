@@ -52,7 +52,7 @@ mountPresent(ctx, { cwd, owners: [myOwner] })
 
 **目录。** `PresentService.catalog(sessionId)` 此刻把每个 owner 过一遍 `inspect(context)`。每条带状态 id、标题、可用形态、寿命（`task`：状态结束就收；`session`：会话在就在）以及这一刻有没有内容。内置 owner：`usage`（record 里的 assistant attempts）、`tasks`（持久任务 + 后台作业）、`files`（本会话读过或写过的文件，来自文件观察策略）、`subagents`（在运行的 activation）。没有内容的状态照样可以 present——面板打开后是空态或它真实的读取错误。
 
-**提示词。** 名为 `present` 的 context hook（`order: 60`）每次组装把目录与协议规则追加到系统提示词，空闲一轮和工具循环看到同一份目录。不注册工具。
+**提示词。** `present` hook 以 `order: 60` 运行，每次组装只读每个 owner 一次。状态 id、标题、支持的形态、参数提示和协议写进系统提示词。各状态的 `hasContent` 和可选的 `detail` 随本次请求的 `[Harness context]` 消息发送。owner 的 `inspect()` 抛错时，组装失败。
 
 **执行。** `accept(record, payload)` 检查三件事：状态已注册、形态属于那个状态、块非空。成功时写 `present/action`（`{ by, reason, form, blocks }`）；每块带 owner 声明的寿命、呈现这一刻有没有内容（`hadContent`），`ambient` 还带解析好的一行文本。失败时写 `present/failed`，`error` 是给人看的原因。两者都是普通 record 事件：replay 与 resume 读它们，它们不投影进模型可见历史。
 
@@ -68,19 +68,19 @@ mountPresent(ctx, { cwd, owners: [myOwner] })
 
 ### What the model sees
 
-一段 `## 状态上屏（present）`：每个状态的 id、标题、可用形态与实时内容标记，加上 JSON 协议、「看下 X」怎么在目录里找、空态也可以 present、present 不是工具调用（chat 也能用），以及三项检查。所有模式都有，含 chat。
+所有模式（含 chat）都能看到 `## 状态上屏（present）` 段。它说明「看下 X」怎么在目录里找、如何按 JSON 协议发起呈现和检查形态。没有内容的状态也可以呈现。每次请求还会为每个状态带一行实时信息，例如 `present usage: 有内容（2 次模型调用）`。
 
 ### Token effect
 
-每次请求约 250–400 字符，随 owner 数量增长。
+每个 owner 增加一行声明和一行实时信息。实时信息只用于当次请求，不在对话历史中累积。
 
 ### KV Cache effect
 
-内容标记随会话变化，system 尾部跨轮不稳定。这是“每次现读、不缓存”的代价。
+调用次数、任务数等实时结果变化时，系统提示词保持不变。修改状态声明或调整声明顺序会改变提示词前缀。
 
 ## Known Limitations
 
-- **内置四个 owner。** 新增状态要在这个包里加 owner 适配器；owner 没有插件协议。
+- **选择 owner。** `mountPresent()` 默认使用四个内置 owner。传入 `owners` 时，该列表会整体替换内置列表。
 - **`ambient` 由「有没有那一行渲染器」声明。** `forms` 只列 `inline` 与 `focused`；一个状态写了 `ambient()` 就等于它支持环境形态，`formsOf` 据此派生第三种形态。既不能在 `forms` 里声明 ambient 又没有渲染器，目录文本与拒绝文案也就不会和壳真能画出的东西不一致。
 - **这里不管钉住。** 钉住是壳对已上屏块的动作。
 - **没有配额。** 一次 present 可以带任意多块，由壳布局。

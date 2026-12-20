@@ -130,17 +130,19 @@ turn/end { steps, outcome } // completed | failed | cancelled
 
 `loop/before-step` 在预算门之后、`checkpoint('step')` 之前发出，负载是 `{ record, step, turn, route, controls?, signal }`。loop 等所有监听方完成后才组装请求，所以监听方（压缩服务就是这样）写进 record 的替换事件会改变这一步发出去的历史；改历史的监听方与读历史的请求不会交错。
 
-`loop/context-overflow` 在流的终止事件是 `CONTEXT_WINDOW`、且本步还没重试过时发出，负载是同样的字段外加 `failure: { code: 'CONTEXT_WINDOW', message }`。监听方返回 `true` 表示已经释放了空间；只有这时 loop 才重建请求再发一次。重试复用本步的注入文本（只取一次）与同一个 `AbortController`；每次真实调用仍各写一条 `assistant/attempt`，编号跨重试连续递增，`step/end` 只在最终结局写一次。
+`loop/context-overflow` 在流以 `CONTEXT_WINDOW` 结束且本步尚未重试时发出。负载在 `loop/before-step` 的基础上增加 `failure: { code: 'CONTEXT_WINDOW', message }`。只有监听方返回 `true` 时 loop 才重建请求并重试一次。重试复用宿主按步取出的注入文本与同一个 `AbortController`，动态上下文由 hook 重新读取。每次真实调用都有一条 `assistant/attempt`，编号跨重试连续递增，`step/end` 只在最终结局写一次。
 
 救不回的溢出对用户只有一段常量文本：`CONTEXT_WINDOW_FAILURE_TEXT`，由 loop 定义。失败的溢出尝试写 `assistant/attempt.error = 'CONTEXT_WINDOW: <TEXT>'`，provider 原文进只落日志的 `errorDetail`；重试用尽后 `step/end.error` 是同一个 `CONTEXT_WINDOW: <TEXT>`，最终 `LlmError` 的 message 就是 `<TEXT>`，因此 `agent/error` 与 SSE 都只带稳定文本，provider 原文留在日志里。这段文本只由 loop 写一次，与压缩是否挂载无关。
 
 ### 请求快照
 
-`request/snapshot` 与 `request/header` 同位置、从同一份请求压出，只记 record 重建不出来的输入：最终 `system` 文本、本步的 `injected` 文本、通过图片预算的 user 图片张数（`imageKept`）、这一步完整的 `tools` schema，以及组装出的 `context.sections` / `context.variables`。历史消息刻意不存——loop 每步都从 record 重新派生它们，再存一份等于把整段对话复制进日志的每一步。路由与 `prepareCall()` 结果只留在 `request/header`；一条 header 加一条 snapshot 正好等于一次 `ChatRequest`。这一步有 user 图片引用时，header 还记准备好的 `imageTokenBudget` / `imageBytesBudget`，因为占位文本要写出这两个数字。
+`request/snapshot` 和 `request/header` 来自同一次请求。快照保存最终 `system` 文本、`assembly.injected`、通过预算的用户图片张数（`imageKept`）、完整的 `tools` 声明和 `context.sections` / `context.variables`。`injected` 按实发顺序保存动态上下文与宿主注入。历史消息由 record 派生，路由与 `prepareCall()` 的结果从 header 读取。请求涉及用户图片时，header 还记录生效的 `imageTokenBudget` / `imageBytesBudget`，供回放生成相同的占位文本。
 
-`hash` 是快照按 canonical 规则（键排序）序列化后的 SHA-1，每步都写。它与上一条 `request/snapshot` 的 hash 相同时省略 `snapshot`，沿用旧内容——因为 hash 只覆盖重建不出来的输入，历史增长不会改变它，所以一次普通的工具轮只在第一步存快照，后面每步只写一条 hash。system 变化、出现新注入或工具面变化会让 hash 不同，从而写一份新的全量快照。去重从 record 自身读上一条 hash，不在 driver 里存状态。
+每条 `request/snapshot` 都带有按键排序后计算的 SHA-1 `hash`。与 record 上一条快照的 hash 相同就只写 hash，内容取自上一条快照。历史增长本身不影响 hash，时间、实时状态等注入内容变化会触发完整快照。快照 hash 无法推断服务商缓存命中率。
 
-`replayRequests(record.events())` 重建每一步：用 driver 同一个 `deriveMessagesFromEvents()` 折叠出这一步之前的历史，所以压缩写入的替换事件同样参与重建；按 `ctx.context.assemble()` 的规则把注入插在最后一条 user 消息之前，user 文件块换成确定性标签，再加上快照的 `system`、`tools` 与 header 的路由、生成参数。它每步返回 `{ step, hash, snapshot, request }`，并在过程中核对每个 hash：日志被改过或序列化规则不一致会直接报错，而不是给出一份看着像的请求。入口还会查已删除的嵌套字段 `snapshot.compacted`，命中即报错，不重放旧形状。`replayRequests(record.events(), { images })` 还会用快照里的 `imageKept` 与 header 预算重放图片解析：保留的 user 图片从 `refId → 字节` 映射内联，其余生成同样的 `[image omitted: …]` 文本，因此重建请求与脚本化 provider 真正收到的请求逐字段相等（契约测试覆盖文本、工具、文件与图片步）。不给 `images` 时重建保留附件引用，保持纯函数、同步、不读盘。
+`replayRequests(record.events())` 用 `deriveMessagesFromEvents()` 折叠每次请求前的事件，包括压缩写入的替换。它将历史与快照中的 `injected` 传给实发共用的 `assembleMessages()`，无需重跑 hook。回放将用户文件块转换为确定性标签，用快照的 `system`、`tools` 和 header 中的路由、生成参数重建请求。每步返回 `{ step, hash, snapshot, request }`。hash 校验失败或存在 `snapshot.compacted` 会抛错。
+
+传入 `replayRequests(record.events(), { images })` 时，回放按 `imageKept` 和 header 预算从 `refId → 字节` 映射内联保留的用户图片，其余图片生成同样的 `[image omitted: …]` 文本。省略 `images` 时保留附件引用，回放全程同步且不读盘。
 
 `@new-harness/session-projection` 因此把 `request/snapshot` 从 `TurnSummary.events` 里过滤掉：它是审计与重建材料，UI 的事件切片不需要它，否则每步快照会把模型可见输入再带一遍。record 里仍然保留。
 
@@ -365,7 +367,7 @@ assistant 回复带推理时，它按 `assistant/message.blocks` 写入，顺序
 
 ### 模型看到什么
 
-每步一次请求：由 context section 拼出的首条 system 消息（`assembly.system` 为空时省略）、从 record 派生的历史、插在最后一条用户消息之前的注入文本，以及来自 context 组装的工具声明。工具调用以带 `callId` 的 `tool/result` 消息写回，请求它们的 assistant 消息带着 `toolCalls` 原样重放，所以模型下一步看得到自己上一步的计划。之前回复里的 assistant 推理块带着 signature 原样回放给适配器。每一步还把这份请求里重建不出来的那一半写进 `request/snapshot`，所以可以从日志把这次请求重建出来，与真正发出去的那份对照。
+loop 将系统说明和绑定的提示词合并，非空时放在首条消息。context 将动态片段合成一条以 `[Harness context]` 开头的用户角色消息，排在宿主注入之前。历史末条是用户提问时，注入紧挨提问之前。其他情况注入追加在末尾，因此工具调用与结果保持相邻。历史中的 `toolCalls`、工具结果的 `callId` 和推理块的签名保持原样。
 
 ### Token 影响
 
@@ -373,7 +375,7 @@ assistant 回复带推理时，它按 `assistant/message.blocks` 写入，顺序
 
 ### KV Cache 影响
 
-system 消息每步重新组装，但只要 section 注册表与变量不变就逐字节相同，所以同一轮内请求前缀对缓存友好。历史在步与步之间只追加，注入内容插在最后一条用户消息之前而不是末尾，因此更早的前缀保持稳定。
+时间和实时状态的变化从注入位置才对模型可见。变化前的系统说明和历史可以复用服务商的前缀缓存。工具声明、系统说明或已压缩历史的变化仍会影响可复用范围。
 
 <a id="known-limitations"></a>
 ## 已知限制
@@ -393,7 +395,7 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - **会话级选择只在绑定带 `selection` 时生效。** 不带它时 `route` 固定；带它时每次请求前重读一次，所以同一轮里跨 step 的切换从下一个 step 生效。`selection` 不校验 provider 是否已注册、模型是否在目录里——那是调用时 `ctx.llm` 报的错误。
 - **driver 自己没有状态。** 没写进 record 的东西——包括还没被取走的注入——都找不回来；绑定同一条 record 的新 agent 从日志继续，但旧 agent 的内存上下文随之消失。
 - **`request/header.tools` 只记名字。** 它保存这一步的工具名与 schema 顺序，不保存 schema 本身；这一步完整的 schema 在 `request/snapshot.tools` 里（非派生输入变化时才写）。调用参数在请求它们的 assistant 消息里。
-- **快照不存消息。** 重建一步请求需要「截至这一步的 record 派生历史」，之后改历史事件会改变重建结果。重建还镜像 `ctx.context.assemble()` 的注入插入位置——某个 hook 或 context 改动改写了消息，重建出的请求就会与发出去的不同。带已删除的嵌套字段 `snapshot.compacted` 的旧日志在 `replayRequests()` 入口直接报错，不会被重放。
+- **快照不存历史消息。** 重建依赖当时的 record 历史，改写历史事件会改变重建结果。
 - **重放只从调用方提供的字节还原图片。** `replayRequests()` 是纯函数、不做 I/O。给了 `{ images }` 时按快照里的 `imageKept` 重放，能给出这一步真正的 wire 消息；不给时重建请求保留 `ImageAttachmentRef` 块，`verifySession()` 因此不读盘。保留的图片在映射里缺失会报错，而不是静默退回引用。`imageKept` 与 header 预算出现之前的旧日志，回放会内联所有图片并退回缺省预算，它们的省略判定可能与原请求不同。
 - **图片预算按请求、按步生效。** `LoopBinding.imageTokenBudget`（缺省 `DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET`，4096 估算 token）约束有尺寸的 user 图片，`LoopBinding.imageBytesBudget`（缺省 `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`，8 MiB 解码后字节）是无尺寸图片的兜底；超出部分从最后一张开始换成 `[image omitted: <name 或 id>, ~<tokens> tokens, budget <budget> tokens]` 或 `[image omitted: <name 或 id>, <size> bytes, budget <budget>]`。token 估算按 provider 选口径（`openai`/`deepseek` 的 low/high、`anthropic` 的 pixels/750、其余 512 分块兜底），但仍是本地预算启发式，不是 provider 的计费 token 数；`request/header.imageTokens` 记的是同一套启发式。record 只留引用；`request/snapshot.imageKept` 与 header 的生效预算记下判定结果，回放拿到字节后能重建同样的内联/省略划分。被省略的图片仍留在派生历史里；tool/assistant 的图片引用从不内联，也不进预算。
 - **文件是标签，不是内容。** user 文件块在发出去的请求里变成 `[file <name|id>]` 文本，loop 从不读它的字节；没有任何东西抽取、摘要或按预算统计文档内容。模型看到的只有这个标签，每一步都会从引用重新推出同一个标签。

@@ -1,5 +1,5 @@
 ---
-description: "组装 hook：每轮把当前时间、时区、工作目录与平台追加到 system prompt。"
+description: "环境 hook 让系统提示词保持稳定，当前时间随每次请求发送。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/environment-context` 注册名为 `environment` 的 assembly hook。每次组装都向 system prompt 追加四行：当前时间（按指定时区格式化）、时区、工作目录、平台。不写磁盘；文本每轮重新计算。
+`@new-harness/environment-context` 注册 `environment` hook。时区、工作目录与平台写入系统提示词，当前时间随本次请求的 `[Harness context]` 消息发送。
 
 ## Table of Contents
 
@@ -39,7 +39,7 @@ off()
 
 ## Understand the implementation
 
-hook 以 `order: 50` 运行，返回新的 assembly：原 `system` 后接环境文本，并追加一个 order 50 的 `environment` section。时间用 `Intl.DateTimeFormat('en-CA', { dateStyle: 'medium', timeStyle: 'long' })` 格式化。时区默认取运行环境；平台默认 `process.platform`。
+hook 以 `order: 50` 运行。每次组装时，`environmentText(options)` 返回 `{ system, currentTime }`。hook 将 `system` 追加为 `environment` 段，将 `currentTime` 追加到组装草稿的 `dynamic` 中。两者使用同一个指定时区，缺省取运行环境的时区。平台缺省取 `process.platform`。
 
 ## Further Exploration
 
@@ -50,24 +50,22 @@ hook 以 `order: 50` 运行，返回新的 assembly：原 `system` 后接环境�
 
 ### What the model sees
 
-每轮 system prompt 末尾多四行，回答“现在几点”“我在哪”，不需要工具调用。
+系统提示词中有 `Time zone`、`Working directory` 与 `Platform`。`Current time` 取请求组装时的时间，和其他实时信息一起出现在末条用户问题前。历史以其他角色结尾时，这条消息追加在末尾。
 
 ### Token effect
 
-每轮约 100 字符。
+每次请求带三行系统说明与一行时间。时间行不会在对话历史中累积。
 
 ### KV Cache effect
 
-时间变化会使 system prompt 尾部的缓存前缀失效；在意前缀缓存时可用 `environment: false` 关闭。
+时间变化不会改动系统段与更早的历史。时区、目录或平台变化会改变系统段。
 
 ## Known Limitations
 
-- **没有语言选择。** 无论对话语言，格式都是英文。
-- **轮次之间不更新。** 时间在组装时采样。
-- **缓存成本。** 时间戳让 system 前缀无法完全稳定。
-- **没有其它环境信息。** 没有用户、主机名、git 分支。
-- **顺序靠后。** order 更高的 hook 在它之后运行。
+- 时间按 `en-CA` 格式输出。时区或日期无效时组装失败。
+- 时钟提供请求组装时间，不记录用户撰写消息的时刻。
+- 此 hook 不提供用户、主机名或 git 分支。
 
 ## Dev Note
 
-它是 hook 而不是 section，因为值每轮都在变。保持 hook 形态，context 注册表仍然是 prompt 组装的唯一所有者。
+context 注册表负责合并各个 hook 的实时信息。loop 将实际注入内容写进 `request/snapshot`，回放直接读取当时的时间，不再次读时钟。

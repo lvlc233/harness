@@ -8,6 +8,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHarness } from '../src/index.ts'
+import { replayRequests } from '@new-harness/loop'
 import { chainOf } from '@new-harness/scope'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
 import { readOnlyToolsPolicy } from '@new-harness/tool-policy'
@@ -242,7 +243,7 @@ test('11) guard 在只读工具拦截 write_file，read_file 仍可用', async (
   assert.equal(allowed.results[0]?.content, 'original')
   await harness.dispose()
 })
-test('12) system prompt 包含环境信息', async () => {
+test('12) 时间与实时状态只注入当前请求，系统前缀稳定且能按快照回放', async () => {
   const { cwd, home } = await dirs()
   const requests: ChatRequest[] = []
   const factory: ProviderFactory = () => ({
@@ -253,12 +254,40 @@ test('12) system prompt 包含环境信息', async () => {
     },
   })
   const harness = await createHarness({ cwd, home, llmFactory: factory })
-  harness.agent.send({ content: 'hi' })
-  await harness.agent.whenIdle()
-  const system = textOf(requests[0]?.messages[0]?.content)
-  assert.match(system, /Current time:/)
-  assert.match(system, new RegExp(`Working directory: ${cwd.replace(/\\/g, '\\\\')}`))
-  await harness.dispose()
+  try {
+    for (const content of ['hi', 'next']) {
+      harness.agent.send({ content })
+      await harness.agent.whenIdle()
+    }
+    assert.equal(requests.length, 2)
+    const first = requests[0]!.messages
+    const second = requests[1]!.messages
+    const system = textOf(first[0]?.content)
+    assert.doesNotMatch(system, /Current time:|次模型调用/)
+    assert.match(system, /Time zone:/)
+    assert.ok(system.includes(`Working directory: ${cwd}`))
+    assert.match(system, /Platform:/)
+    assert.match(system, /<present>/)
+    assert.deepEqual(first[0], second[0])
+    assert.deepEqual(first.map((message) => message.role), ['system', 'user', 'user'])
+    assert.deepEqual(second.map((message) => message.role), ['system', 'user', 'assistant', 'user', 'user'])
+    assert.deepEqual(second.slice(1, 3), [first[2], { role: 'assistant', content: 'ok' }])
+    assert.equal(first.at(-1)?.content, 'hi')
+    assert.equal(second.at(-1)?.content, 'next')
+    assert.match(textOf(first.at(-2)?.content), /present usage: 没有内容/)
+    assert.match(textOf(second.at(-2)?.content), /present usage: 有内容（1 次模型调用）/)
+    const replayed = replayRequests(harness.record.events())
+    assert.deepEqual(replayed.map((step) => step.request), requests)
+    assert.deepEqual(replayed[0]!.snapshot.context.sections, replayed[1]!.snapshot.context.sections)
+    for (const [index, step] of replayed.entries()) {
+      const context = requests[index]!.messages.at(-2)!.content
+      assert.match(textOf(context), /^\[Harness context\]\nCurrent time: .+/)
+      assert.deepEqual(step.snapshot.injected, [context])
+    }
+    assert.deepEqual(harness.record.deriveMessages().map((message) => message.content), ['hi', 'ok', 'next', 'ok'])
+  } finally {
+    await harness.dispose()
+  }
 })
 test('13) 没有显式标题时用首条消息自动命名', async () => {
   const { cwd, home } = await dirs()

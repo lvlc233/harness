@@ -753,7 +753,7 @@ class LoopDriver implements AgentDriver {
    * 把 assistant 的 tool calls 写进 record、执行工具、把结果写回去，再进入下一步。
    *
    * 上下文窗口溢出时给监听方一次恢复机会（`loop/context-overflow`）：监听方返回
-   * `true` 就重新组装请求重试一次（注入与取消信号完全复用第一次的值）；救不回
+   * `true` 就重新组装请求重试一次（复用宿主注入与取消信号，动态上下文现读）；救不回
    * 则以稳定文本失败，provider 原文只留在 `assistant/attempt.errorDetail`。
    *
    * `single` 组织用 `allowTools === false` 调到本方法：请求里不声明工具面，模型
@@ -795,7 +795,7 @@ class LoopDriver implements AgentDriver {
       route,
       ...(controls === undefined ? {} : { controls }),
     }
-    // 注入每步只取一次：溢出重试复用同一份，不再次 takeInjected()（第二次会是空的）。
+    // 宿主注入每步只取一次：溢出重试复用同一份，动态上下文在组装时另取。
     const injected = host.takeInjected().map((injection) => injection.content)
     // 信号在建请求前就挂上：`prepareCall()` 的能力查询与随后的模型流共用它；
     // 溢出重试沿用同一个 controller，取消语义不因重试改变。
@@ -1078,7 +1078,7 @@ class LoopDriver implements AgentDriver {
    * @param record - 绑定的 record。
    * @param binding - 本步生效的路由、生成参数与模式。
    * @param step - 本步在当轮里的序号，从 1 开始。
-   * @param injected - 本步注入的文本；重试复用同一份。
+   * @param injected - 本步的宿主注入文本；重试复用同一份。
    * @param allowTools - 本步是否声明工具面。
    * @param controller - 本步的取消控制器；重试沿用同一个。
    * @param ledger - 请求日志写入状态；写出 header 后置为已记录。

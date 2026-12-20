@@ -137,15 +137,17 @@ The persistence backend's `flush()` doubles as the loop's checkpoint barrier: be
 
 ### What the model sees
 
-A system section, the environment block, the nearest `AGENTS.md` chain, the recovered history, the mode's `prompt` appended after the assembled system text, and every tool schema the mode's organization allows (`single` declares none). Provider configuration never reaches the prompt: it selects an endpoint, a key variable, and catalog metadata, all outside the request.
+By default, the system prompt includes the harness instructions, the nearest `AGENTS.md` chain, the time zone, working directory, platform and `present` protocol. The mode's `prompt` comes last. The request includes the recovered history and all tool schemas the mode allows (`single` declares none). Provider configuration stays outside the prompt.
+
+The current time and live `present` state share one temporary user-role message labeled `[Harness context]`. Injections precede a trailing user question. Otherwise they follow the history, keeping tool calls with their results. The request snapshot records the injections for replay. They never appear as user input in conversation history.
 
 ### Token effect
 
-The system section, environment block, instructions, conversation history, and tool schemas are sent on every step; file tool results are appended as tool messages. Disabling tool rows removes their schemas.
+Each step sends the system prompt, history, current injections, and tool schemas. File tool results append as tool messages. Disabling tool rows removes their schemas.
 
 ### KV Cache effect
 
-A stable system section and prefix allow provider-side prefix reuse; the environment time line and new tool results append at the end.
+Changes in time and live state leave the system prompt and earlier history intact. The provider determines how much of the shared prefix it can reuse.
 
 ## Known Limitations
 

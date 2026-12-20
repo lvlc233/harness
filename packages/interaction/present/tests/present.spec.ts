@@ -1,6 +1,6 @@
 /**
  * present 的契约测试：协议拆分（正文不丢、块不进正文、不闭合是失败）、
- * 目录现读、校验失败写 `present/failed`、接受写 `present/action`、hook 进 system。
+ * 目录现读、校验失败写 `present/failed`、接受写 `present/action`、协议与实时状态分开。
  */
 
 import { test } from 'node:test'
@@ -137,7 +137,7 @@ test('7) 状态不存在与形态不可用都写 present/failed，失败可见',
   await ctx.fiber.dispose()
 })
 
-test('8) 目录进 system 且每次组装现读（不是注册时算一次）', async () => {
+test('8) 用量变化只更新请求里的状态，目录与协议保持稳定', async () => {
   const ctx = new Context()
   await ctx.use(ContextRegistry)
   await ctx.use(RecordStore)
@@ -145,7 +145,8 @@ test('8) 目录进 system 且每次组装现读（不是注册时算一次）', 
   const recordId = brandString<RecordId>('session-3')
   const record = ctx.records.create({ kind: 'memory' }, recordId)
   const first = ctx.context.assemble({ agentId: brandString<AgentId>('a1'), recordId })
-  assert.match(first.system, /usage「用量」：inline \/ focused · 没有内容/)
+  assert.match(first.system, /usage「用量」：inline \/ focused/)
+  assert.match(first.system, /files「文件」.*参数.*path/)
   await record.append('assistant/attempt', {
     step: 1,
     attempt: 1,
@@ -154,8 +155,11 @@ test('8) 目录进 system 且每次组装现读（不是注册时算一次）', 
     outcome: 'completed',
   })
   const second = ctx.context.assemble({ agentId: brandString<AgentId>('a1'), recordId })
-  assert.match(second.system, /usage「用量」：inline \/ focused · 有内容（1 次模型调用）/)
-  assert.notEqual(first.system, second.system)
+  assert.equal(first.system, second.system)
+  assert.deepEqual(first.sections, second.sections)
+  assert.match(first.injected[0]!, /present usage: 没有内容/)
+  assert.match(second.injected[0]!, /present usage: 有内容（1 次模型调用）/)
+  assert.deepEqual(second.messages, [{ role: 'user', content: second.injected[0] }])
   await ctx.fiber.dispose()
 })
 
@@ -176,5 +180,34 @@ test('9) 目录文本把协议写清楚：三项检查与触发者都在', () =>
   assert.match(text, /用户说「看下 X」「打开 X」时/)
   assert.match(text, /没有内容的状态照样可以 present/)
   assert.match(text, /present 不是工具调用/)
-  assert.match(text, /usage「用量」：inline \/ focused · 有内容（2 次模型调用）/)
+  assert.match(text, /usage「用量」：inline \/ focused/)
+  assert.doesNotMatch(text, /2 次模型调用/)
+})
+
+test('10) 一个 owner 每次组装只读一次，读取失败直接抛出', async () => {
+  const ctx = new Context()
+  await ctx.use(ContextRegistry)
+  await ctx.use(RecordStore)
+  const failure = new Error('owner unavailable')
+  let reads = 0
+  mountPresent(ctx, {
+    cwd: process.cwd(),
+    owners: [{
+      state: 'build',
+      title: '构建',
+      forms: ['inline'],
+      lifetime: 'task',
+      inspect() {
+        if (++reads === 2) throw failure
+        return { hasContent: false, detail: 'waiting for input' }
+      },
+    }],
+  })
+  const input = { agentId: brandString<AgentId>('a1'), recordId: brandString<RecordId>('r1') }
+  const first = ctx.context.assemble(input)
+  assert.equal(reads, 1)
+  assert.doesNotMatch(first.system, /waiting for input/)
+  assert.match(first.injected[0]!, /present build: 没有内容（waiting for input）/)
+  assert.throws(() => ctx.context.assemble(input), (error: unknown) => error === failure)
+  await ctx.fiber.dispose()
 })

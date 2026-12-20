@@ -221,8 +221,10 @@ test('chat mode is single: one model call, no tool schema, no tool loop', async 
     assert.equal(requests[0].tools, undefined, 'single organization must advertise no tool schemas')
     assert.deepEqual(
       requests[0].messages.map((message: any) => message.role),
-      ['system', 'user'],
+      ['system', 'user', 'user'],
     )
+    assert.match(requests[0].messages[1].content, /^\[Harness context\]\n/)
+    assert.equal(requests[0].messages[2].content, 'hi')
 
     const events = eventsOf(harness)
     assert.equal(events.filter((event) => event.type === 'assistant/message').length, 1)
@@ -320,10 +322,15 @@ test('react mode runs a tool loop and sends the tool result on the next request'
     assert.ok(declared, 'react must advertise the declared tool')
     assert.deepEqual(declared.parameters.properties.text.type, 'string')
 
-    const lastMessage = requests[1].messages.at(-1)
-    assert.equal(lastMessage.role, 'tool')
-    assert.equal(lastMessage.toolCallId, 'call-1')
-    assert.equal(lastMessage.content, 'echo:ping')
+    const messages = requests[1].messages
+    assert.deepEqual(messages[0], requests[0].messages[0])
+    assert.deepEqual(messages.map((message: any) => message.role), ['system', 'user', 'assistant', 'tool', 'user'])
+    assert.equal(messages[1].content, 'use the tool')
+    assert.equal(messages[2].toolCalls[0].callId, 'call-1')
+    assert.equal(messages[3].toolCallId, 'call-1')
+    assert.equal(messages[3].content, 'echo:ping')
+    assert.match(messages[4].content, /^\[Harness context\]\n/)
+    assert.match(messages[4].content, /present usage: 有内容（1 次模型调用）/)
 
     const events = eventsOf(harness)
     const toolResult = events.find((event) => event.type === 'tool/result')
@@ -499,7 +506,11 @@ test('the same record can be read and continued by chat and react without migrat
 
       assert.equal(chatRequests.length, 1)
       assert.equal(chatRequests[0].tools, undefined, 'continuing as chat must not add a tool surface')
-      const history = chatRequests[0].messages.slice(1, -1)
+      const messages = chatRequests[0].messages
+      assert.equal(messages.at(-2).role, 'user')
+      assert.match(messages.at(-2).content, /^\[Harness context\]\n/)
+      assert.deepEqual(messages.at(-1), { role: 'user', content: 'second turn' })
+      const history = messages.slice(1, -2)
       assert.deepEqual(
         history.map((message: any) => message.role),
         ['user', 'assistant', 'tool', 'assistant'],

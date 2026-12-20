@@ -11,10 +11,12 @@
 
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
+import { userMessage } from '@new-harness/llm'
 import type { LlmMessage, ToolSchema } from '@new-harness/llm'
 import type {
   AssembleHook,
   Assembly,
+  AssemblyDraft,
   AssemblyInput,
   ResolvedSection,
   Section,
@@ -69,23 +71,38 @@ function interpolate(
 }
 
 /**
- * 把组装结果冻结到一层：section/tool 对象、三个数组、变量表与 assembly 本身。
- *
- * 复制一层再冻结，避免把来源或 hook 持有的对象也冻上；`ToolSchema.parameters`
- * 仍与来源共享，本层不解释它的内容。
- * @param assembly - 待冻结的组装结果。
- * @returns 新的冻结结果。
+ * 实发与回放共用的消息顺序。只在历史末条为用户提问时把注入放在它前面，
+ * 工具结果收尾时在全部结果之后追加，保持调用与结果相邻。
+ * @param history - 从 record 派生的消息。
+ * @param injected - 本次请求实际注入的文本，按发送顺序排列。
+ * @returns 新的消息数组，历史原序不变。
  */
-function freezeAssembly(assembly: Assembly): Assembly {
-  const sections = assembly.sections.map((section) => Object.freeze({ ...section }))
-  const tools = assembly.tools.map((tool) => Object.freeze({ ...tool }))
-  const messages = assembly.messages.map((message) => Object.freeze({ ...message }))
+export function assembleMessages(history: readonly LlmMessage[], injected: readonly string[]): LlmMessage[] {
+  const messages = [...history]
+  const at = messages.at(-1)?.role === 'user' ? messages.length - 1 : messages.length
+  messages.splice(at, 0, ...injected.map(userMessage))
+  return messages
+}
+
+/**
+ * 把动态片段合成一条带来源标记的注入，随后排入历史并冻结一层。
+ * @param draft - 所有 hook 处理完的草稿。
+ * @param input - 本次组装的历史与调用方注入。
+ * @returns 冻结的组装结果，来源持有的对象不受影响。
+ */
+function finishAssembly(draft: AssemblyDraft, input: AssemblyInput): Assembly {
+  const injected = [...(input.injected ?? [])]
+  if (draft.dynamic.length > 0) injected.unshift(`[Harness context]\n${draft.dynamic.join('\n')}`)
+  const messages = assembleMessages(input.messages ?? [], injected)
+  const sections = draft.sections.map((section) => Object.freeze({ ...section }))
+  const tools = draft.tools.map((tool) => Object.freeze({ ...tool }))
   return Object.freeze({
     sections: Object.freeze(sections),
-    system: assembly.system,
-    messages: Object.freeze(messages),
+    system: draft.system,
+    injected: Object.freeze(injected),
+    messages: Object.freeze(messages.map((message) => Object.freeze({ ...message }))),
     tools: Object.freeze(tools),
-    variables: Object.freeze({ ...assembly.variables }),
+    variables: Object.freeze({ ...draft.variables }),
   })
 }
 
@@ -186,8 +203,8 @@ export class ContextRegistry extends Service {
   /**
    * 按当前注册表组装一份材料。
    *
-   * 顺序：解析变量 → 排序并插值 section → 渲染 system → 拼接历史消息与注入
-   * → 拼接工具 schema → 依次应用 hook → 冻结。只依赖入参与注册表，
+   * 顺序：解析变量 → 排序并插值 section → 渲染 system → 拼接工具 schema
+   * → 依次应用 hook → 合并动态信息与注入 → 排列消息 → 冻结。只依赖入参与注册表，
    * 不读 record、不调 llm。
    * @param input - 本次组装的入参。
    * @returns 冻结后的组装结果。
@@ -195,14 +212,14 @@ export class ContextRegistry extends Service {
   assemble(input: AssemblyInput): Assembly {
     const variables = this.variableTable(input)
     const sections = this.resolveSections(variables)
-    const assembly: Assembly = {
+    const draft: AssemblyDraft = {
       sections,
       system: this.resolveSystem(sections),
-      messages: this.resolveMessages(input),
+      dynamic: [],
       tools: this.resolveTools(input),
       variables,
     }
-    return freezeAssembly(this.applyHooks(assembly, input))
+    return finishAssembly(this.applyHooks(draft, input), input)
   }
 
   /**
@@ -249,29 +266,6 @@ export class ContextRegistry extends Service {
   }
 
   /**
-   * 拼装这一步的消息顺序：注入内容放在当前用户消息之前，其余历史保持原序。
-   *
-   * 放在最后一条用户消息之前（而不是末尾），是为了让"当前提问"仍是模型看到的
-   * 最后一条消息；同时不改 system 前缀，保住缓存。
-   * @param input - 本次组装的入参。
-   * @returns 新的消息数组；调用方持有的原数组不被改写。
-   */
-  private resolveMessages(input: AssemblyInput): LlmMessage[] {
-    const messages: LlmMessage[] = [...(input.messages ?? [])]
-    const injections: LlmMessage[] = (input.injected ?? []).map((content) => ({
-      role: 'user',
-      content,
-    }))
-    const last = messages[messages.length - 1]
-    if (last?.role === 'user') {
-      messages.splice(messages.length - 1, 0, ...injections)
-    } else {
-      messages.push(...injections)
-    }
-    return messages
-  }
-
-  /**
    * 收集工具 schema：先放调用方直接给出的，再按来源注册顺序拼接；重名即抛错。
    * @param input - 本次组装的入参，原样交给每个来源。
    * @returns 拼接后的 schema 数组；来源抛出的错误原样上抛。
@@ -305,18 +299,18 @@ export class ContextRegistry extends Service {
 
   /**
    * 按 order/name 依次应用 hook；每个 hook 必须返回对象。
-   * @param assembly - 初始组装结果。
+   * @param draft - 初始组装草稿。
    * @param input - 本次组装的入参，原样交给每个 hook。
-   * @returns 最后一个 hook 交出的 assembly。
+   * @returns 最后一个 hook 交出的草稿。
    */
-  private applyHooks(assembly: Assembly, input: AssemblyInput): Assembly {
-    let current = assembly
+  private applyHooks(draft: AssemblyDraft, input: AssemblyInput): AssemblyDraft {
+    let current = draft
     for (const hook of [...this.hooks.values()].sort(compareOrdered)) {
       const next: unknown = hook.apply(current, input)
       if (next === null || typeof next !== 'object') {
         throw new Error(`hook "${hook.name}" must return an assembly object`)
       }
-      current = next as Assembly
+      current = next as AssemblyDraft
     }
     return current
   }
