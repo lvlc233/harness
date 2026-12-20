@@ -1209,8 +1209,9 @@ test('25b) 图片附件上传/读取与 chat blocks 透传', async () => {
     assert.match(await chat.text(), /event: done/)
 
     // 模型收到的已经是解析后的内联图片块，而不是引用。
-    const userRequest = requests[0]?.messages.find((message) => message.role === 'user')
-    assert.ok(userRequest !== undefined)
+    assert.match(textOf(requests[0]?.messages.at(-2)?.content), /^\[Harness context\]\n/)
+    const userRequest = requests[0]?.messages.at(-1)
+    assert.equal(userRequest?.role, 'user')
     assert.ok(Array.isArray(userRequest.content))
     const content = userRequest.content as Array<{ type: string; text?: string; mediaType?: string; data?: string }>
     assert.deepEqual(content.map((block) => block.type), ['text', 'image'])
@@ -1302,8 +1303,9 @@ test('25c) 文件附件上传/下载与 chat file 块到模型占位', async () 
     assert.equal(chat.status, 200)
     assert.match(await chat.text(), /event: done/)
 
-    const userRequest = requests[0]?.messages.find((message) => message.role === 'user')
-    assert.ok(userRequest !== undefined)
+    assert.match(textOf(requests[0]?.messages.at(-2)?.content), /^\[Harness context\]\n/)
+    const userRequest = requests[0]?.messages.at(-1)
+    assert.equal(userRequest?.role, 'user')
     assert.ok(Array.isArray(userRequest.content))
     assert.deepEqual(userRequest.content, [
       { type: 'text', text: '看文件' },

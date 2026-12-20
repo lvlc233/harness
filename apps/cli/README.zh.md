@@ -214,7 +214,7 @@ cost  4 USD
 - shell 命令默认询问 `y/N`，除非命中规则；`--sandbox windows-low` 增加 OS 级写隔离。
 - 可用 `fetch_url`；设置 `TAVILY_API_KEY` 后启用 `web_search`。
 - `git_status` / `git_diff` / `git_log` 是只读 git 工具。
-- system prompt 每轮包含当前时间、时区、工作目录与平台。
+- 默认配置下，系统提示词包含时区、工作目录与平台。当前时间和实时状态随每次请求的临时消息 `[Harness context]` 发送。
 - `ask_user` 会在终端向你提问。
 - `todo_write` / `todo_read` 维护开发者工作记录用的会话内清单；条目只作记录，不代表用户当前要求，也不会被工具调度或执行。
 - `skill_list` / `skill_load` 读取 `<home>/skills/*/SKILL.md`。

@@ -42,6 +42,7 @@ interface HookRecord {
 interface AssemblyLike {
   readonly sections: readonly unknown[]
   readonly system: string
+  readonly dynamic: readonly string[]
 }
 
 /** 只记 section/hook 的 Context 替身，可附加其它服务。 */
@@ -189,9 +190,11 @@ test('2) environment 行：默认挂 hook，config.enabled=false 不挂', async 
     const hook = enabled.hooks[0]!
     assert.equal(hook.name, 'environment')
     assert.equal(hook.order, 50)
-    const assembly: AssemblyLike = { sections: [], system: '' }
+    const assembly: AssemblyLike = { sections: [], system: '', dynamic: [] }
     const applied = hook.apply(assembly)
-    assert.match(applied.system, /Current time:/)
+    assert.doesNotMatch(applied.system, /Current time:/)
+    assert.equal(applied.dynamic.length, 1)
+    assert.match(applied.dynamic[0]!, /^Current time: .+/)
     assert.match(applied.system, new RegExp(`Working directory: ${cwd.replace(/\\/g, '\\\\')}`))
     // 行把清理函数原样交出：调用它，hook 从 context 上撤掉。
     ;(unmount as () => void)()

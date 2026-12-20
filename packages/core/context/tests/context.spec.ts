@@ -13,7 +13,7 @@ import type { AgentId } from '@new-harness/agent'
 import type { RecordId } from '@new-harness/record'
 import type { ToolSchema } from '@new-harness/llm'
 import ContextRegistry from '../src/index.ts'
-import type { Assembly, AssemblyInput } from '../src/index.ts'
+import type { AssemblyDraft, AssemblyInput } from '../src/index.ts'
 
 /** 在全新 context 上启动组装服务。 */
 async function boot(): Promise<ContextRegistry> {
@@ -40,7 +40,7 @@ test('an empty registry assembles an empty frozen assembly', async () => {
   const registry = await boot()
   const assembly = registry.assemble(input())
 
-  assert.deepEqual(assembly, { sections: [], system: '', messages: [], tools: [], variables: {} })
+  assert.deepEqual(assembly, { sections: [], system: '', messages: [], injected: [], tools: [], variables: {} })
   assert.ok(Object.isFrozen(assembly))
   assert.ok(Object.isFrozen(assembly.sections))
   assert.ok(Object.isFrozen(assembly.tools))
@@ -114,6 +114,44 @@ test('system renders sections only; injected blocks sit before the last user mes
     { role: 'user', content: 'y' },
     { role: 'user', content: 'question' },
   ])
+})
+
+test('ordered runtime facts share one request-only message before caller injections', async () => {
+  const registry = await boot()
+  registry.registerSection({ name: 'persona', text: 'S' })
+  registry.registerHook({
+    name: 'usage', order: 60,
+    apply: (draft) => ({ ...draft, dynamic: [...draft.dynamic, 'usage 1'] }),
+  })
+  registry.registerHook({
+    name: 'clock', order: 50,
+    apply: (draft) => ({ ...draft, dynamic: [...draft.dynamic, '09:00'] }),
+  })
+  const messages = [{ role: 'user' as const, content: 'question' }]
+  const injected = ['note']
+  const assembly = registry.assemble(input({ messages, injected }))
+  assert.equal(assembly.system, 'S')
+  assert.deepEqual(assembly.sections, [{ name: 'persona', order: 0, text: 'S' }])
+  assert.deepEqual(assembly.injected, ['[Harness context]\n09:00\nusage 1', 'note'])
+  assert.ok(Object.isFrozen(assembly.injected))
+  assert.equal('dynamic' in assembly, false)
+  assert.deepEqual(assembly.messages, [
+    { role: 'user', content: '[Harness context]\n09:00\nusage 1' },
+    { role: 'user', content: 'note' },
+    { role: 'user', content: 'question' },
+  ])
+  assert.deepEqual(injected, ['note'])
+  assert.deepEqual(messages, [{ role: 'user', content: 'question' }])
+})
+
+test('a failing runtime source aborts assembly without returning stale facts', async () => {
+  const registry = await boot()
+  const failure = new Error('inspection failed')
+  registry.registerHook({
+    name: 'usage',
+    apply: () => { throw failure },
+  })
+  assert.throws(() => registry.assemble(input()), (error: unknown) => error === failure)
 })
 
 test('history messages keep their order and precede injections when it does not end with a user message', async () => {
@@ -252,7 +290,7 @@ test('hooks run by order then name and pass their replacement to the next', asyn
 test('a hook returning a non-object throws', async () => {
   for (const bad of [null, undefined, 42, 'assembly'] as unknown[]) {
     const registry = await boot()
-    registry.registerHook({ name: 'bad', apply: () => bad as Assembly })
+    registry.registerHook({ name: 'bad', apply: () => bad as AssemblyDraft })
     assert.throws(
       () => registry.assemble(input()),
       /hook "bad" must return an assembly object/,

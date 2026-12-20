@@ -101,7 +101,7 @@ const cost = costOf({ inputTokens: 1200, outputTokens: 300 }, price)
 
 ## Known Limitations
 
-- **缓存字段是 `inputTokens` 的子集。** 仓库里目前没有任何地方写缓存 token 字段——record 的 `TokenUsage` 与 provider 的 `LlmUsage` 都只有 `inputTokens`/`outputTokens`——所以对现有日志来说缓存分支是休眠的。以后开始上报 provider 缓存明细的适配器必须把缓存 token 作为 `inputTokens` 的子集上报；Anthropic 协议里 `input_tokens` 不含缓存读写，适配器要先把被排除的部分加进 `inputTokens` 再上报。
+- **缓存读写已计入 `inputTokens`。** 适配器按供应商回执提供 `cacheReadTokens` 和 `cacheWriteTokens`。Anthropic 适配器把单列的缓存读写加回输入总量。`samplesFromEvents()` 读取 `assistant/attempt.usage`，缺少缓存读数时无法判断命中率。
 - **币种只是标签。** 所有金额都在价格表声明的 `currency` 里，没有汇率换算，也没有多币种表。
 - **包内不带任何价格。** 文件缺失或为空时所有模型都是未知：成本以 `undefined`/`unknownCalls` 呈现，从不估算。
 - **只用模型 id 作键。** 两个 provider 服务同一个模型 id 时共用一条价格，没有按 provider 覆盖的入口。

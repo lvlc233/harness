@@ -15,7 +15,7 @@
 
 import type { Context } from 'cordis'
 import { Service } from 'cordis'
-import type { Assembly } from '@new-harness/context'
+import type { AssemblyDraft } from '@new-harness/context'
 import type { Record as RecordLog } from '@new-harness/record'
 import { ActionSplitter, parseActionPayload, type ActionPayload } from './protocol.ts'
 
@@ -314,7 +314,7 @@ export class ActionService extends Service {
     return this.ctx.context.registerHook({
       name: 'action',
       order: 61,
-      apply: (assembly: Assembly): Assembly => {
+      apply: (assembly: AssemblyDraft): AssemblyDraft => {
         const text = actionCatalogText(this.catalog())
         return {
           ...assembly,

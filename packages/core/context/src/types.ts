@@ -24,7 +24,7 @@ export interface AssemblyInput {
   readonly recordId: RecordId
   /** 已由 record 投影好的历史消息；context 只编排，不读 record。 */
   readonly messages?: readonly LlmMessage[]
-  /** 本次注入的模型可见内容，按给出顺序追加为用户角色消息。 */
+  /** 调用方的注入文本，按给出顺序排在动态上下文之后。 */
   readonly injected?: readonly string[]
   /** 调用方直接给出的工具声明；与注册来源合并，重名报错。 */
   readonly tools?: readonly ToolSchema[]
@@ -54,19 +54,19 @@ export interface ToolSchemaSource {
   schemas(input: AssemblyInput): readonly ToolSchema[]
 }
 
-/** 在组装结果上做替换的钩子。 */
+/** 在消息排好之前补充组装材料的钩子。 */
 export interface AssembleHook {
   /** hook 名；同一注册表内唯一，也是相同 order 下的排序键。 */
   readonly name: string
   /** 升序；相同 order 按 name 的 code-unit 顺序。缺省 0。 */
   readonly order?: number
   /**
-   * 替换本次组装的结果。
-   * @param assembly - 前一个 hook 或初始组装得到的产物。
-   * @param input - 本次组装的入参。
-   * @returns 替换后的 assembly；下一个 hook 收到它。
+   * 提供固定的系统说明或本次请求的动态信息。
+   * @param draft - 前一个 hook 交出的草稿，或初始组装得到的草稿。
+   * @param input - 本次组装的入参，含投影过的历史消息。
+   * @returns 下一个 hook 收到的草稿。
    */
-  apply(assembly: Assembly, input: AssemblyInput): Assembly
+  apply(draft: AssemblyDraft, input: AssemblyInput): AssemblyDraft
 }
 
 /** 已把缺省 order 解析成具体值的 section。 */
@@ -79,20 +79,28 @@ export interface ResolvedSection {
   readonly text: string
 }
 
-/**
- * 一次组装的完整产物。
- *
- * 产物整体冻结：发送请求、拼接消息与快照由 loop 负责，本层只交出材料。
- */
-export interface Assembly {
+/** 草稿与组装结果共有的材料。 */
+interface AssemblyParts {
   /** 按 order/name 排好序、已插值的 section。 */
   readonly sections: readonly ResolvedSection[]
   /** section 文本按顺序用空行连接的渲染结果；system prompt 只是它的一种用法。 */
   readonly system: string
-  /** 这一步模型看到的输入顺序：历史消息在前，注入内容插在最后一条用户消息之前。 */
-  readonly messages: readonly LlmMessage[]
   /** 本次可用的工具声明，按来源注册顺序拼接。 */
   readonly tools: readonly ToolSchema[]
   /** 本次生效的变量：注册表与入参合并后的结果。 */
   readonly variables: Readonly<Record<string, string>>
+}
+
+/** hook 间传递的草稿。历史由 input.messages 提供，消息顺序统一由组装器决定。 */
+export interface AssemblyDraft extends AssemblyParts {
+  /** 当前请求的动态片段。各 hook 按执行顺序追加，组装器把它们合成一条消息。 */
+  readonly dynamic: readonly string[]
+}
+
+/** 一次组装的冻结产物。loop 用它发送请求并写快照。 */
+export interface Assembly extends AssemblyParts {
+  /** 实际注入文本，含合并后的动态信息与调用方注入，供快照重建请求。 */
+  readonly injected: readonly string[]
+  /** 末条为用户消息时注入在它之前，其余情况追加到历史末尾。 */
+  readonly messages: readonly LlmMessage[]
 }

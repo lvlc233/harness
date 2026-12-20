@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/environment-context",
-  "description": "Inject current time, time zone, working directory, and platform into each assembled system prompt",
+  "description": "Keep time zone, working directory and platform in the system prompt and send the current time with each request",
   "version": "0.0.0",
   "private": true,
   "type": "module",

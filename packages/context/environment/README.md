@@ -1,5 +1,5 @@
 ---
-description: "Assembly hook that appends current time, time zone, working directory, and platform to the system prompt on every turn."
+description: "Environment hook for a stable system prompt and a fresh clock reading on each request."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/environment-context` registers an assembly hook named `environment`. On every assembly it appends four lines to the system prompt: current time (formatted in the chosen time zone), time zone, working directory, and platform. Nothing is written to disk; the text is recomputed each turn.
+`@new-harness/environment-context` registers the `environment` hook. It adds the time zone, working directory and platform to the system prompt. The current time travels with the request in the `[Harness context]` message.
 
 ## Table of Contents
 
@@ -39,7 +39,7 @@ off()
 
 ## Understand the implementation
 
-The hook runs with `order: 50` and returns a new assembly: the previous `system` followed by the environment text, plus an `environment` section at order 50. Time is formatted with `Intl.DateTimeFormat('en-CA', { dateStyle: 'medium', timeStyle: 'long' })`. The time zone defaults to the runtime's zone; the platform defaults to `process.platform`.
+The hook runs at `order: 50`. On each assembly, `environmentText(options)` returns `{ system, currentTime }`. The hook appends `system` as the `environment` section and contributes `currentTime` to the draft's `dynamic` lines. Both use the configured time zone or the runtime's zone. The platform defaults to `process.platform`.
 
 ## Further Exploration
 
@@ -50,24 +50,22 @@ The hook runs with `order: 50` and returns a new assembly: the previous `system`
 
 ### What the model sees
 
-Four extra lines at the end of the system prompt, every turn. They answer "what time is it" and "where am I" without a tool call.
+The system prompt carries `Time zone`, `Working directory` and `Platform`. The `Current time` line reflects the instant the request was assembled. It appears with other live facts before the final user question, or at the end if the history ends with another role.
 
 ### Token effect
 
-About 100 characters per turn.
+Each request includes three system lines and one clock line. Clock readings do not accumulate in the conversation.
 
 ### KV Cache effect
 
-The changing time invalidates the system prompt prefix after it; providers with prefix caching lose that tail each turn. Disable with `environment: false` if this matters.
+Clock changes leave the system section and earlier history intact. Changing the time zone, directory or platform changes the section.
 
 ## Known Limitations
 
-- **No locale choice.** Formats in English regardless of conversation language.
-- **No clock updates between turns.** Time is sampled at assembly.
-- **Cache cost.** The timestamp prevents a fully stable system prefix.
-- **No other environment facts.** No user, hostname, or git branch.
-- **Ordered last.** Other hooks with higher order run after it.
+- Time uses the `en-CA` locale. An invalid time zone or date causes assembly to fail.
+- The clock measures request assembly time. It does not record when the user wrote the message.
+- This hook does not report the user, hostname or git branch.
 
 ## Dev Note
 
-This is a hook, not a section, because the value changes every turn. Keeping it a hook means the context registry stays the only owner of prompt assembly.
+The context registry combines live facts from all hooks. The loop stores the resulting injection in `request/snapshot` so replay uses the recorded time without reading the clock.

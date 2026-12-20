@@ -1,14 +1,11 @@
 /**
- * 环境上下文：每次组装时把当前时间、时区、工作目录与平台追加到 system。
- *
- * 用 assembly hook 而不是静态 section，因为时间每轮都在变；hook 不读
- * record、不调模型，只根据注入的 `now()` 与选项生成一段文本。
+ * 环境上下文：时区、工作目录与平台进入 system，当前时间随本次请求注入。
  *
  * @module @new-harness/environment-context
  */
 
 import type { Context } from 'cordis'
-import type { Assembly } from '@new-harness/context'
+import type { AssemblyDraft } from '@new-harness/context'
 
 /** `mountEnvironmentContext()` 的选项。 */
 export interface EnvironmentContextOptions {
@@ -23,11 +20,11 @@ export interface EnvironmentContextOptions {
 }
 
 /**
- * 生成环境文本。
+ * 按同一个时区生成环境说明与当前时间。
  * @param options - 目录、时间与时区。
- * @returns 多行文本。
+ * @returns 稳定的系统段和本次请求的时间行。
  */
-export function environmentText(options: EnvironmentContextOptions): string {
+export function environmentText(options: EnvironmentContextOptions): { system: string; currentTime: string } {
   const now = (options.now ?? (() => new Date()))()
   const timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
   const platform = options.platform ?? process.platform
@@ -36,12 +33,14 @@ export function environmentText(options: EnvironmentContextOptions): string {
     dateStyle: 'medium',
     timeStyle: 'long',
   }).format(now)
-  return [
-    `Current time: ${formatted}`,
-    `Time zone: ${timeZone}`,
-    `Working directory: ${options.cwd}`,
-    `Platform: ${platform}`,
-  ].join('\n')
+  return {
+    system: [
+      `Time zone: ${timeZone}`,
+      `Working directory: ${options.cwd}`,
+      `Platform: ${platform}`,
+    ].join('\n'),
+    currentTime: `Current time: ${formatted}`,
+  }
 }
 
 /**
@@ -54,11 +53,12 @@ export function mountEnvironmentContext(ctx: Context, options: EnvironmentContex
   return ctx.context.registerHook({
     name: 'environment',
     order: 50,
-    apply(assembly: Assembly): Assembly {
-      const text = environmentText(options)
+    apply(assembly: AssemblyDraft): AssemblyDraft {
+      const { system: text, currentTime } = environmentText(options)
       return {
         ...assembly,
         system: assembly.system.length === 0 ? text : `${assembly.system}\n\n${text}`,
+        dynamic: [...assembly.dynamic, currentTime],
         sections: Object.freeze([
           ...assembly.sections,
           Object.freeze({ name: 'environment', order: 50, text }),

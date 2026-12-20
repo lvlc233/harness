@@ -1,5 +1,5 @@
 ---
-description: "`ctx.context` 组装注册表：有序 section 渲染成 system、带 `{{name}}` 插值的变量、工具 schema 来源，以及可以整体替换 `Assembly` 的 hook。"
+description: "`ctx.context` 组装稳定的系统说明、动态上下文、历史消息和工具声明。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/context` 提供 `ctx.context`：一个 `ContextRegistry`，为一次模型调用组装材料——有序 section 渲染成 `system` 字符串、带 `{{name}}` 插值的变量表、调用方给的历史消息、作为尾部用户消息插入的注入文本、从来源收集的工具 schema，以及一条可以整体替换结果的 hook 链。`assemble()` 只返回一份冻结的 `Assembly`：本包不发送请求、不读写 record、不定义消息类型——历史进来时就已投影好，发送请求、拼接消息与快照归 loop。`agentId` 与 `recordId` 只是透传给来源与 hook 的标识；组装结果只依赖入参与注册表。
+`@new-harness/context` 提供 `ctx.context`。`assemble()` 返回一份冻结的 `Assembly`，包含系统说明、工具声明、排好顺序的消息及本次实际注入的文本。固定说明写进 `system`，每次请求都要现读的信息由 hook 写入 `draft.dynamic`。调用方传入从 record 派生的历史，loop 负责发送请求和持久化快照。
 
 ## 目录
 
@@ -43,12 +43,12 @@ ctx.context.registerToolSchemas({
   schemas: () => [{ name: 'read_file', description: 'read a file', parameters: { type: 'object' } }],
 })
 ctx.context.registerHook({
-  name: 'tag',
-  apply: (assembly) => ({ ...assembly, system: `${assembly.system}\n\n[tag]` }),
+  name: 'clock',
+  apply: (draft) => ({ ...draft, dynamic: [...draft.dynamic, new Date().toISOString()] }),
 })
 ```
 
-`registerSection` 接收 `{ name, order?, text }`；`registerToolSchemas` 接收 `{ name, schemas(input) }`，每次组装恰好调用一次 `schemas()`；`registerHook` 接收 `{ name, order?, apply(assembly, input) }`；`registerVariable(name, value)` 只收字符串。
+`registerSection` 接收 `{ name, order?, text }`。`registerToolSchemas` 接收 `{ name, schemas(input) }`，每次组装调用一次 `schemas()`。`registerHook` 接收 `{ name, order?, apply(draft, input) }`。`registerVariable(name, value)` 的参数是字符串。
 
 ### 组装一步的材料
 
@@ -61,14 +61,15 @@ const assembly = ctx.context.assemble({
   agentId: brandString<AgentId>('agent-1'),  // passed through to sources and hooks
   recordId: brandString<RecordId>('record-1'), // same: this layer never reads the record
   messages,                                    // history already projected by record
-  injected: ['workspace note'],                // user messages inserted before the last user message
+  injected: ['workspace note'],
   tools: [readFileSchema],                     // caller-supplied declarations, merged with sources
   variables: { workspace: '/tmp' },            // this call only; overrides the registered value
 })
 
-assembly.system     // 'You work in /tmp.\n\n[tag]'
+assembly.system     // 'You work in /tmp.'
 assembly.sections   // [{ name: 'persona', order: 0, text: 'You work in /tmp.' }]
-assembly.messages   // history with the injected user message before the last user message
+assembly.injected   // ['[Harness context]\n<ISO time>', 'workspace note']
+assembly.messages   // assembleMessages(messages, assembly.injected)
 assembly.tools      // input tools first, then sources in registration order
 assembly.variables  // merged table: { workspace: '/tmp' }
 ```
@@ -77,7 +78,9 @@ assembly.variables  // merged table: { workspace: '/tmp' }
 
 ### 注入内容的位置
 
-注入的字符串会变成 `role: 'user'` 消息。历史最后一条是用户消息时，插在它之前；否则追加到末尾：
+hook 按执行顺序把动态片段追加到 `draft.dynamic`。有片段时，组装器用换行连接它们，加上首行 `[Harness context]`，整体作为 `assembly.injected` 的第一项。随后是调用方的 `input.injected`。没有片段就只有调用方注入。
+
+每项是一条 `role: 'user'` 消息。历史末条是用户提问时，注入放在它之前。其余情况追加到末尾，工具调用与结果保持相邻。
 
 ```text
 history:  [user 'hi', assistant 'hello', user 'question']
@@ -89,7 +92,7 @@ injected: ['note']
 messages: [user 'hi', assistant 'hello', user 'note']
 ```
 
-这个位置让“当前提问”仍是模型看到的最后一条消息，也让 `system` 前缀在各步之间保持不变。完全没有历史时，注入字符串就是整份消息列表。
+`assembleMessages(history, injected)` 供组装与回放共用。历史为空时，结果只有注入消息。
 
 -----
 
@@ -103,7 +106,7 @@ messages: [user 'hi', assistant 'hello', user 'note']
 
 ### 设计理念
 
-本包是一个注册表加一个近乎纯函数的方法。`assemble()` 只读注册表与入参：不查服务、不发事件、不读 record。真正昂贵或有状态的事——发送请求、记住历史、做快照——刻意留在外面，所以同一个注册表可以服务 loop、测试或一次性脚本，组装也是同步的。
+`assemble()` 同步运行。来源和 hook 可以读取当时的事实，注册表本身不查 record、不写日志。
 
 ### 组装流水线
 
@@ -111,19 +114,18 @@ messages: [user 'hi', assistant 'hello', user 'note']
 registered variables ─┐
 input.variables ──────┴─> merged table
                           ├─> sections: sort by (order, name) ─> interpolate {{name}} ─> system: join '\n\n'
-                          ├─> messages: copy history, insert injections before the last user message
                           └─> tools: input.tools, then sources in registration order (duplicate name -> throw)
                                                 │
-                                                └─> hooks by (order, name): assembly -> assembly
-                                                        │
-                                                        └─> freeze one level deep
+                                                └─> hooks by (order, name): draft -> draft
+                                                        └─> combine dynamic facts + caller injections
+                                                            └─> assembleMessages(history, injected) -> freeze
 ```
 
-各遍互不影响：hook 不改变 section 怎么渲染、工具怎么合并，它只看到组装完成的结果。
+hook 看到已渲染的系统说明和合并后的工具声明，历史仍在 `input.messages`。组装器在全部 hook 返回后统一排列消息。
 
 ### 排序
 
-section 与 hook 共用一条规则：`order` 升序（缺省按 `0`），相同 order 按 `name` 的 code-unit 顺序。`section.order` 会被解析进 `ResolvedSection.order`，消费方看不到 `undefined`。`system` 是各 section 文本用 `\n\n` 连接的结果；空注册表渲染成 `''`，hook 把所有 section 删掉的注册表也一样。
+section 与 hook 都按 `order` 升序排列，缺省值为 `0`。相同 order 按 `name` 的 code-unit 顺序排列。初始 `system` 用 `\n\n` 连接各 section 文本，无 section 时为空字符串。
 
 ### 插值
 
@@ -141,17 +143,17 @@ section 与 hook 共用一条规则：`order` 升序（缺省按 `0`），相同
 
 ### hook 与冻结
 
-hook 收到当前 assembly 与入参，必须返回对象——`null`、原始值或 `undefined` 都会抛 `hook "<name>" must return an assembly object`。hook 返回什么就原样交给下一个 hook，直到最后才冻结，所以 hook 可以整体替换 sections、tools、messages、variables 或 `system`。
+每个 hook 接收当前 `AssemblyDraft` 和原始 `AssemblyInput`。返回的草稿直接交给下一个 hook。返回 `null`、原始值或 `undefined` 会抛出 `hook "<name>" must return an assembly object`。hook 抛错时组装直接失败。
 
-冻结只复制一层：assembly、`sections`、`tools`、`messages`、`variables`，以及每个元素对象都冻结；来源持有的 `ToolSchema.parameters` 对象不冻结。对冻结字段的修改会失败，这正是“产物是快照而不是构建器”的信号。
+最终 `Assembly` 包含 `injected`，草稿字段 `dynamic` 不进入产物。组装器冻结产物、变量表、数组及其元素对象。`ToolSchema.parameters` 仍与来源共享。
 
 ### 源码地图
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `ContextRegistry`：四个注册方法、`assemble()` 及其各遍处理、插值、合并、hook、冻结，以及 `ctx.context` 增强 |
-| [`src/types.ts`](src/types.ts) | `AssemblyInput`、`Section`、`ToolSchemaSource`、`AssembleHook`、`ResolvedSection`、`Assembly` |
-| [`tests/context.spec.ts`](tests/context.spec.ts) | 十八条行为契约：排序、插值、注入位置、工具合并、hook、disposer、冻结 |
+| [`src/index.ts`](src/index.ts) | `ContextRegistry` 提供注册与组装，`assembleMessages()` 决定消息顺序 |
+| [`src/types.ts`](src/types.ts) | `AssemblyInput`、`Section`、`ToolSchemaSource`、`AssembleHook`、`AssemblyDraft`、`ResolvedSection`、`Assembly` |
+| [`tests/context.spec.ts`](tests/context.spec.ts) | 排序、插值、动态注入、工具合并、hook、disposer、冻结 |
 
 </details>
 
@@ -163,7 +165,7 @@ hook 收到当前 assembly 与入参，必须返回对象——`null`、原始�
 多数消费方看包级约定就够了；需要周边机制或设计出处时再读下面这些。
 
 - [`src/index.ts`](src/index.ts)——整套组装按可读的一遍遍顺序放在一个文件里。
-- [`tests/context.spec.ts`](tests/context.spec.ts)——十八条行为契约，包含上面每一条错误消息。
+- [`tests/context.spec.ts`](tests/context.spec.ts) 覆盖动态片段合并、注入顺序和失败语义。
 - [`src/types.ts`](src/types.ts)——hook 收到与返回的形状，以及 `Assembly` 的确切字段。
 
 -----
@@ -175,7 +177,7 @@ hook 收到当前 assembly 与入参，必须返回对象——`null`、原始�
 
 ### 模型看到什么
 
-loop 放进请求的东西都来自 `Assembly`：`system` 成为开头的 system 消息，`messages` 按顺序成为对话，`tools` 成为可用工具声明。注入文本以用户消息的形式可见，历史顺序原样保留。
+loop 把 `assembly.system` 与模式提示词拼成首条系统消息，按 `assembly.messages` 的顺序发送对话，声明 `assembly.tools` 中的工具。动态信息只对当前请求可见，loop 把 `assembly.injected` 写进请求快照。
 
 ### Token 影响
 
@@ -183,12 +185,11 @@ loop 放进请求的东西都来自 `Assembly`：`system` 成为开头的 system
 
 ### KV Cache 影响
 
-注入插在最后一条用户消息之前而不是末尾，因此同一轮内各步的 `system` 前缀与更早的历史逐字节不变——这是本包唯一与缓存相关的决定。只要 order 与 name 不变，section 顺序就稳定。
+当前时间与实时状态可以逐次变化，`dynamic` 将变化限制在注入位置。实际可复用的前缀还受系统说明、工具声明和历史改写影响。服务商决定缓存命中。
 
 <a id="known-limitations"></a>
 ## 已知限制
 
-这些是当前约定本身的约束，不是任务积压。
 
 - **没有请求、没有 record、没有消息类型。** `assemble()` 不发送任何东西、不读 record，`LlmMessage` 借自 llm 包。提供方的消息规则（例如 tool-call 配对）不在这里校验，要等 loop 发出请求时由 llm 服务检查。
 - **section 只是纯文本。** 没有 markdown 结构、没有标题、除 `\n\n` 外没有分段符，也不能给 section 挂元数据。
@@ -210,6 +211,6 @@ loop 放进请求的东西都来自 `Assembly`：`system` 成为开头的 system
 - `npm test`——`packages/**/tests/*.spec.ts` 下的契约测试。
 - 本包没有演示脚本；`tests/context.spec.ts` 就是可运行的参照。
 
-`assemble()` 必须保持同步、无副作用：需要异步读取注册表的改动应放进来源或 hook，而不是组装服务。上面描述的行为以十八条契约测试为准。
+`assemble()` 与 hook 都同步返回。回放只读快照中的注入，不会执行 hook。
 
 </details>

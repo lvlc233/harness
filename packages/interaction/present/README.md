@@ -52,7 +52,7 @@ The service exports `PresentSplitter` and `parsePresentPayload`; the loop uses t
 
 **Catalog.** `PresentService.catalog(sessionId)` maps every owner through `inspect(context)` right now. Each entry carries the state id, title, supported forms, lifetime (`task` = close when the state ends, `session` = live as long as the session), and whether there is content at this moment. Built-in owners: `usage` (assistant attempts in the record), `tasks` (durable tasks + background jobs), `files` (files read or written this session, from the filesystem observation policy), `subagents` (running activations). A state with no content is still presentable — the panel opens on its empty state or its real read error.
 
-**Prompt.** A context hook named `present` (`order: 60`) appends the catalog and the protocol rules to the system prompt on every assembly, so an idle turn and a tool loop see the same directory. No tools are registered.
+**Prompt.** The `present` hook runs at `order: 60` and reads each owner once per assembly. The system prompt contains the state ids, titles, supported forms, parameter hints and protocol. The hook contributes each state's `hasContent` and optional `detail` to the current request's `[Harness context]` message. If an owner's `inspect()` throws, assembly fails.
 
 **Execution.** `accept(record, payload)` checks three things: the state is registered, the form belongs to that state, and a block is present. On success it appends `present/action` with `{ by, reason, form, blocks }`; each block records the owner's lifetime, whether the state had content at that moment (`hadContent`), and, for `ambient`, the resolved one-line text. On failure it appends `present/failed` with a human-readable `error`. Both are ordinary record events: replay and resume read them, and they never project into model-visible history.
 
@@ -68,19 +68,19 @@ The service exports `PresentSplitter` and `parsePresentPayload`; the loop uses t
 
 ### What the model sees
 
-A `## 状态上屏（present）` section listing every state with its forms and live content flag, plus the JSON protocol, how to read “看下 X” against the catalog, the fact that empty states are still presentable, the fact that present is not a tool call (so chat can use it), and the three checks. It is present in every mode, including chat.
+In all modes, including chat, the `## 状态上屏（present）` section explains how to match “看下 X” against the catalog, request a state with JSON and check its form. Empty states are still presentable. Each request also carries a live line per state, such as `present usage: 有内容（2 次模型调用）`.
 
 ### Token effect
 
-About 250–400 characters per request, growing with the number of owners.
+Each owner adds one declaration and one live line. The live lines belong to the current request and do not accumulate in conversation history.
 
 ### KV Cache effect
 
-The content flags change as the session runs, so the system tail is not stable across turns. That is the cost of a directory read fresh every time instead of a cached one.
+Changes in call counts, task counts or other inspection results leave the system prompt intact. Registering or removing a state changes the catalog and its prompt prefix.
 
 ## Known Limitations
 
-- **Four owners are built in.** A new state needs a new owner adapter in this package; there is no plugin protocol for owners.
+- **Four built-in owners.** `ctx.present.registerOwner(owner)` adds a plugin state to the next assembly. Its disposer removes the state.
 - **`ambient` is declared by having the renderer.** `forms` lists only `inline` and `focused`; a state is ambient-capable exactly when it implements `ambient()`, and `formsOf` derives the third form from it. Declaring `ambient` in `forms` while implementing nothing is not expressive but impossible, so the catalog and the rejection message cannot disagree with what the shell can actually draw.
 - **No pinning here.** Pinning is a shell action on an already-presented block.
 - **No quota.** A present may carry any number of blocks; the shell lays them out.

@@ -5,9 +5,8 @@
  * 只做三件事：现读目录、按目录校验、把结果写成 session 事件。它不决定该看
  * 什么，也不替模型挑状态——该看什么由模型在目录里判断。
  *
- * 目录由状态 owner 现算：每次组装系统提示词都重新问一遍 owner「现在有没有
- * 内容」，不缓存。owner 是状态的来源（任务、作业、子代理、观察到的文件、本
- * 会话的用量），目录只是它们的只读投影。
+ * 每次组装现读一次目录。状态声明与协议进入 system，owner 现算的内容标记和
+ * 详情随本次请求注入。
  *
  * @module @new-harness/present
  */
@@ -15,7 +14,7 @@
 import type { Context } from 'cordis'
 import { Service } from 'cordis'
 import { brandString } from '@new-harness/brand'
-import type { Assembly } from '@new-harness/context'
+import type { AssemblyDraft } from '@new-harness/context'
 import type { Record as RecordLog, RecordId } from '@new-harness/record'
 import {
   parsePresentPayload,
@@ -313,7 +312,7 @@ function builtinOwners(ctx: Context): readonly PresentOwner[] {
 /**
  * 把目录渲染成给模型看的一段文本。
  *
- * 每个状态一行：id、标题、可用形态、这一刻有没有内容。后面是 present 的写法、
+ * 每个状态一行：id、标题、可用形态和参数。后面是 present 的写法、
  * 「看下 X」怎么在目录里找，以及三条检查。它只说「看」在系统里怎么表达，不替
  * 模型决定这一步该呈现什么。
  * @param entries - 现读出来的目录。
@@ -322,13 +321,12 @@ function builtinOwners(ctx: Context): readonly PresentOwner[] {
 export function presentCatalogText(entries: readonly PresentCatalogEntry[]): string {
   const lines = [
     '## 状态上屏（present）',
-    '这些状态可以出现在屏幕上。目录是现读的，只代表这一刻：',
+    '这些状态可以出现在屏幕上。每个状态当前有没有内容，见 [Harness context] 中对应的 present 行。',
   ]
   for (const entry of entries) {
     const forms = entry.forms.join(' / ')
-    const content = entry.hasContent ? `有内容${entry.detail === undefined ? '' : `（${entry.detail}）`}` : '没有内容'
     const params = entry.paramsHint === undefined ? '' : `；参数 ${entry.paramsHint}`
-    lines.push(`- ${entry.state}「${entry.title}」：${forms} · ${content}${params}`)
+    lines.push(`- ${entry.state}「${entry.title}」：${forms}${params}`)
   }
   lines.push(
     '要把状态带上屏幕，在回复里写一段 <present>…</present>，里面是一行 JSON：',
@@ -344,6 +342,17 @@ export function presentCatalogText(entries: readonly PresentCatalogEntry[]): str
     '拿不准时先呈现再回答：呈现可逆、可关；把「看」当成「做」不可逆、要花时间。',
   )
   return lines.join('\n')
+}
+
+/**
+ * 按状态 id 把本次读取的内容标记和详情写在同一行。
+ * @param entry - 目录里的一项。
+ * @returns 注入当前请求的状态行。
+ */
+function presentStatusText(entry: PresentCatalogEntry): string {
+  const content = entry.hasContent ? '有内容' : '没有内容'
+  const detail = entry.detail === undefined ? '' : `（${entry.detail}）`
+  return `present ${entry.state}: ${content}${detail}`
 }
 
 /**
@@ -476,18 +485,20 @@ export class PresentService extends Service {
   }
 
   /**
-   * 把目录与协议挂进系统提示词；每个模式都挂，单次推理的 chat 也在内。
+   * 把目录声明与协议写进 system，把实时状态交给 context 注入当前请求。
    * @returns 移除 hook 的 disposer。
    */
   mountContext(): () => void {
     return this.ctx.context.registerHook({
       name: 'present',
       order: 60,
-      apply: (assembly: Assembly, input): Assembly => {
-        const text = presentCatalogText(this.catalog(String(input.recordId)))
+      apply: (assembly: AssemblyDraft, input): AssemblyDraft => {
+        const entries = this.catalog(String(input.recordId))
+        const text = presentCatalogText(entries)
         return {
           ...assembly,
           system: assembly.system.length === 0 ? text : `${assembly.system}\n\n${text}`,
+          dynamic: [...assembly.dynamic, ...entries.map(presentStatusText)],
           sections: Object.freeze([
             ...assembly.sections,
             Object.freeze({ name: 'present', order: 60, text }),

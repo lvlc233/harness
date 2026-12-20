@@ -1036,6 +1036,11 @@ test('26) request/snapshot 的 hash 与键序无关；非派生输入不变时�
 
 test('27) 两步 ReAct 的请求可从 record 重建：逐字段等于模型收到的请求', async () => {
   const app = await boot()
+  let reads = 0
+  app.ctx.context.registerHook({
+    name: 'usage',
+    apply: (draft) => ({ ...draft, dynamic: [`usage ${++reads}`] }),
+  })
   app.ctx.tools.declare({
     name: 'read',
     description: 'read a path',
@@ -1070,18 +1075,27 @@ test('27) 两步 ReAct 的请求可从 record 重建：逐字段等于模型收�
   // 重建出的请求与假 provider 收到的请求完全相同：system、注入、历史、工具、生成参数。
   assert.deepEqual(replayed[0]?.request, llm.requests[0])
   assert.deepEqual(replayed[1]?.request, llm.requests[1])
-  // 注入只在这一步生效，按 context 的规则插在当前提问之前。
-  assert.deepEqual(
-    replayed[0]?.request.messages.map((message) => message.role),
-    ['system', 'user', 'user'],
-  )
-  assert.equal(replayed[0]?.request.messages[1]?.content, '工作区备注')
+  // 动态信息每步只读一次，回放从快照取。上一条请求的注入不会变成历史。
+  assert.equal(reads, 2)
+  assert.deepEqual(llm.requests[0]?.messages, [
+    { role: 'system', content: '子 agent 追加段' },
+    { role: 'user', content: '[Harness context]\nusage 1' },
+    { role: 'user', content: '工作区备注' },
+    { role: 'user', content: '读 a.txt' },
+  ])
+  const second = llm.requests[1]?.messages
+  assert.deepEqual(second?.map((message) => message.role), ['system', 'user', 'assistant', 'tool', 'user'])
+  assert.equal(second?.[0]?.content, '子 agent 追加段')
+  assert.equal(second?.[1]?.content, '读 a.txt')
+  assert.equal(second?.[3]?.content, 'read:a.txt')
+  assert.equal(second?.[4]?.content, '[Harness context]\nusage 2')
   // 快照只存非派生输入：没有 messages 字段，历史由 record 派生。
   assert.deepEqual(
     Object.keys(replayed[0]?.snapshot ?? {}).sort(),
     ['context', 'injected', 'system', 'tools'],
   )
-  assert.deepEqual(replayed[0]?.snapshot.injected, ['工作区备注'])
+  assert.deepEqual(replayed[0]?.snapshot.injected, ['[Harness context]\nusage 1', '工作区备注'])
+  assert.deepEqual(replayed[1]?.snapshot.injected, ['[Harness context]\nusage 2'])
   await handle.dispose()
 })
 
