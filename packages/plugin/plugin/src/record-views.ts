@@ -22,6 +22,7 @@ export type RecordViewHandler = (
   request: RecordViewRequest,
 ) => unknown | Promise<unknown>
 
+/** 插件可注册的只读 record 视图服务：按名字登记视图函数，由宿主路由转发调用。 */
 export class RecordViews extends Service {
   private readonly handlers = new Map<string, RecordViewHandler>()
 
