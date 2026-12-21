@@ -15,19 +15,19 @@ import type { RecordEvent } from '@new-harness/record'
 export interface TurnSummary {
   /** 1-based 轮次。 */
   readonly turn: number
-  /** `turn/start` 的 seq；老会话为对应 user/message 的 seq。 */
+  /** `turn/start` 的 seq。 */
   readonly startSeq: number
-  /** `turn/end` 的 seq；未结束或老会话时省略。 */
+  /** `turn/end` 的 seq；未结束时省略。 */
   readonly endSeq?: number
   /** 触发这一轮的输入。 */
   readonly input: string
-  /** 已开始的 step 数；老会话省略。 */
+  /** 已开始的 step 数。 */
   readonly steps?: number
-  /** 结束结果；未结束或老会话时省略。 */
+  /** 结束结果；未结束时省略。 */
   readonly outcome?: 'completed' | 'failed' | 'cancelled'
-  /** 这一轮请求的工具调用总数；老会话省略。 */
+  /** 这一轮请求的工具调用总数。 */
   readonly toolCalls?: number
-  /** 这一轮的真实模型尝试数（成功、失败、取消都算）；老会话省略。 */
+  /** 这一轮的真实模型尝试数（成功、失败、取消都算）。 */
   readonly attempts?: number
   /** 这一轮输入 token 总数：来自各 attempt 的 usage；一次都没有时省略。 */
   readonly inputTokens?: number
@@ -38,11 +38,10 @@ export interface TurnSummary {
   /**
    * 这一轮的原始 record 事件切片，供 UI 重放工具卡、错误与 usage。
    *
-   * 切法：`turn/start` 到 `turn/end`（两端都含，未闭合时切到日志末尾）；
-   * 老会话没有 turn 事件，切到下一条 `user/message` 之前。读取方不需要
-   * 再按 seq 过滤，切片本身就是这一轮的全部证据。只服务审计与重建的事件
-   * （`request/snapshot`）不进切片——它们只留在 record 里；数组与元素都可
-   * 安全 JSON 序列化（事件对象在 append 时已冻结）。
+   * 切法：`turn/start` 到 `turn/end`（两端都含，未闭合时切到日志末尾）。
+   * 读取方不需要再按 seq 过滤，切片本身就是这一轮的全部证据。只服务审计与
+   * 重建的事件（`request/snapshot`）不进切片——它们只留在 record 里；数组与
+   * 元素都可安全 JSON 序列化（事件对象在 append 时已冻结）。
    */
   readonly events: readonly RecordEvent[]
 }
