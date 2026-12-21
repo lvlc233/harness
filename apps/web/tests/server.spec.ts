@@ -272,15 +272,18 @@ test('5) 列出会话并切换当前会话', async () => {
   try {
     const listed = await (await fetch(`${host.url}/api/sessions`)).json() as { sessions: Array<{ id: string }> }
     assert.ok(listed.sessions.some((session) => session.id === host.sessionId))
+    const created = await fetch(`${host.url}/api/session`, { method: 'POST' })
+    assert.equal(created.status, 200)
+    assert.notEqual((await created.json() as { sessionId: string }).sessionId, host.sessionId)
     const switched = await fetch(`${host.url}/api/session`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: 'switched' }),
+      body: JSON.stringify({ sessionId: host.sessionId }),
     })
     assert.equal(switched.status, 200)
-    assert.deepEqual(await switched.json(), { sessionId: 'switched' })
+    assert.deepEqual(await switched.json(), { sessionId: host.sessionId })
     const current = await (await fetch(`${host.url}/api/session`)).json() as { sessionId: string }
-    assert.equal(current.sessionId, 'switched')
+    assert.equal(current.sessionId, host.sessionId)
   } finally {
     await host.close()
   }
@@ -363,27 +366,23 @@ test('8) x-session-id 路由到对应会话', async () => {
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
   const host = await startWebHost({ port: 0, cwd, home, llmFactory: withJudgeStub(factory) })
   try {
-    for (const sessionId of ['a', 'b']) {
-      const switched = await fetch(`${host.url}/api/session`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId }),
-      })
-      assert.equal(switched.status, 200)
-    }
-    for (const [sessionId, message] of [['a', 'one'], ['b', 'two']]) {
+    const created = await fetch(`${host.url}/api/session`, { method: 'POST' })
+    assert.equal(created.status, 200)
+    const a = host.sessionId
+    const b = (await created.json() as { sessionId: string }).sessionId
+    for (const [sessionId, message] of [[a, 'one'], [b, 'two']] as const) {
       const response = await fetch(`${host.url}/api/chat`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-session-id': sessionId! },
+        headers: { 'content-type': 'application/json', 'x-session-id': sessionId },
         body: JSON.stringify({ message }),
       })
       assert.equal(response.status, 200)
       await response.text()
     }
-    const turnsA = await (await fetch(`${host.url}/api/turns`, { headers: { 'x-session-id': 'a' } })).json() as {
+    const turnsA = await (await fetch(`${host.url}/api/turns`, { headers: { 'x-session-id': a } })).json() as {
       turns: Array<{ input: string }>
     }
-    const turnsB = await (await fetch(`${host.url}/api/turns`, { headers: { 'x-session-id': 'b' } })).json() as {
+    const turnsB = await (await fetch(`${host.url}/api/turns`, { headers: { 'x-session-id': b } })).json() as {
       turns: Array<{ input: string }>
     }
     assert.equal(turnsA.turns.at(-1)?.input, 'one')

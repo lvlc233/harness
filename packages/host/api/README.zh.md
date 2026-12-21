@@ -38,7 +38,8 @@ createServer((request, response) => { void api.handle(request, response) }).list
 路由：
 
 - `GET /api/session` → `{ sessionId, home, selection, mode }`（会话有 token 预算时额外带 `budget` 与 `usage`）；`selection` 是该会话当前的 `{ provider, model, reasoningEffort? }`，`mode` 是会话的 Agent 模式 id；
-- `POST /api/session`，body `{ sessionId?, mode?, budget? }` → 在提供 `switchSession` 时切换或新建会话。`mode` 是 Agent 模式 id，只在**创建**会话时生效：已打开的会话带着自己的模式，请求另一个模式返回 `400`（核心没有运行时的 `setMode`）；空串 `mode` 也是 `400`。`budget` 在切换前校验，给了就通过 `Harness.setBudget()` 应用到新会话（写进它的会话头）；响应是宿主的切换结果，带预算时额外带 `budget`/`usage`；
+- 提供 `switchSession` 时，`POST /api/session` 接受 `{ sessionId?, mode?, budget? }`。省略 `sessionId` 新建，指定 id 时只恢复已有会话，目标不存在返回 `404`。空 `mode` 或给已打开的会话指定不同模式返回 `400`。`budget` 在切换前校验，通过 `Harness.setBudget()` 写入。响应包含会话 id，指定预算时附带 `budget` 和 `usage`。
+- `POST /api/session/delete` 传 `{ sessionId }`。`deleteSession` 成功删除空闲会话时返回 `{ sessionId, deleted: true }`，可删除当前会话。非法 id 返回 `400`，目标不存在返回 `404`，正在运行或写权冲突返回 `409`，存储或清理失败返回 `500`。
 - `GET /api/modes` → `{ modes: [{ id, description?, builtin }] }`（提供 `listModes` 时）。列表行只给 id、描述与「是否被同名文件覆盖」，能力/组织在详情路由里；
 - `GET /api/modes/<id>` → `{ mode, builtin, content }`（提供 `readMode` 时）：`mode` 是模式本体（`id`、可选 `description`/`prompt`、`capabilities`、`organization`；不含模型、工具名或拓扑），`builtin` 表示是否有同名文件覆盖内置模式，`content` 是文件原文（内置模式没有文件时是规范化文本）。未知 id `404`，文件坏掉 `500`；
 - `POST /api/modes/validate`，body `{ id, content }` → `{ ok: true, mode }`（提供 `validateMode` 时）；文本不合法或 id 不一致 `400 { ok: false, error }`（校验在宿主，这里只做路由）；
@@ -76,7 +77,7 @@ outeMode 时）：一次真实模型调用判定这条消息该由哪个 Agent �
 - `PUT /api/llm`，请求体 `{ provider?, baseURL?, apiKey?, apiKeyEnv?, default?, judge? }`（提供 `saveLlmConfig` 时）→ 与 `GET` 同形状的快照。请求体是单个 provider 的增量更新：省略字段表示不改，`null` 表示清除，空串被拒（它没有指名要清除什么）。`default` 与 `judge` 取值是 `{ provider, model }` 或 `null`（清除），两者互不牵连——只改判定不能动默认路由。路由指向宿主没挂载的 provider 是 `400`，不静默丢弃。`apiKey` 与 `apiKeyEnv` 互斥——两个都传非 null 值即 `400 { error: "apiKey and apiKeyEnv are mutually exclusive; set exactly one" }`，凭据只有一个来源。校验与落盘由宿主负责：它写 `<home>/llm.json`、让配置立即生效、刷新模型目录并返回新快照；失败时抛 `LlmConfigError`（调用方能修的问题 400，写失败 500），且不改动已有文件。没有 `DELETE`：清除走 `PUT` 传 `null`；
 - `GET /api/commands` → `{ schemaVersion: 1, commands: [{ name, description }] }`（提供 `commands` 时）。只列斜杠命令的名字与说明，模板正文留在宿主；命令目录不存在时是空数组，不是 `404`；
 - `GET /api/notes` → `{ schemaVersion: 1, notes: [{ text, at }] }`（提供 `readNotes` 时）；`POST /api/notes`，body `{ text }` → 追加后的完整载荷（提供 `addNote` 时）。`text` 必须是非空字符串，否则 `400`；宿主落盘或读取失败分别回 `400` / `500` 带原因，不伪装成功。落盘位置与格式由宿主决定；
-- `GET /api/usage` → `{ schemaVersion, sessionId, calls, inputTokens, outputTokens, currency?, total?, models, unknownCalls, context? }`（提供 `usage` 时）。没有价格条目的模型不给 `total`，调用数计进 `unknownCalls`；会话有估算时 `context` 与 `StatusPayload.context` 同形，宿主不填时省略。用量只按模型汇总——旧的按构成节点行随 preset 设计一起删除；
+- 提供 `usage` 时，`GET /api/usage` 返回 `{ schemaVersion, sessionId, calls, inputTokens, outputTokens, currency?, total?, models, unknownCalls, context? }`。回调接收 `x-session-id` 或 `?sessionId=` 指定的已打开 harness，省略时读宿主当前会话，指定未打开会话返回 `404`。模型缺价时省略 `total`，调用数计入 `unknownCalls`。可选的 `context` 与 `StatusPayload.context` 同形。
 - `GET /api/history` → `{ turns }`，取自宿主的 `history` 回调；
 - `GET /api/tree?path=<dir>` → 一层目录（`entries`、`truncated`，提供 `tree` 时）；
 - `GET /api/file?path=<file>` → `{ text }`（提供 `file` 时）。

@@ -39,7 +39,10 @@ import type { ContextPressurePayload, FilePayload, LlmConfigPayload, LlmConfigPr
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { searchSessions } from '@new-harness/session-query'
-import { forkSession, listSessions, readSessionEvents, readSessionMeta } from '@new-harness/session-persistence-jsonl'
+import {
+  deleteSessionFile, forkSession, listSessions, readSessionEvents, readSessionMeta,
+  SessionTargetError, SessionWriteConflictError,
+} from '@new-harness/session-persistence-jsonl'
 import { readTrace } from '@new-harness/session-trace'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import { measureContext } from '@new-harness/llm-token-meter'
@@ -868,7 +871,7 @@ export function webHarnessOptions(
   return assembleHarnessOptions({
     ...source,
     profile,
-    ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
+    ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId, resume: true }),
     // 模式只在创建/恢复时选：显式 mode 覆盖会话头里存的值，并写回会话头。
     ...(target.mode === undefined ? {} : { mode: target.mode }),
     cwd: base.cwd,
@@ -1821,6 +1824,20 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     const query = tokenFromUrl(request.url)
     return query !== undefined && auth.check(`Bearer ${query}`)
   }
+  /**
+   * 写者释放后移除会话，单删和清空共用同一条文件删除与激活清理路径。
+   * @param sessionId - 会话 id。
+   * @returns 是否删掉了会话文件。
+   */
+  const deleteSavedSession = async (sessionId: string): Promise<boolean> => {
+    if (!await deleteSessionFile(dataHome, sessionId)) return false
+    try {
+      await capabilityDaemon.retireRecord(sessionId, 'record-deleted')
+    } catch (error) {
+      throw new Error(`session "${sessionId}" deleted but cleanup failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+    }
+    return true
+  }
   // 用户手势凭证只活在宿主内存里：一次性、重启失效；没有第二份状态。
   const gestureStore: GestureStore = createGestureStore()
   // 不带 pid 的壳（浏览器）靠心跳续命；超时没心跳的 holder 由宿主收敛。
@@ -1851,18 +1868,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       await harness.ctx.sessionPersistence.updateMeta(sessionId, { pinnedMode: mode })
       return { pinnedMode: mode }
     },
-    listSessions: async () => {
-      const rows = await listSessions(dataHome)
-      // 会话列表行来自 SessionSummary，它不带模式策略；这些字段在会话头里，逐条补上。
-      return await Promise.all(rows.map(async (row) => {
-        const meta = await readSessionMeta(dataHome, row.id).catch(() => undefined)
-        return {
-          ...row,
-          ...(meta?.mode === undefined ? {} : { mode: meta.mode }),
-          ...(meta?.pinnedMode === undefined ? {} : { pinnedMode: meta.pinnedMode }),
-        }
-      }))
-    },
+    listSessions: () => listSessions(dataHome),
     listModes: async () => {
       const modes = await loadModes(dataHome)
       const harness = sessionHost.active
@@ -1925,8 +1931,13 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     },
     searchSessions: async (query, options) => await searchSessions(dataHome, query, options),
     switchSession: async (target) => {
-      const next = await sessionHost.switch(target)
-      return { sessionId: next.sessionId }
+      try {
+        const next = await sessionHost.switch(target)
+        return { sessionId: next.sessionId }
+      } catch (error) {
+        if (error instanceof SessionTargetError && error.reason === 'not-found') return undefined
+        throw error
+      }
     },
     switchMode: async (sessionId, mode, switchOptions) => {
       // 两阶段提交：staging harness 建好后才原子写 mode/pin 元数据，再激活并释放旧
@@ -1963,28 +1974,28 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       if (meta.pinnedMode !== undefined) return undefined
       return await judgeModeIntent(harness, dataHome, message, context)
     },
+    deleteSession: async (sessionId) => {
+      const opened = sessionHost.get(sessionId)
+      if (opened !== undefined && opened.agent.agent.phase !== 'idle') return 'busy'
+      await sessionHost.remove(sessionId)
+      try {
+        return await deleteSavedSession(sessionId) ? 'deleted' : 'not-found'
+      } catch (error) {
+        if (error instanceof SessionTargetError) return error.reason
+        if (error instanceof SessionWriteConflictError) return 'busy'
+        throw error
+      }
+    },
     clearSessions: async () => {
       // 先建好新的空会话，再释放旧 host 与删除旧记录；新会话不在待删列表里。
       const rows = await listSessions(dataHome)
       const fresh = await build({})
       const previous = sessionHost
       sessionHost = new SessionHost({ initial: fresh, create: async (target) => build(target) })
-      try {
-        await previous.dispose()
-      } catch {
-        // 旧 host 释放失败不阻止清理；文件仍在，下一次启动还能恢复。
-      }
+      await previous.dispose()
       let removed = 0
       for (const row of rows) {
-        if (row.id === fresh.sessionId) continue
-        // record 被删掉，它上面的 conversation 激活必须跟着结算（retire 事件）。
-        await capabilityDaemon.retireRecord(row.id, 'record-deleted')
-        try {
-          await unlink(join(dataHome, 'sessions', `${row.id}.jsonl`))
-          removed += 1
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-        }
+        if (await deleteSavedSession(row.id)) removed += 1
       }
       return { removed, sessionId: fresh.sessionId }
     },
@@ -2077,7 +2088,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       applyDefault: applyDeploymentDefault,
       update,
     }),
-    usage: () => usageOf(sessionHost.active.record.events(), dataHome, sessionHost.active.sessionId),
+    usage: (harness) => usageOf(harness.record.events(), dataHome, harness.sessionId),
     // 斜杠命令：清单给输入框的 `/` 菜单，展开在消息入口做一次（host-api 统一调）。
     // 两者都每次现读 `<home>/commands`：往里放一个 md 立刻生效，不用重启进程。
     commands: async () => ({ schemaVersion: 1, commands: await listCommandSummaries(dataHome) }),

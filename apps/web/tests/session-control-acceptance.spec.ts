@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startWebHost } from '@new-harness/web'
+import { createHarness } from '@new-harness/base'
 import { readSessionEvents } from '@new-harness/session-persistence-jsonl'
 import type { ChatRequest, LlmMessage, LlmProvider, StreamEvent } from '@new-harness/llm'
 import { withJudgeStub } from './judge-stub.ts'
@@ -253,6 +254,59 @@ function dataOf(event: { data: unknown }): any {
 
 // --- 用例 --------------------------------------------------------------------
 
+test('单删空闲会话：移除记录、复用已打开会话，过期的恢复请求不会重新建档', async () => {
+  const fx = fixture()
+  const host = await startWebHost({ cwd: fx.cwd, home: fx.home, port: 0 })
+  try {
+    const remove = (sessionId: string) => call(host.url, host.sessionId, 'POST', '/api/session/delete', { sessionId })
+    const current = async () => (await call(host.url, undefined, 'GET', '/api/session')).json.sessionId
+    const ids = async () => (await call(host.url, undefined, 'GET', '/api/sessions')).json.sessions.map(
+      (row: { id: string }) => row.id,
+    )
+    const target = (await call(host.url, undefined, 'POST', '/api/session', {})).json.sessionId
+    assert.equal(await current(), target)
+    const results = await Promise.all([remove(target), remove(target)])
+    assert.deepEqual(results.map((result) => result.status).sort(), [200, 404])
+    assert.deepEqual(results.find((result) => result.status === 200)?.json, { sessionId: target, deleted: true })
+    assert.equal(await current(), host.sessionId)
+    const stale = await call(host.url, undefined, 'POST', '/api/session', { sessionId: target })
+    assert.equal(stale.status, 404)
+    assert.deepEqual(await ids(), [host.sessionId])
+    assert.equal((await remove(host.sessionId)).status, 200)
+    const fresh = await current()
+    assert.ok(fresh && fresh !== host.sessionId)
+    assert.deepEqual(await ids(), [fresh])
+    assert.equal((await call(host.url, fresh, 'GET', '/api/turns')).status, 200)
+  } finally {
+    await host.close()
+    fx.cleanup()
+  }
+})
+
+test('单删只触及目标文件，不抢走其他宿主持有的写权', async () => {
+  const fx = fixture()
+  const host = await startWebHost({ cwd: fx.cwd, home: fx.home, port: 0 })
+  // 同一 home 的多个 Web 壳共享 hostd；独立 harness 才是另一个写者。
+  const other = await createHarness({ cwd: fx.cwd, home: fx.home })
+  try {
+    const remove = (sessionId: string) => call(host.url, undefined, 'POST', '/api/session/delete', { sessionId })
+    assert.equal((await remove('../outside')).status, 400)
+    const file = join(fx.home, 'sessions', `${other.sessionId}.jsonl`)
+    const lease = readFileSync(file + '.lease', 'utf8')
+    const saved = readFileSync(file, 'utf8')
+    assert.equal((await remove(other.sessionId)).status, 409)
+    assert.equal(readFileSync(file + '.lease', 'utf8'), lease)
+    assert.equal(readFileSync(file, 'utf8'), saved)
+    writeFileSync(join(fx.home, 'sessions', 'unreadable.jsonl'), 'broken record', 'utf8')
+    assert.equal((await remove('unreadable')).status, 200)
+    assert.equal((await remove('unreadable')).status, 404)
+  } finally {
+    await other.dispose()
+    await host.close()
+    fx.cleanup()
+  }
+})
+
 test('队列：运行中入队/列表/删除、chat 409、按序执行且 source=queue', { timeout: 60_000 }, async () => {
   const fx = fixture()
   const first = control()
@@ -274,6 +328,9 @@ test('队列：运行中入队/列表/删除、chat 409、按序执行且 source
     const chat = await openChat(host.url, sid, 'first')
     assert.equal(chat.response.status, 200)
     await waitFor('first model call', () => (script.requests.length >= 1 ? true : undefined))
+
+    const deletion = await call(host.url, sid, 'POST', '/api/session/delete', { sessionId: sid })
+    assert.equal(deletion.status, 409)
 
     // 运行中再开一轮：409，错误文本指向 queue / steer。
     const busy = await call(host.url, sid, 'POST', '/api/chat', { message: 'second' })

@@ -48,7 +48,8 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --profile coder
   - `approval { id, command, cwd }`——一条 shell 命令等待决定，用 `POST /api/approval { id, allow }` 回答；
   - `error { message }`——本轮失败；
   - `done { sessionId }`；
-- `GET /api/session`、`POST /api/session`——当前会话、它的模型选择（`selection`）与 Agent 模式 id（`mode`），以及新建或切换。`POST` 接受 `{ sessionId?, mode?, budget? }`；`mode` 只在**创建**会话时生效（已打开的会话换模式返回 `400`，因为核心没有运行时的 `setMode`）；
+- `GET /api/session` 返回选中的会话、模型选择与模式。`POST /api/session` 接受 `{ sessionId?, mode?, budget? }`。省略 `sessionId` 新建会话，指定 id 时只恢复已有会话，目标不存在返回 `404`。给已打开的会话指定不同模式返回 `400`。
+- `POST /api/session/delete` 传 `{ sessionId }` 删除一条空闲会话。会话不存在返回 `404`，运行中或被其他写者占用返回 `409`。删除当前会话时，宿主复用另一个已打开的会话，只有删到最后一条已打开的会话时才新建空会话。
 - `GET /api/modes`、`GET /api/modes/<id>`、`POST /api/modes`、`DELETE /api/modes/<id>`、`POST /api/modes/validate`——内置模式与 `<home>/modes/*.md`，接到 `@new-harness/mode`：列表行是 `{ id, description?, builtin }`，详情是 `{ mode, builtin, content }`（模式本体只带 id/描述/prompt/能力/组织，不带模型、工具名或拓扑），校验与创建收 `{ id, content }`，删除只删文件（没有文件的内置模式回 `deleted: false`，覆盖内置的文件删掉后回落到内置）；
 - `POST /api/session/model`，body `{ provider, model, reasoningEffort? }`——切换当前（或 `x-session-id` 指定的）会话的模型选择，写进会话头并从下一次模型请求生效；运行中允许切换，正在流式执行的请求保持原样；
 - `GET /api/profile`——profile 快照 `{ name, dir, bundles, rows, sessionRows, warnings }`：`bundles` 保持声明顺序，`rows`/`sessionRows` 是打过 bundle `compose`、按挂载顺序排列的行 id，`warnings` 合并 profile 解析与 compose 警告，也包含热重载失败记录。与 `/api/*` 同样需要鉴权；非 GET 返回 `405`；
@@ -59,7 +60,7 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --profile coder
 - `GET /api/status`、`GET /api/history`——宿主状态与投影后的轮次；`status.model`/`status.provider` 报告当前会话的模型选择（切换过之后不再是配置面默认值），`status.context` 在会话有估算时给出最近一步的上下文压力（`estimatedInputTokens`、`contextWindow?`、`ratio?`、`partial`）；
 - `GET /api/models`——`{ schemaVersion, default, primaryRoutes, selection, providers, llmWarnings }`。`selection` 是 active 会话当前的模型选择；每次请求都会向每个已挂载 provider 的端点刷新目录，`providers` 由刷新后的 `ctx.llm.listProviders()` 投影：`[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }], catalogError? }]`。`models` 是最近一次成功发现的目录（刷新成功前为空数组）；某个 provider 刷新失败只记成它的 `catalogError`，不影响其它 provider。`llmWarnings` 是 active 会话的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时为空数组），客户端据此列出已挂载 provider、配置状态与模型元数据；`default`/`primaryRoutes` 仍是宿主路由；
 - `GET /api/commands`——`{ schemaVersion: 1, commands: [{ name, description }] }`，给输入框的 `/` 菜单用：宿主每次请求都重读 `<home>/commands/*.md`，放进一个新文件下一次按键就能看到。只传名字与说明，模板正文由宿主在消息进轮时展开，`/api/chat`、`/api/session/queue`、`/api/session/steer` 拿到的都是展开后的正文；不认识的 `/xxx` 仍是普通消息；
-- `GET /api/usage`——active 会话的用量：总量与按模型（token + `<home>/pricing.json` 成本）；没有价格的模型计进 `unknownCalls`，不猜金额；会话有估算时 `context` 重复 `/api/status` 的上下文压力。用量只按模型汇总——按构成节点的行已随 preset 设计一起删除；
+- `GET /api/usage` 按模型报告 token 与成本。`x-session-id` 或 `?sessionId=` 指定已打开会话，省略时读宿主当前会话，指定未打开会话返回 `404`。模型缺少 `<home>/pricing.json` 定价时计入 `unknownCalls`，有上下文估算时附带 `context`。
 - `POST /api/session/queue`、`GET /api/session/queue`、`DELETE /api/session/queue/<id>`——运行中排队：入队、列出未执行消息、删除尚未执行的消息；当前轮结束后按序自动执行。队列只在宿主进程内，刷新页面后从 `/api/session/queue` 重新读，宿主重启即消失；
 - `POST /api/session/steer`，body `{ message }`——把消息注入正在运行的当前轮下一步，不新开一轮；没有运行中的轮时返回 `409`；
 - `POST /api/session/fork`，body `{ sessionId, atSeq? }`——按事件前缀分叉；`atSeq` 含切点、可落在开放轮次中间，省略时到最近的轮次边界；

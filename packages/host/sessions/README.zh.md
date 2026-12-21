@@ -39,7 +39,9 @@ await host.dispose()
 
 ## Understand the implementation
 
-`switch` 用 `opening` promise 串行化并发调用。目标会话已打开时只切换 active id；否则 await `create`、存入 map 并设为 active。create 失败时保留之前的 active。`switch` 目标上的 `mode` 仍是创建时的选择，不是热切换：对已打开的会话传不同模式会抛错。运行中换模式走 `switchMode(sessionId, mode)`：释放已打开的 harness，用同一个 sessionId 和新模式重新创建，会话数据继续，能力组织改变。目标模式就是当前模式时不重建 harness，但 `commit` 仍然要跑——pin 这类元数据是独立的事实，不能因为模式没变就丢掉。调用方负责保证当前没有在跑的一轮。`get(id)` 返回已打开会话但不改变 active。没有打开时 `active` 抛错。宿主不自己列会话或恢复；`sessionId` 如何映射到存储由宿主的工厂决定。
+`switch` 与 `remove` 共用一条串行队列。切换时复用已打开的 harness，或等 `create` 成功后激活。`remove(id)` 把目标移出会话表并等待释放。移除当前会话时先选用另一个已打开的 harness，如果只打开了这一条就先建空会话。创建失败时原会话仍然可用。调用方负责检查目标空闲并删除文件。
+
+对已打开的会话传入不同的模式时，`switch` 直接报错。`switchMode(sessionId, mode)` 先准备新的 harness，执行 `commit`，激活后再释放原实例。同模式时也会执行 `commit` 以保存 pin 等变更。`get(id)` 读取已打开的会话，保持当前选择。没有打开时 `active` 抛错。`sessionId` 如何映射到存储由宿主的工厂决定。
 
 ## Further Exploration
 
@@ -66,8 +68,6 @@ await host.dispose()
 - **只有一个 active id。** 可以同时打开多个 harness，但单 active API 只使用一个。
 - **切换不取消轮次。** 进行中的工作必须由调用方拒绝；API 的 `x-session-id` 头只选择 harness，不取消它的运行。
 - **没有会话元数据。** 列表属于持久化/API。
-- **不缓存。** 重新打开会新建 harness。
-- **失败不恢复。** create 失败后宿主为空。
 
 ## Dev Note
 

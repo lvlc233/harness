@@ -1085,8 +1085,11 @@ export interface ModeRouteResult {
     sessionId: string,
     args: Readonly<Record<string, string>>,
   ) => Promise<unknown | undefined>
-  /** 新建/切换会话；提供时启用 `POST /api/session`。 */
-  readonly switchSession?: (target: { sessionId?: string; mode?: string }) => Promise<{ sessionId: string }>
+  /** 新建/切换会话；指定 id 只恢复已有会话，目标不存在时返回 undefined。 */
+  readonly switchSession?: (target: {
+    sessionId?: string
+    mode?: string
+  }) => Promise<{ sessionId: string } | undefined>
   /**
    * 在已达成的同一会话上切换 Agent 模式；提供时启用 `POST /api/session/mode`。
    *
@@ -1135,6 +1138,13 @@ export interface ModeRouteResult {
    * 启动一个全新的空会话；返回删除数量与新会话 id。
    */
   readonly clearSessions?: () => Promise<{ removed: number; sessionId: string }>
+  /**
+   * 删除一个已保存的会话；提供时启用 `POST /api/session/delete`。
+   *
+   * 宿主先释放目标写者，再持租约删文件。当前会话空闲时也可删除。
+   */
+  readonly deleteSession?: (sessionId: string) => Promise<'deleted' | 'not-found' | 'invalid-id' | 'busy'>
+
   /**
    * 列出 Agent 模式；提供时启用 `GET /api/modes`。
    *
@@ -1217,8 +1227,8 @@ export interface ModeRouteResult {
    * 与 `GET /api/llm` 同形状的新快照。
    */
   readonly saveLlmConfig?: (update: LlmConfigUpdate) => Promise<LlmConfigPayload>
-  /** 会话用量；提供时启用 `GET /api/usage`。 */
-  readonly usage?: () => UsagePayload
+  /** 读取请求指定会话的用量；提供时启用 `GET /api/usage`。 */
+  readonly usage?: (harness: Harness) => UsagePayload
   /**
    * 斜杠命令清单；提供时启用 `GET /api/commands`。
    *
@@ -1424,17 +1434,18 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
    *
    * 单会话宿主（没有 `harnessFor`）只能服务当前会话：请求带的 id 必须与它一致，
    * 一致才返回，否则是 undefined（404）——这是身份核对，不拿当前会话冒充别人。
-   * @param request - 请求。
-   * @param url - 已解析 URL。
+   * @param sessionId - 会话 id；省略时取宿主当前会话。
    * @returns harness；指定了别的会话时为 undefined。
    */
-  const harnessForRequest = (request: IncomingMessage, url: URL): Harness | undefined => {
-    const sessionId = requestedSession(request, url)
+  const harnessForSession = (sessionId: string | undefined): Harness | undefined => {
     if (sessionId === undefined) return getHarness()
     if (options.harnessFor !== undefined) return options.harnessFor(sessionId)
     const current = getHarness()
     return current.sessionId === sessionId ? current : undefined
   }
+
+  const harnessForRequest = (request: IncomingMessage, url: URL): Harness | undefined =>
+    harnessForSession(requestedSession(request, url))
 
   const chat = async (request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> => {
     const harness = harnessForRequest(request, url)
@@ -1496,8 +1507,8 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     let decision: ModeDecisionData | undefined
     try {
       const locked = await withSessionLock(requestedId, async () => {
-        // 锁内重新解析：模式切换可能刚把会话替换成新 harness。
-        const current = harnessForRequest(request, url)
+        // 锁内重读原目标；判定期间即使删除或切换，也不能把消息送到别的会话。
+        const current = harnessForSession(requestedId)
         if (current === undefined) throw new Error('session not open')
         if (busySessions.has(current.sessionId)) {
           // 忙碌时不再只回 409：调用方应改用 queue（下一条消息）或 steer（当前轮下一步）。
@@ -1516,7 +1527,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           try {
             // 判成要换：换只在锁内、且此刻没有正在跑的回合。
             await options.switchMode(current.sessionId, verdict.mode, { pin: false })
-            target = harnessForRequest(request, url) ?? current
+            target = harnessForSession(requestedId) ?? current
           } catch (error) {
             // 判成但换不成：停在原方式照常开工，行里写换失败的真原因。
             failure = `换了做法但没成功（${error instanceof Error ? error.message : String(error)}）`
@@ -2481,7 +2492,12 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/usage' && options.usage !== undefined) {
-          json(response, 200, options.usage())
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          json(response, 200, options.usage(harness))
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/commands' && options.commands !== undefined) {
@@ -2621,7 +2637,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         }
         if (request.method === 'DELETE' && url.pathname === '/api/sessions' && options.clearSessions !== undefined) {
           // 清空是破坏性操作：有正在跑的一轮时拒绝，避免删掉正在写的记录。
-          if (busySessions.has(getHarness().sessionId)) {
+          if (busySessions.size > 0) {
             json(response, 409, { error: 'agent is busy; stop the current turn before clearing sessions' })
             return
           }
@@ -2847,14 +2863,20 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             json(response, 400, { error: error instanceof Error ? error.message : String(error) })
             return
           }
-          let switched: { sessionId: string }
+          let switched: { sessionId: string } | undefined
+          const switchSession = options.switchSession
           try {
-            switched = await options.switchSession({
+            const open = () => switchSession({
               ...(sessionId === undefined ? {} : { sessionId }),
               ...(mode === undefined ? {} : { mode }),
             })
+            switched = sessionId === undefined ? await open() : await withSessionLock(sessionId, open)
           } catch (error) {
             json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          if (switched === undefined) {
+            json(response, 404, { error: `session "${sessionId}" not found`, sessionId })
             return
           }
           if (budget === undefined) {
@@ -2870,6 +2892,47 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
               usage: getHarness().budgetUsage,
             })
           } catch (error) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/session/delete' && options.deleteSession !== undefined) {
+          let sessionId: unknown
+          try {
+            const parsed = JSON.parse((await bodyOf(request, maxBodyBytes)).trim()) as { sessionId?: unknown }
+            sessionId = parsed.sessionId
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          if (typeof sessionId !== 'string' || sessionId.trim() === '') {
+            json(response, 400, { error: 'sessionId must be a non-empty string' })
+            return
+          }
+          const deleteSession = options.deleteSession
+          try {
+            const result = await withSessionLock(sessionId, async () => {
+              if (busySessions.has(sessionId)) throw new SessionBusyError('agent is busy')
+              return await deleteSession(sessionId)
+            })
+            if (result === 'invalid-id') {
+              json(response, 400, { error: 'invalid session id', sessionId })
+              return
+            }
+            if (result === 'busy') {
+              json(response, 409, { error: 'session has an active writer', sessionId })
+              return
+            }
+            if (result === 'not-found') {
+              json(response, 404, { error: `session "${sessionId}" not found`, sessionId })
+              return
+            }
+            json(response, 200, { sessionId, deleted: true })
+          } catch (error) {
+            if (error instanceof SessionBusyError) {
+              json(response, 409, { error: error.message, sessionId })
+              return
+            }
             json(response, 500, { error: error instanceof Error ? error.message : String(error) })
           }
           return

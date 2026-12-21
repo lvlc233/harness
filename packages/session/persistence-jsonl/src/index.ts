@@ -64,6 +64,24 @@ function newSessionId(): string {
   return `session-${time}-${random}`
 }
 
+/** 调用方提供的会话 id 非法，或要求恢复的会话不存在。 */
+export class SessionTargetError extends Error {
+  /** 目标错误的类别。 */
+  readonly reason: 'invalid-id' | 'not-found'
+
+  /**
+   * @param reason - 目标错误的类别。
+   * @param sessionId - 调用方提供的会话 id。
+   */
+  constructor(reason: 'invalid-id' | 'not-found', sessionId: string) {
+    super(reason === 'invalid-id'
+      ? `invalid session id "${sessionId}"`
+      : `session "${sessionId}" does not exist; resume requires an existing session`)
+    this.name = 'SessionTargetError'
+    this.reason = reason
+  }
+}
+
 /**
  * 校验会话 id；非法 id 直接拒绝。
  * @param sessionId - 调用方给的会话 id。
@@ -71,7 +89,7 @@ function newSessionId(): string {
  */
 function assertSessionId(sessionId: string): string {
   if (!/^[a-zA-Z0-9._-]+$/.test(sessionId) || sessionId.includes('..')) {
-    throw new Error(`invalid session id "${sessionId}"`)
+    throw new SessionTargetError('invalid-id', sessionId)
   }
   return sessionId
 }
@@ -298,6 +316,10 @@ export interface SessionSummary {
   readonly model?: string
   /** 会话级推理力度；只在用户显式选择后出现。 */
   readonly reasoningEffort?: string
+  /** 会话当前的 Agent 模式 id。 */
+  readonly mode?: string
+  /** 用户固定的 Agent 模式 id；未固定时省略。 */
+  readonly pinnedMode?: string
   /** 父会话 id；subagent 子会话使用。 */
   readonly parent?: string
   /** 第一条 user 消息的单行预览；没有或读不出时省略。 */
@@ -306,7 +328,7 @@ export interface SessionSummary {
    * 读取或校验失败的原因。
    *
    * 文件仍在列表里（它是磁盘上的一个会话），但读不出 header 时不能拿默认值
-   * 冒充正常会话：这一行的 `error` 说明为什么没有标题、模型与计划状态。
+   * 冒充正常会话：这一行的 `error` 说明为什么没有标题、模型与模式信息。
    */
   readonly error?: string
 }
@@ -327,7 +349,7 @@ function previewOf(text: string, max = 80): string {
  *
  * 只读文件，不创建 context、不恢复 record。读不出的会话（坏 JSONL、非当前
  * 格式版本）仍然列出来——它是磁盘上的一个文件——但带 `error`，且不填从会话头
- * 推导的标题、模型与计划字段；不把读失败当成一个正常的空会话。
+ * 推导的标题、模型与模式字段；不把读失败当成一个正常的空会话。
  * @param home - harness home。
  * @returns 会话摘要数组。
  */
@@ -367,6 +389,8 @@ export async function listSessions(home: string): Promise<readonly SessionSummar
       ...(meta?.provider === undefined ? {} : { provider: meta.provider }),
       ...(meta?.model === undefined ? {} : { model: meta.model }),
       ...(meta?.reasoningEffort === undefined ? {} : { reasoningEffort: meta.reasoningEffort }),
+      ...(meta?.mode === undefined ? {} : { mode: meta.mode }),
+      ...(meta?.pinnedMode === undefined ? {} : { pinnedMode: meta.pinnedMode }),
       ...(meta?.parent === undefined ? {} : { parent: meta.parent }),
       ...(error === undefined ? {} : { error }),
       ...(preview === undefined ? {} : { preview }),
@@ -571,6 +595,35 @@ async function releaseLease(lease: string): Promise<void> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
     throw new Error(`session writer lease release failed: ${lease}`, { cause: error })
+  }
+}
+
+/**
+ * 在持有写租约时删除单个会话文件。无需恢复 record，损坏的日志也可以删除。
+ * @param home - harness home。
+ * @param sessionId - 要删除的会话 id。
+ * @returns 文件存在并成功删除时为 true；文件不存在时为 false。
+ */
+export async function deleteSessionFile(home: string, sessionId: string): Promise<boolean> {
+  const file = sessionFile(home, assertSessionId(sessionId))
+  const lease = leasePathOf(file)
+  if (writers.has(writerKey(home, sessionId))) {
+    throw new SessionWriteConflictError(sessionId, home, process.pid, 'the session is still open in this process')
+  }
+  try {
+    await acquireLease(sessionId, home, lease)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+  try {
+    await unlink(file)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  } finally {
+    await releaseLease(lease)
   }
 }
 
@@ -835,7 +888,7 @@ export class SessionPersistence extends SessionPersistenceService {
     }
     if (header === undefined) {
       if (options.mustExist === true) {
-        throw new Error(`session "${id}" does not exist; resume requires an existing session`)
+        throw new SessionTargetError('not-found', id)
       }
       created = true
       header = {

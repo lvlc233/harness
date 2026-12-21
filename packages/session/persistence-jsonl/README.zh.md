@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/session-persistence-jsonl` 提供 `ctx.sessionPersistence`。它是 record 的提交端口：每条 event 先写进 `<home>/sessions/<sessionId>.jsonl`，写成功才进入内存日志，所以不存在「已提交但没落盘」的状态。它用 `ctx.records.restore()` 从文件恢复 record，查找最近会话，并仲裁会话文件的写权——一个文件同一时刻只有一个写者（生命周期租约），第二个写者当场失败，要接同一个会话必须显式交接。第一行是 header；会话元数据（标题、createdAt、provider/model/reasoningEffort、Agent 模式 id `mode`、父会话 `parent`、可选的 token 预算 `budget`）也写在 header。之后一行一个 event。恢复时忽略文件末尾写了一半的行。`readSessionEvents(home, id)` 只读事件而不打开会话；`forkSession(home, id, { atSeq? })` 把前缀复制成新会话（连模型选择、模式与 token 预算一起复制），默认切在最后一个 `turn/end`。
+`@new-harness/session-persistence-jsonl` 提供 `ctx.sessionPersistence`。它是 record 的提交端口：每条 event 先写进 `<home>/sessions/<sessionId>.jsonl`，写成功才进入内存日志，所以不存在「已提交但没落盘」的状态。它用 `ctx.records.restore()` 从文件恢复 record，查找最近会话，并仲裁会话文件的写权——一个文件同一时刻只有一个写者（生命周期租约），第二个写者当场失败，要接同一个会话必须显式交接。第一行是 header；会话元数据（标题、createdAt、provider/model/reasoningEffort、Agent 模式 id `mode`、用户固定的模式 `pinnedMode`、父会话 `parent`、可选的 token 预算 `budget`）也写在 header。之后一行一个 event。打开时原子移除末尾半行。`readSessionEvents(home, id)` 只读事件而不打开会话；`forkSession(home, id, { atSeq? })` 把前缀复制成新会话（连模型选择、模式与 token 预算一起复制），默认切在最后一个 `turn/end`。
 
 ## Table of Contents
 
@@ -50,9 +50,11 @@ restored.record.deriveMessages()
 
 **写权**：`open()` 取会话文件的生命周期租约（`<id>.jsonl.lease` 写持有者 pid），并登记进进程内归属表。本进程另一个实例 `open()` 同一个 id 直接抛 `SessionWriteConflictError`；另一个进程在持有者活着时同样被拒，持有者已退出才接管。要接同一个已打开的会话必须显式交接：`open(id, { takeOver: 上一个持有者 })` 或 `handOver(id, to)`。交接排在串行链上，排空后把 record 实例连同已提交的日志与 seq 交给新持有者，只改绑 store 与提交端口——新持有者从当前长度接着编号，不会出现两份各自编号的日志。`handOver` 之后旧实例不再写这个会话：`updateMeta` / `setTitle` 对它报错。
 
-本包还导出 `listSessions(home)`：不创建 context，直接读会话文件，返回 `{ id, updatedAt, title?, preview?, provider?, model?, reasoningEffort?, parent?, error? }`，`preview` 是第一条 user 消息压成的一行，`provider`/`model`/`reasoningEffort` 是会话当前的模型选择。读不出的文件（坏 JSONL、非当前格式版本）仍出现在列表里，但带 `error` 且没有从 header 推导的字段——不会显示成一个正常的空会话。`setTitle(id, title)` 把标题合并进 header。CLI 的 `sessions` 命令用这份列表。
+本包导出的 `listSessions(home)` 无需创建 context，每个会话文件只读一次。返回的每行包含 `{ id, updatedAt, title?, preview?, provider?, model?, reasoningEffort?, mode?, pinnedMode?, parent?, error? }`。`preview` 是首条用户消息的单行预览。`provider`、`model` 和 `reasoningEffort` 表示当前模型选择，`mode` 表示当前 Agent 模式，`pinnedMode` 只在用户固定模式时出现。文件读取失败（如 JSONL 损坏或格式版本不符）时保留该行，写明 `error`，省略预览和从会话头读取的字段。`setTitle(id, title)` 把标题合并进会话头。CLI 的 `sessions` 命令使用这份列表。
 
 `forkSession(home, id, options)` 复制一段事件前缀到新会话（返回新 id）。`options.atSeq` 是**含切点**的事件 seq，允许落在开放轮次中间，不存在的事件抛 `RangeError`；省略 `atSeq` 时复制到最后一个 `turn/end`（之后的尾部事件不复制）。子会话 header 在写文件时就记好继承标记 `meta: { forkedFrom: 源 recordId, inheritedEventCount: 前缀长度 }`；不追加任何合成事件。`forkSession` 不打开或激活子会话，也不改源文件。
+
+`deleteSessionFile(home, id)` 取得同一份写租约后直接删除文件，无需读取内容，损坏的日志也能删除。调用前须释放已打开的写者。写权冲突抛出 `SessionWriteConflictError`，文件不存在返回 `false`。`SessionTargetError.reason` 区分非法 id（`invalid-id`）和指定恢复时不存在的目标（`not-found`）。
 
 ## Understand the implementation
 
@@ -95,7 +97,7 @@ restored.record.deriveMessages()
 ## Known Limitations
 
 - **一个文件一条 record。** 没有压缩、索引或多 record 打包。
-- **崩溃可能留下最后半行。** 下次读取忽略那一行；已提交的行完整。
+- **崩溃可能留下最后半行。** 重新打开时原子移除这行，修复失败则打开失败。
 - **header 不携带历史状态。** 恢复出的 record 只看到文件里的事件；header 只放格式版本、record id、fork 元信息与会话元数据。
 - **只有一个格式版本，不做迁移。** `SESSION_FORMAT_VERSION` 是 `3`：历史由替换事件（`compaction/prune`、`compaction/checkpoint`）折叠派生。读到其它版本直接报 `session format version N; this build reads version 3 and does not migrate`，所以升级到本构建等于开新会话。没有旁路元数据文件：标题与其它 meta 字段都在 header 里。
 - **一个文件同一时刻只有一个写者。** 第二个写者当场失败；要接同一个会话必须显式交接。租约删不掉时该会话在本进程里会一直打不开（归属表项留着），`releaseFailures` 记着。

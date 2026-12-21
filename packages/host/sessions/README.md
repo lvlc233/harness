@@ -39,7 +39,9 @@ await host.dispose()
 
 ## Understand the implementation
 
-`switch` serializes concurrent calls through an `opening` promise. If the target session is already open it only changes the active id; otherwise it awaits `create`, stores the harness, and marks it active. A failed create keeps the previous active harness. A target's `mode` on `switch` is a creation choice, not a hot switch: asking an already-open session for a different mode through `switch` throws. Runtime mode changes go through `switchMode(sessionId, mode)`: it disposes the open harness and recreates it with the same session id and the new mode, so the session's data continues while the capability organization changes. When the target mode is the mode the session already has, no harness is recreated, but the `commit` callback still runs — metadata such as a pin is its own fact and must not be dropped just because the mode did not change. The caller must ensure no turn is running. `get(id)` returns an open harness without changing active. `active` throws when nothing is open. The host never lists or resumes sessions itself; the host-specific factory decides how `sessionId` maps to storage.
+`switch` and `remove` run in the same queue. Switching reuses an open harness or awaits `create` before making the result active. `remove(id)` takes the harness out of the table and awaits disposal. Removing the active one first selects another open harness or creates a fresh session if it was the only one open. A failed creation leaves the previous harness active. The caller checks that the target is idle and handles file deletion.
+
+`switch` rejects a different mode for an open session. `switchMode(sessionId, mode)` prepares the replacement, runs `commit` before activation and then disposes the previous harness. With an unchanged mode it still runs `commit` to persist changes such as a pin. `get(id)` reads an open harness without changing the selection. `active` throws when nothing is open. The host-specific factory maps `sessionId` to storage.
 
 ## Further Exploration
 
@@ -66,8 +68,6 @@ Switching changes the system prompt and history, so the prefix changes.
 - **One active id.** Many harnesses can be open; only one is `active` for the single-active API.
 - **Switching does not cancel turns.** In-flight work must be rejected by the caller; the API's `x-session-id` header selects the harness but does not cancel its runs.
 - **No session metadata.** Listing belongs to persistence/API.
-- **No cache.** Reopening a session builds a fresh harness.
-- **No failure recovery.** A failed create leaves the host empty.
 
 ## Dev Note
 

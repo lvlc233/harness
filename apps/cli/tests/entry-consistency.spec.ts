@@ -177,7 +177,7 @@ test('5) 三个入口函数就是 resolveHarnessOptions 的薄壳（逐字比较
     web,
     resolveHarnessOptions({
       profile,
-      explicit: { cwd: CWD, sessionId: 's-2', home: HOME },
+      explicit: { cwd: CWD, sessionId: 's-2', resume: true, home: HOME },
     }),
   )
 })

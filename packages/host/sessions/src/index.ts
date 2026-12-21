@@ -97,6 +97,36 @@ export class SessionHost {
   }
 
   /**
+   * 切换与移除共用一条队列，避免同时移除的两个会话互相接任。
+   * @param task - 变更会话表的操作。
+   * @returns 该操作自己的结果或错误。
+   */
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(task, task)
+    this.queue = run
+    return run
+  }
+
+  /**
+   * 移除会话并释放写者。移除当前会话时复用其它已打开会话，只剩它时先建空会话。
+   * @param sessionId - 要移除的会话 id。
+   * @returns 表里原先有它时为 true；没有时为 false。
+   */
+  async remove(sessionId: string): Promise<boolean> {
+    return await this.enqueue(async () => {
+      const harness = this.sessions.get(sessionId)
+      if (harness === undefined) return false
+      if (this.activeId === sessionId) {
+        const other = [...this.sessions.keys()].find((id) => id !== sessionId)
+        await this.switchNow(other)
+      }
+      this.sessions.delete(sessionId)
+      await harness.dispose()
+      return true
+    })
+  }
+
+  /**
    * 切换到指定会话；已打开则直接复用，否则创建。
    * @param target - 目标会话 id；缺省新建。
    * @returns 新的 active harness。
@@ -104,9 +134,7 @@ export class SessionHost {
   async switch(target?: string | SessionTarget): Promise<Harness> {
     // 不同 target 不能合并：两个标签页同时切换不同会话时，后来者必须拿到
     // 自己请求的 harness，不能静默复用前一个 opening。
-    const run = this.queue.then(async () => await this.switchNow(target))
-    this.queue = run.catch(() => undefined)
-    return await run
+    return await this.enqueue(() => this.switchNow(target))
   }
 
   /**
