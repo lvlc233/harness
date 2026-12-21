@@ -48,8 +48,8 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --profile coder
   - `approval { id, command, cwd }`——一条 shell 命令等待决定，用 `POST /api/approval { id, allow }` 回答；
   - `error { message }`——本轮失败；
   - `done { sessionId }`；
-- `GET /api/session` 返回选中的会话、模型选择与模式。`POST /api/session` 接受 `{ sessionId?, mode?, budget? }`。省略 `sessionId` 新建会话，指定 id 时只恢复已有会话，目标不存在返回 `404`。给已打开的会话指定不同模式返回 `400`。
-- `POST /api/session/delete` 传 `{ sessionId }` 删除一条空闲会话。会话不存在返回 `404`，运行中或被其他写者占用返回 `409`。删除当前会话时，宿主复用另一个已打开的会话，只有删到最后一条已打开的会话时才新建空会话。
+- `GET /api/session` 返回选中的会话、模型选择与模式。`POST /api/session` 接受 `{ sessionId?, mode?, budget?, workspace? }`。省略 `sessionId` 新建会话，指定 id 时只恢复已有会话，目标不存在返回 `404`。给已打开的会话指定不同模式返回 `400`。
+- `POST /api/session/delete` 传 `{ sessionId }` 删除一条空闲会话和它的隔离工作区。会话不存在返回 `404`，运行中或被其他写者占用返回 `409`。删除当前会话时，宿主复用另一个已打开的会话，只有删到最后一条已打开的会话时才新建空会话。
 - `GET /api/modes`、`GET /api/modes/<id>`、`POST /api/modes`、`DELETE /api/modes/<id>`、`POST /api/modes/validate`——内置模式与 `<home>/modes/*.md`，接到 `@new-harness/mode`：列表行是 `{ id, description?, builtin }`，详情是 `{ mode, builtin, content }`（模式本体只带 id/描述/prompt/能力/组织，不带模型、工具名或拓扑），校验与创建收 `{ id, content }`，删除只删文件（没有文件的内置模式回 `deleted: false`，覆盖内置的文件删掉后回落到内置）；
 - `POST /api/session/model`，body `{ provider, model, reasoningEffort? }`——切换当前（或 `x-session-id` 指定的）会话的模型选择，写进会话头并从下一次模型请求生效；运行中允许切换，正在流式执行的请求保持原样；
 - `GET /api/profile`——profile 快照 `{ name, dir, bundles, rows, sessionRows, warnings }`：`bundles` 保持声明顺序，`rows`/`sessionRows` 是打过 bundle `compose`、按挂载顺序排列的行 id，`warnings` 合并 profile 解析与 compose 警告，也包含热重载失败记录。与 `/api/*` 同样需要鉴权；非 GET 返回 `405`；

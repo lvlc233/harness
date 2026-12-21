@@ -1089,6 +1089,8 @@ export interface ModeRouteResult {
   readonly switchSession?: (target: {
     sessionId?: string
     mode?: string
+    /** 仅新建：`isolated` 让宿主为新会话准备独立工作区副本。 */
+    workspace?: 'isolated'
   }) => Promise<{ sessionId: string } | undefined>
   /**
    * 在已达成的同一会话上切换 Agent 模式；提供时启用 `POST /api/session/mode`。
@@ -2838,11 +2840,12 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           }
           let sessionId: string | undefined
           let mode: string | undefined
+          let workspace: 'isolated' | undefined
           let budget: SessionBudget | null | undefined
           try {
             const text = (await bodyOf(request, maxBodyBytes)).trim()
             if (text.length > 0) {
-              const parsed = JSON.parse(text) as { sessionId?: unknown; mode?: unknown; budget?: unknown }
+              const parsed = JSON.parse(text) as { sessionId?: unknown; mode?: unknown; budget?: unknown; workspace?: unknown }
               if (parsed.sessionId !== undefined && typeof parsed.sessionId !== 'string') {
                 json(response, 400, { error: 'sessionId must be a string' })
                 return
@@ -2851,6 +2854,17 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
               if (parsed.mode !== undefined && (typeof parsed.mode !== 'string' || parsed.mode.trim() === '')) {
                 json(response, 400, { error: 'mode must be a non-empty string' })
                 return
+              }
+              if (parsed.workspace !== undefined) {
+                if (parsed.workspace !== 'isolated') {
+                  json(response, 400, { error: 'workspace only accepts "isolated"' })
+                  return
+                }
+                if (parsed.sessionId !== undefined) {
+                  json(response, 400, { error: 'workspace applies to new sessions only' })
+                  return
+                }
+                workspace = 'isolated'
               }
               if (parsed.budget !== undefined) {
                 // 切换前先校验预算：坏预算不能先把会话切走再报错。
@@ -2869,6 +2883,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             const open = () => switchSession({
               ...(sessionId === undefined ? {} : { sessionId }),
               ...(mode === undefined ? {} : { mode }),
+              ...(workspace === undefined ? {} : { workspace }),
             })
             switched = sessionId === undefined ? await open() : await withSessionLock(sessionId, open)
           } catch (error) {

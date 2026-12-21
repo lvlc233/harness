@@ -38,7 +38,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 路由：
 
 - `GET /api/session` → `{ sessionId, home, selection, mode }`（会话有 token 预算时额外带 `budget` 与 `usage`）；`selection` 是该会话当前的 `{ provider, model, reasoningEffort? }`，`mode` 是会话的 Agent 模式 id；
-- 提供 `switchSession` 时，`POST /api/session` 接受 `{ sessionId?, mode?, budget? }`。省略 `sessionId` 新建，指定 id 时只恢复已有会话，目标不存在返回 `404`。空 `mode` 或给已打开的会话指定不同模式返回 `400`。`budget` 在切换前校验，通过 `Harness.setBudget()` 写入。响应包含会话 id，指定预算时附带 `budget` 和 `usage`。
+- 提供 `switchSession` 时，`POST /api/session` 接受 `{ sessionId?, mode?, budget?, workspace? }`。省略 `sessionId` 新建，指定 id 时只恢复已有会话，目标不存在返回 `404`。空 `mode` 或给已打开的会话指定不同模式返回 `400`。`budget` 在切换前校验，通过 `Harness.setBudget()` 写入。响应包含会话 id，指定预算时附带 `budget` 和 `usage`。
 - `POST /api/session/delete` 传 `{ sessionId }`。`deleteSession` 成功删除空闲会话时返回 `{ sessionId, deleted: true }`，可删除当前会话。非法 id 返回 `400`，目标不存在返回 `404`，正在运行或写权冲突返回 `409`，存储或清理失败返回 `500`。
 - `GET /api/modes` → `{ modes: [{ id, description?, builtin }] }`（提供 `listModes` 时）。列表行只给 id、描述与「是否被同名文件覆盖」，能力/组织在详情路由里；
 - `GET /api/modes/<id>` → `{ mode, builtin, content }`（提供 `readMode` 时）：`mode` 是模式本体（`id`、可选 `description`/`prompt`、`capabilities`、`organization`；不含模型、工具名或拓扑），`builtin` 表示是否有同名文件覆盖内置模式，`content` 是文件原文（内置模式没有文件时是规范化文本）。未知 id `404`，文件坏掉 `500`；

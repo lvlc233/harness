@@ -1,0 +1,11 @@
+{
+  "name": "task-board",
+  "version": "0.1.0",
+  "entry": "index.mjs",
+  "description": "给当前 Harness 注册一个可上屏的任务工作台状态，让 Agent 按任务把它投影成插件界面。",
+  "dependencies": {},
+  "permissions": {
+    "tools": [],
+    "services": []
+  }
+}

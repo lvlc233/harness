@@ -1,0 +1,16 @@
+{
+  "name": "@local/task-board",
+  "version": "1.0.0",
+  "private": true,
+  "description": "任务工作台：把当前会话的任务、作业与子代理收进一个可被 Agent 投影的界面。",
+  "newHarness": {
+    "client": {
+      "platform": "web",
+      "rows": [
+        { "id": "task-board", "slot": "stage", "title": "任务工作台" }
+      ],
+      "styles": ["styles.css"],
+      "external": ["react"]
+    }
+  }
+}

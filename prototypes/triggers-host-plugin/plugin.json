@@ -1,0 +1,11 @@
+{
+  "name": "triggers",
+  "version": "0.1.0",
+  "entry": "index.mjs",
+  "description": "事件触发：轮询文件 mtime/size，变化后向创建它的会话投递一条 prompt 唤醒 Agent。",
+  "dependencies": {},
+  "permissions": {
+    "tools": ["trigger_create", "trigger_list", "trigger_cancel"],
+    "services": []
+  }
+}

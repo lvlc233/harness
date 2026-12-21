@@ -9,13 +9,14 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { watch } from 'node:fs'
 import type { FSWatcher } from 'node:fs'
-import { lstat, readdir, readFile, realpath, stat, unlink } from 'node:fs/promises'
+import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { DEFAULT_ROUTE, assembleHarnessOptions, createHarness } from '@new-harness/base'
 import type { Harness, HarnessOptions } from '@new-harness/base'
@@ -1467,12 +1468,48 @@ async function judgeModeIntent(
  * @param options - 端口、目录、模型与会话选项。
  * @returns 地址与关闭函数。
  */
+/** 隔离工作区副本跳过的顶层目录：依赖、历史与运行数据不复制。 */
+const ISOLATED_WORKSPACE_EXCLUDES = new Set([
+  'node_modules',
+  '.git',
+  '.harness',
+  '.harness.candidates',
+  '.local',
+  'tmp',
+  'dist',
+  'vendor',
+  'review-log',
+  '.codex',
+  '.workbuddy',
+])
+
+/**
+ * 把主工作区复制成会话专用副本。
+ * @param source - 主工作区根。
+ * @param target - 副本目录；不存在时创建。
+ */
+async function copyIsolatedWorkspace(source: string, target: string): Promise<void> {
+  await cp(source, target, {
+    recursive: true,
+    filter: (path) => {
+      if (path === source) return true
+      const rel = relative(source, path)
+      if (rel === '') return true
+      return !rel.split(sep).some((part) => ISOLATED_WORKSPACE_EXCLUDES.has(part))
+    },
+  })
+}
+
 export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
   const cwd = options.cwd ?? process.cwd()
   // `--home` 是 base home；运行时数据根按 profile 名映射。
   const baseHome = options.home ?? resolveHarnessHome(process.env, cwd)
   const profileName = options.profile ?? DEFAULT_PROFILE_NAME
   const dataHome = profileDataHome(baseHome, profileName)
+  // 隔离工作区：临时副本放在系统临时目录（不能放在工作区里面，cp 会拒绝复制进自己的子目录）；
+  // 进程内记住 sessionId → 目录，删除会话时一起清。
+  const isolatedRoot = join(tmpdir(), 'new-harness-isolated', `${process.pid}-${randomBytes(3).toString('hex')}`)
+  const isolatedWorkspaces = new Map<string, string>()
   // 宿主身份：对外公开自己的地址，供壳在连接/SSE 断开后重新发现（discovery 的在线入口）。
   const startedAt = Date.now()
   let publicUrl = ''
@@ -1604,10 +1641,25 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     },
   }
   const build = async (
-    target: { sessionId?: string; mode?: string; deferModeMeta?: boolean; takeOverFrom?: Harness },
+    target: {
+      sessionId?: string
+      mode?: string
+      deferModeMeta?: boolean
+      takeOverFrom?: Harness
+      workspace?: 'isolated'
+    },
     source: HarnessOptions = baseOptions,
   ): Promise<Harness> => {
     let sessionId: string | undefined
+    let isolatedDir: string | undefined
+    let effectiveCwd = cwd
+    if (target.workspace === 'isolated') {
+      if (target.sessionId !== undefined) throw new Error('workspace applies to new sessions only')
+      isolatedDir = join(isolatedRoot, `iso-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`)
+      await mkdir(isolatedRoot, { recursive: true })
+      await copyIsolatedWorkspace(cwd, isolatedDir)
+      effectiveCwd = isolatedDir
+    }
     const approve = options.approve
       ?? (options.yes === true
         ? async () => true
@@ -1631,16 +1683,27 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     const sourceRoute = source.route === undefined && deploymentDefault !== undefined && !sessionOwnsModel
       ? { ...source, route: deploymentDefault }
       : source
-    const harnessOptions = webHarnessOptions(resolvedProfile, sourceRoute, target, { cwd, home: dataHome })
-    const harness = await createHarness({
-      ...harnessOptions,
-      systemPrompt: [harnessOptions.systemPrompt, SELF_ITERATION_CONTEXT]
-        .filter((part): part is string => typeof part === 'string' && part !== '')
-        .join('\n\n'),
-      approve,
-      ...(target.deferModeMeta === true ? { deferModeMeta: true } : {}),
-      ...(target.takeOverFrom === undefined ? {} : { takeOverFrom: target.takeOverFrom }),
-    })
+    const harnessOptions = webHarnessOptions(resolvedProfile, sourceRoute, target, { cwd: effectiveCwd, home: dataHome })
+    let harness: Harness
+    try {
+      harness = await createHarness({
+        ...harnessOptions,
+        systemPrompt: [harnessOptions.systemPrompt, SELF_ITERATION_CONTEXT]
+          .filter((part): part is string => typeof part === 'string' && part !== '')
+          .join('\n\n'),
+        approve,
+        ...(target.deferModeMeta === true ? { deferModeMeta: true } : {}),
+        ...(target.takeOverFrom === undefined ? {} : { takeOverFrom: target.takeOverFrom }),
+      })
+    } catch (error) {
+      if (isolatedDir !== undefined) {
+        await rm(isolatedDir, { recursive: true, force: true }).catch((cleanupError: unknown) => {
+          process.stderr.write(`isolated workspace cleanup failed for ${isolatedDir}: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}\n`)
+        })
+      }
+      throw error
+    }
+    if (isolatedDir !== undefined) isolatedWorkspaces.set(harness.sessionId, isolatedDir)
     for (const warning of harness.composeWarnings) process.stderr.write(`profile: ${warning}\n`)
     // 模型可发起的动作通道：目录由能力清单现读、进系统提示词；正文里的
     // `<action>` 块由 loop 拆出来交给它执行并留痕。
@@ -1662,6 +1725,8 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     sessionId = harness.sessionId
     return harness
   }
+  // 上一次进程留下的隔离副本没有会话再引用（cwd 不落会话头），启动时清掉。
+  await rm(isolatedRoot, { recursive: true, force: true })
   const initial: Harness = await build({}, baseOptions)
   let profileStatus: ProfileStatus = await readProfileStatus(resolvedProfile)
   let sessionHost = new SessionHost({
@@ -1825,7 +1890,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     return query !== undefined && auth.check(`Bearer ${query}`)
   }
   /**
-   * 写者释放后移除会话，单删和清空共用同一条文件删除与激活清理路径。
+   * 写者释放后移除会话，单删和清空共用同一条持久化、激活与工作区清理路径。
    * @param sessionId - 会话 id。
    * @returns 是否删掉了会话文件。
    */
@@ -1833,6 +1898,11 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     if (!await deleteSessionFile(dataHome, sessionId)) return false
     try {
       await capabilityDaemon.retireRecord(sessionId, 'record-deleted')
+      const isolated = isolatedWorkspaces.get(sessionId)
+      if (isolated !== undefined) {
+        await rm(isolated, { recursive: true, force: true })
+        isolatedWorkspaces.delete(sessionId)
+      }
     } catch (error) {
       throw new Error(`session "${sessionId}" deleted but cleanup failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
     }
@@ -2702,7 +2772,109 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
   }
 
   const uiPlugins = join(dataHome, UI_PLUGINS_DIRNAME)
+  const uiPluginCandidates = join(dataHome, 'ui-plugin-candidates')
   const uiPluginEvents = createUiPluginEvents(uiPlugins)
+
+  /**
+   * UI 插件工坊的 id：只允许小写字母、数字与短横，避免目录逃逸。
+   * @param value - 请求里的 id。
+   * @returns 合法 id。
+   */
+  const workshopIdOf = (value: unknown): string => {
+    if (typeof value !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(value)) {
+      throw new Error('id must match /^[a-z0-9][a-z0-9-]{0,63}$/')
+    }
+    return value
+  }
+
+  /**
+   * 读一个 UI 插件目录的卡片信息；清单坏了直接报错，不伪装成没有插件。
+   * @param dir - 插件目录。
+   * @param fallbackId - 目录名。
+   * @returns 工坊列表行。
+   */
+  const uiPluginCardOf = async (
+    dir: string,
+    fallbackId: string,
+  ): Promise<{ id: string; title: string; description: string; dir: string }> => {
+    const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8')) as {
+      name?: unknown
+      description?: unknown
+      newHarness?: { client?: { rows?: Array<{ title?: unknown }> } }
+    }
+    const id = typeof manifest.name === 'string' && manifest.name !== '' ? manifest.name : fallbackId
+    const rows = manifest.newHarness?.client?.rows
+    const title = Array.isArray(rows) && typeof rows[0]?.title === 'string' ? rows[0].title : id
+    return {
+      id,
+      title,
+      description: typeof manifest.description === 'string' ? manifest.description : '',
+      dir: fallbackId,
+    }
+  }
+
+  /**
+   * 写一个候选 UI 插件（清单 + 一个自包含的卡片表面）。
+   * @param dir - 候选目录。
+   * @param id - 插件行 id。
+   * @param title - 标题。
+   * @param description - 一句说明。
+   * @param body - 正文。
+   */
+  const writeForgeCandidate = async (
+    dir: string,
+    id: string,
+    title: string,
+    description: string,
+    body: string,
+  ): Promise<void> => {
+    const manifest = {
+      name: `@local/${id}`,
+      version: '1.0.0',
+      private: true,
+      description,
+      newHarness: {
+        client: {
+          platform: 'web',
+          rows: [{ id, slot: 'stage', title }],
+          external: ['react'],
+        },
+      },
+    }
+    const client = `// 由插件工坊生成的 UI 插件：一个自包含的卡片表面。
+const TITLE = ${JSON.stringify(title)}
+const DESCRIPTION = ${JSON.stringify(description)}
+const BODY = ${JSON.stringify(body)}
+
+export default function apply(api) {
+  const { h } = api
+  const page = () => h(
+    'article',
+    {
+      style: {
+        maxWidth: '720px',
+        margin: '48px auto',
+        padding: '32px 36px',
+        background: '#fbfaf7',
+        border: '1px solid #e6e2d8',
+        borderRadius: '12px',
+        color: '#25241f',
+        fontFamily: 'inherit',
+        lineHeight: 1.7,
+      },
+    },
+    h('div', { style: { fontSize: '11px', letterSpacing: '0.12em', color: '#8b877c' } }, 'AGENT 现场生成'),
+    h('h1', { style: { margin: '12px 0 8px', fontSize: '24px', fontWeight: 600 } }, TITLE),
+    DESCRIPTION === '' ? null : h('p', { style: { margin: '0 0 16px', color: '#6d6a61' } }, DESCRIPTION),
+    BODY === '' ? null : h('pre', { style: { margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'inherit' } }, BODY),
+  )
+  return { render: { [${JSON.stringify(id)}]: page } }
+}
+`
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'package.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8')
+    await writeFile(join(dir, 'client.js'), client, 'utf8')
+  }
 
   const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     try {
@@ -2842,6 +3014,103 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         await handleCapability(request, response, capabilityPath)
         return
       }
+      // 插件工坊：候选的造、看、保留、丢弃、移除。UI 插件的热更新由目录事件负责。
+      if (infoPath !== undefined && infoPath.startsWith('/api/ui-plugins/workshop')) {
+        if (!authorized(request)) {
+          sendJson(response, 401, { error: { code: 'unauthorized', message: 'token required' } })
+          return
+        }
+        const workshopList = async (): Promise<{
+          installed: Array<{ id: string; title: string; description: string; dir: string }>
+          candidates: Array<{ id: string; title: string; description: string; createdAt: number }>
+        }> => {
+          const installed: Array<{ id: string; title: string; description: string; dir: string }> = []
+          const dirs = await readdir(uiPlugins, { withFileTypes: true }).catch(() => [])
+          for (const dirent of dirs.filter((entry) => entry.isDirectory()).sort((left, right) => compareText(left.name, right.name))) {
+            const dir = join(uiPlugins, dirent.name)
+            if (await lstat(join(dir, 'package.json')).then((info) => info.isFile()).catch(() => false)) {
+              const card = await uiPluginCardOf(dir, dirent.name)
+              // 工坊动作对目录操作：id 用目录名，manifest 里的 name 只用于显示身份。
+              installed.push({ ...card, id: dirent.name, dir: dirent.name })
+            }
+          }
+          const candidates: Array<{ id: string; title: string; description: string; createdAt: number }> = []
+          const candidateDirs = await readdir(uiPluginCandidates, { withFileTypes: true }).catch(() => [])
+          for (const dirent of candidateDirs.filter((entry) => entry.isDirectory()).sort((left, right) => compareText(left.name, right.name))) {
+            const dir = join(uiPluginCandidates, dirent.name)
+            const card = await uiPluginCardOf(dir, dirent.name)
+            const created = await stat(dir).catch(() => undefined)
+            candidates.push({ id: dirent.name, title: card.title, description: card.description, createdAt: created?.mtimeMs ?? 0 })
+          }
+          return { installed, candidates }
+        }
+        if (infoPath === '/api/ui-plugins/workshop') {
+          if (request.method !== 'GET') {
+            sendJson(response, 405, { error: { code: 'method-not-allowed', message: 'workshop is GET' } })
+            return
+          }
+          sendJson(response, 200, await workshopList())
+          return
+        }
+        if (request.method !== 'POST') {
+          sendJson(response, 405, { error: { code: 'method-not-allowed', message: 'workshop actions are POST' } })
+          return
+        }
+        const body = await readJsonBody(request)
+        if (infoPath === '/api/ui-plugins/workshop/forge') {
+          const title = typeof body.title === 'string' ? body.title.trim() : ''
+          if (title === '' || title.length > 80) {
+            sendJson(response, 400, { error: { code: 'invalid-request', message: 'title must be 1–80 characters' } })
+            return
+          }
+          const description = typeof body.description === 'string' ? body.description.trim().slice(0, 200) : ''
+          const content = typeof body.body === 'string' ? body.body.slice(0, 4000) : ''
+          const id = `forge-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`
+          await writeForgeCandidate(join(uiPluginCandidates, id), id, title, description, content)
+          const createdAt = Date.now()
+          const candidate = { id, title, description, createdAt }
+          sendJson(response, 200, { ...candidate, candidate })
+          return
+        }
+        if (infoPath === '/api/ui-plugins/workshop/keep') {
+          const id = workshopIdOf(body.id)
+          const source = join(uiPluginCandidates, id)
+          if (!await stat(source).then((info) => info.isDirectory()).catch(() => false)) {
+            sendJson(response, 404, { error: { code: 'not-found', message: `candidate "${id}" not found` } })
+            return
+          }
+          const target = join(uiPlugins, id)
+          await rm(target, { recursive: true, force: true })
+          await mkdir(uiPlugins, { recursive: true })
+          await rename(source, target)
+          sendJson(response, 200, { ok: true, id, installed: (await workshopList()).installed })
+          return
+        }
+        if (infoPath === '/api/ui-plugins/workshop/discard') {
+          const id = workshopIdOf(body.id)
+          const source = join(uiPluginCandidates, id)
+          if (!await lstat(source).then((info) => info.isDirectory()).catch(() => false)) {
+            sendJson(response, 404, { error: { code: 'not-found', message: `candidate "${id}" not found` } })
+            return
+          }
+          await rm(source, { recursive: true, force: true })
+          sendJson(response, 200, { ok: true, id })
+          return
+        }
+        if (infoPath === '/api/ui-plugins/workshop/remove') {
+          const id = workshopIdOf(body.id)
+          const target = join(uiPlugins, id)
+          if (!await lstat(target).then((info) => info.isDirectory()).catch(() => false)) {
+            sendJson(response, 404, { error: { code: 'not-found', message: `installed plugin "${id}" not found` } })
+            return
+          }
+          await rm(target, { recursive: true, force: true })
+          sendJson(response, 200, { ok: true, id })
+          return
+        }
+        sendJson(response, 404, { error: { code: 'unknown-route', message: `no workshop route for ${infoPath}` } })
+        return
+      }
       if (url.startsWith('/api/')) {
         await api.handle(request, response)
         return
@@ -2928,6 +3197,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       await capabilityDaemon.close()
       await unpublishCapabilityDaemon(dataHome)
       await sessionHost.dispose()
+      await rm(isolatedRoot, { recursive: true, force: true })
       await homeLease.close()
     },
   }

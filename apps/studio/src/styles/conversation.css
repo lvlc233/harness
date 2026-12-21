@@ -271,6 +271,23 @@
   position: relative;
 }
 
+.msg-quote {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--r-xs);
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--t-micro);
+  cursor: pointer;
+}
+
+.msg-quote:hover {
+  background: color-mix(in srgb, var(--text) 4.5%, transparent);
+  color: var(--text);
+}
+
 .msg-actions {
   display: flex;
   justify-content: flex-end;
@@ -1457,6 +1474,38 @@
 .composer-attachment-size {
   color: var(--text-2);
   font-size: var(--t-micro);
+}
+
+.composer-quotes {
+  padding-top: 10px;
+}
+
+.composer-quote {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 340px;
+  min-height: 30px;
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--line);
+  border-left: 2px solid color-mix(in srgb, var(--accent, #2c5bd8) 55%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 2%, transparent);
+  color: var(--text-2);
+  font-size: var(--t-caption);
+}
+
+.composer-quote-label {
+  flex: 0 0 auto;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.composer-quote-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.75;
 }
 
 .chip-remove {

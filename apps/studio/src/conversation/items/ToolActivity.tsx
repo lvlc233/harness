@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { ChatToolItem } from '@new-harness/client-ui-core/types'
+import { useUIStore } from '@new-harness/client-ui-core/store'
 import { useSurfaces } from '../../runtime/surfaces'
 import { Icon } from '../../ui/icons'
 import { MessageAttachments } from '../AttachmentView'
@@ -53,6 +54,7 @@ export function ToolActivity({ item }: { item: ChatToolItem }) {
   const displayName = toolDisplayNameOf(item)
   const args = prettyArguments(tool.input)
   const output = tool.output === '' ? undefined : tool.output
+  const addQuote = useUIStore((state) => state.addQuote)
   const attachments = tool.attachments ?? []
   const hasBody = args !== undefined || output !== undefined || attachments.length > 0 || path !== undefined
 
@@ -109,6 +111,16 @@ export function ToolActivity({ item }: { item: ChatToolItem }) {
             <section className="tool-section">
               <header className="tool-section-head">
                 <span>输出</span>
+                <button
+                  type="button"
+                  className="msg-quote"
+                  onClick={() => {
+                    addQuote({ label: `工具 ${displayName} 输出`, text: output })
+                    window.dispatchEvent(new CustomEvent('studio:focus-composer'))
+                  }}
+                >
+                  带入下一轮
+                </button>
                 <CopyButton text={output} label="复制输出" />
               </header>
               <pre className="tool-pre" data-tone={failed ? 'error' : undefined}>

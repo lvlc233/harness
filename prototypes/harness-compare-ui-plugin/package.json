@@ -1,0 +1,16 @@
+{
+  "name": "@local/harness-compare",
+  "version": "1.0.0",
+  "private": true,
+  "description": "平行试衣间：同一句 prompt，用多套 模式 × 模型 并排跑，真实调用宿主 API。",
+  "newHarness": {
+    "client": {
+      "platform": "web",
+      "rows": [
+        { "id": "compare", "slot": "stage", "title": "平行试衣间" }
+      ],
+      "external": ["react"],
+      "styles": ["styles.css"]
+    }
+  }
+}

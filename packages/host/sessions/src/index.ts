@@ -34,6 +34,11 @@ export interface SessionTarget {
    * context；交接失败（staging 建不起来）时旧会话完全不受影响。
    */
   readonly takeOverFrom?: Harness
+  /**
+   * 仅新建会话可用：`isolated` 表示宿主为该会话准备一份工作区副本并在其中运行，
+   * 不碰主工作区。提供者决定副本在哪里、何时清理；会话表只透传这个要求。
+   */
+  readonly workspace?: 'isolated'
 }
 
 /** `SessionHost` 的选项。 */

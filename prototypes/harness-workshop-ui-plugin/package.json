@@ -1,0 +1,16 @@
+{
+  "name": "@local/harness-workshop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "插件工坊：把想要的界面造成候选器官，试穿后保留成 UI 插件。",
+  "newHarness": {
+    "client": {
+      "platform": "web",
+      "rows": [
+        { "id": "workshop", "slot": "stage", "title": "插件工坊" }
+      ],
+      "styles": ["styles.css"],
+      "external": ["react"]
+    }
+  }
+}

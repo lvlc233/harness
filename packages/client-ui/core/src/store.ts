@@ -4,6 +4,7 @@ import type {
   ActivityEvent,
   Attachment,
   ChatItem,
+  ComposerQuote,
   Density,
   Effort,
   Job,
@@ -148,6 +149,8 @@ interface UIState {
   composerDraft: string
   composerAttachments: Attachment[]
   composerMentions: Mention[]
+  /** 用户从消息或工具输出带入下一轮的引用；发出一条消息时一起送出并清空。 */
+  composerQuotes: ComposerQuote[]
   /** Hero composer settings; a real session owns its own model/effort/approval policy. */
   draftModel: string
   /** 草稿选择的端点；模型名相同但端点不同的两个目标不能混。 */
@@ -187,6 +190,8 @@ interface UIState {
   removeAttachment: (id: string) => void
   addMention: (mention: Mention) => void
   removeMention: (id: string) => void
+  addQuote: (quote: { label: string; text: string }) => void
+  removeQuote: (id: string) => void
   createSession: (projectId?: string, mode?: string) => void
   deleteSession: (sessionId: string) => void
   renameSession: (sessionId: string, title: string) => void
@@ -287,6 +292,23 @@ function deriveTitle(text: string) {
     .trim()
   if (!cleaned) return '新任务'
   return cleaned.length > 24 ? `${cleaned.slice(0, 23).trimEnd()}…` : cleaned
+}
+
+/**
+ * 把用户从消息/工具输出带入的引用附在输入正文后面。
+ *
+ * 这是用户显式带进来的上下文，不改写用户原话；没有引用时原样返回。
+ * @param text - 用户写的正文。
+ * @param quotes - 输入框里挂着的引用。
+ * @returns 发出的消息文本。
+ */
+function withQuotes(text: string, quotes: readonly ComposerQuote[]): string {
+  if (quotes.length === 0) return text
+  const blocks = quotes.map((quote) => {
+    const quoted = quote.text.split('\n').map((line) => `> ${line}`).join('\n')
+    return `> ${quote.label}\n${quoted}`
+  })
+  return `${text}\n\n[用户引用]\n${blocks.join('\n\n')}`
 }
 
 function sessionToMarkdown(session: Session, project: Project | undefined): string {
@@ -513,6 +535,7 @@ function emptyComposer() {
     composerDraft: '',
     composerAttachments: [],
     composerMentions: [],
+    composerQuotes: [],
   }
 }
 
@@ -1291,6 +1314,21 @@ export const useUIStore = create<UIState>()((set, get) => {
       set((state) => ({
         composerMentions: state.composerMentions.filter((entry) => entry.id !== id),
       })),
+    addQuote: ({ label, text }) =>
+      set((state) => {
+        const clean = text.trim()
+        if (clean === '') return state
+        return {
+          composerQuotes: [
+            ...state.composerQuotes,
+            { id: uid('quote'), label, text: clean.slice(0, 4000) },
+          ],
+        }
+      }),
+    removeQuote: (id) =>
+      set((state) => ({
+        composerQuotes: state.composerQuotes.filter((entry) => entry.id !== id),
+      })),
 
     createSession: (projectId, mode) => {
       const state = get()
@@ -1436,8 +1474,9 @@ export const useUIStore = create<UIState>()((set, get) => {
           const runningText = (text ?? state.composerDraft).trim()
           if (runningText === '') return
           const sessionId = session.id
+          const runningQuotes = state.composerQuotes
           if (runningText.startsWith('/steer ')) {
-            const content = runningText.slice('/steer '.length).trim()
+            const content = withQuotes(runningText.slice('/steer '.length).trim(), runningQuotes)
             if (content === '') {
               notify('用法：/steer <text>', 'warning')
               return
@@ -1456,9 +1495,12 @@ export const useUIStore = create<UIState>()((set, get) => {
             set(emptyComposer())
             return
           }
-          const content = runningText.startsWith('/queue ')
-            ? runningText.slice('/queue '.length).trim()
-            : runningText
+          const content = withQuotes(
+            runningText.startsWith('/queue ')
+              ? runningText.slice('/queue '.length).trim()
+              : runningText,
+            runningQuotes,
+          )
           if (content === '') {
             notify('用法：/queue <text>', 'warning')
             return
@@ -1495,14 +1537,17 @@ export const useUIStore = create<UIState>()((set, get) => {
       const raw = (text ?? state.composerDraft).trim()
       const attachments = state.composerAttachments
       const mentions = state.composerMentions
+      const quotes = state.composerQuotes
       if (!raw && attachments.length === 0) return
       const body =
         raw ||
         `请查看附件：${attachments.map((attachment) => attachment.name).join('、')}。`
-      const prompt =
+      const prompt = withQuotes(
         mentions.length > 0
           ? `${body}\n[引用文件] ${mentions.map((mention) => mention.path).join('、')}`
-          : body
+          : body,
+        quotes,
+      )
       if (attachments.length > 0) {
         // 已上传的图片与文件随 blocks 发给服务端；只有本地路径标签（没有引用）只随消息显示。
         const localOnly = attachments.filter(

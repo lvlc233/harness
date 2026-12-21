@@ -161,6 +161,17 @@ export class AgentRegistry extends Service {
   list(): readonly Agent[] {
     return [...this.agents.values()]
   }
+
+  /**
+   * 取一个活跃 agent 的命令面，供宿主插件在会话之外投递输入（例如事件触发）。
+   *
+   * 返回的是同一个 handle：send/cancel 的语义与创建方拿到的完全一致。
+   * @param id - agent id。
+   * @returns 命令面；没有活跃 agent 使用该 id 时为 undefined。
+   */
+  handleOf(id: AgentId): AgentHandle | undefined {
+    return this.agents.get(id)?.handle
+  }
 }
 
 declare module 'cordis' {
