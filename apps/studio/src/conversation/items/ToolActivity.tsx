@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ChatToolItem } from '@new-harness/client-ui-core/types'
 import { useSurfaces } from '../../runtime/surfaces'
 import { Icon } from '../../ui/icons'
@@ -40,11 +40,24 @@ export function ToolActivity({ item }: { item: ChatToolItem }) {
   const surfaces = useSurfaces()
   const tool = item.tool
   const [expanded, setExpanded] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
   const failed = tool.status === 'error'
 
   useEffect(() => {
     if (failed) setExpanded(true)
   }, [failed])
+
+  useEffect(() => {
+    const onReveal = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== item.id) return
+      setExpanded(true)
+      window.requestAnimationFrame(() => {
+        rootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      })
+    }
+    window.addEventListener('studio:reveal-tool', onReveal)
+    return () => window.removeEventListener('studio:reveal-tool', onReveal)
+  }, [item.id])
 
   const summary = toolSummaryOf(tool)
   const duration = toolDurationOf(tool)
@@ -57,7 +70,13 @@ export function ToolActivity({ item }: { item: ChatToolItem }) {
   const hasBody = args !== undefined || output !== undefined || attachments.length > 0 || path !== undefined
 
   return (
-    <div className="tool" data-status={tool.status} data-expanded={expanded ? 'true' : undefined}>
+    <div
+      className="tool"
+      ref={rootRef}
+      data-tool-id={item.id}
+      data-status={tool.status}
+      data-expanded={expanded ? 'true' : undefined}
+    >
       <div className="tool-head">
         <button
           type="button"

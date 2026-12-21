@@ -39,17 +39,39 @@ function segmentsOf(items: readonly ChatItem[]): Segment[] {
 }
 
 /**
+ * 一条助手消息与它之前的工具：只取同一条链上紧挨着回复的那组连续工具卡，
+ * 用户消息或上一条助手消息都会截断。不做语义猜测。
+ * @param items - 会话里的消息数组。
+ * @returns 助手消息 id → 之前连续的工具卡。
+ */
+function toolSourcesOf(items: readonly ChatItem[]): Map<string, readonly ChatToolItem[]> {
+  const result = new Map<string, readonly ChatToolItem[]>()
+  let pending: ChatToolItem[] = []
+  for (const item of items) {
+    if (item.kind === 'user') {
+      pending = []
+    } else if (item.kind === 'tool') {
+      pending = [...pending, item]
+    } else if (item.kind === 'assistant') {
+      if (pending.length > 0) result.set(item.id, pending)
+      pending = []
+    }
+  }
+  return result
+}
+
+/**
  * 按种类渲染一条消息；`reasoning`/`plan`/`question`/`artifact` 当前没有生产者，
  * 不渲染假卡。
- * @param props - 一条消息。
+ * @param props - 一条消息与其可用的依据。
  * @returns 对应消息组件。
  */
-function Entry({ item }: { item: ChatItem }) {
+function Entry({ item, sources }: { item: ChatItem; sources?: readonly ChatToolItem[] }) {
   switch (item.kind) {
     case 'user':
       return <UserMessage item={item} />
     case 'assistant':
-      return <AssistantMessage item={item} />
+      return <AssistantMessage item={item} sources={sources} />
     case 'tool':
       return <ToolActivity item={item} />
     case 'approval':
@@ -74,6 +96,7 @@ function Entry({ item }: { item: ChatItem }) {
  */
 export function Timeline({ items }: { items: readonly ChatItem[] }) {
   const segments = segmentsOf(items)
+  const toolSources = toolSourcesOf(items)
   return (
     <div className="timeline" role="log" aria-label="对话">
       {segments.map((segment, index) =>
@@ -84,7 +107,7 @@ export function Timeline({ items }: { items: readonly ChatItem[] }) {
             ))}
           </div>
         ) : (
-          <Entry key={segment.item.id} item={segment.item} />
+          <Entry key={segment.item.id} item={segment.item} sources={toolSources.get(segment.item.id)} />
         ),
       )}
     </div>
