@@ -76,11 +76,11 @@ Each owner adds one declaration and one live line. The live lines belong to the 
 
 ### KV Cache effect
 
-Changes in call counts, task counts or other inspection results leave the system prompt intact. Changing the state declarations or their order changes the prompt prefix.
+Changes in call counts, task counts or other inspection results leave the system prompt intact. Registering or removing a state changes the catalog and its prompt prefix.
 
 ## Known Limitations
 
-- **Owner selection.** `mountPresent()` uses four built-in owners by default. Passing `owners` replaces the entire built-in list.
+- **Four built-in owners.** `ctx.present.registerOwner(owner)` adds a plugin state to the next assembly. Its disposer removes the state.
 - **`ambient` is declared by having the renderer.** `forms` lists only `inline` and `focused`; a state is ambient-capable exactly when it implements `ambient()`, and `formsOf` derives the third form from it. Declaring `ambient` in `forms` while implementing nothing is not expressive but impossible, so the catalog and the rejection message cannot disagree with what the shell can actually draw.
 - **No pinning here.** Pinning is a shell action on an already-presented block.
 - **No quota.** A present may carry any number of blocks; the shell lays them out.

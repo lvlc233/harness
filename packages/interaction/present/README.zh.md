@@ -76,11 +76,11 @@ mountPresent(ctx, { cwd, owners: [myOwner] })
 
 ### KV Cache effect
 
-调用次数、任务数等实时结果变化时，系统提示词保持不变。修改状态声明或调整声明顺序会改变提示词前缀。
+调用次数、任务数等实时结果变化时，系统提示词保持不变。注册或移除状态会改变目录及其所在的提示词前缀。
 
 ## Known Limitations
 
-- **选择 owner。** `mountPresent()` 默认使用四个内置 owner。传入 `owners` 时，该列表会整体替换内置列表。
+- **内置四个 owner。** `ctx.present.registerOwner(owner)` 可注册插件状态，下一次组装可见。调用其返回的清理函数可撤销注册。
 - **`ambient` 由「有没有那一行渲染器」声明。** `forms` 只列 `inline` 与 `focused`；一个状态写了 `ambient()` 就等于它支持环境形态，`formsOf` 据此派生第三种形态。既不能在 `forms` 里声明 ambient 又没有渲染器，目录文本与拒绝文案也就不会和壳真能画出的东西不一致。
 - **这里不管钉住。** 钉住是壳对已上屏块的动作。
 - **没有配额。** 一次 present 可以带任意多块，由壳布局。
