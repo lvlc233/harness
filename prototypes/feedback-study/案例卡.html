@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>留下一次反馈 · 案例卡</title>
+  <style>
+    :root {
+      --paper: #fafaf6;
+      --field: #fff;
+      --ink: #1d302c;
+      --muted: #566662;
+      --line: #ced5ce;
+      --border: #84948e;
+      --accent: #126451;
+      --deep: #0c493d;
+      --tint: #e9f2ed;
+      --serif: "Songti SC", "Noto Serif CJK SC", "STSong", SimSun, serif;
+      font: 100%/1.65 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: var(--ink);
+      background: var(--paper);
+    }
+    * { box-sizing: border-box }
+    body {
+      width: min(66rem, 90%);
+      margin: auto;
+      padding-bottom: calc(3rem + env(safe-area-inset-bottom));
+    }
+    h1, p, dl, dd { margin: 0 }
+    svg {
+      flex: none;
+      width: 1.2rem;
+      height: 1.2rem;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    header, .brand, summary, button, .actions {
+      display: flex;
+      align-items: center;
+      gap: .625rem;
+    }
+    header {
+      justify-content: space-between;
+      flex-wrap: wrap;
+      padding: 1.25rem 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .brand {
+      color: var(--accent);
+      font-weight: 700;
+      letter-spacing: .08em;
+    }
+    .brand svg { width: 1.5rem; height: 1.5rem }
+    .aside, small {
+      color: var(--muted);
+      font-weight: 400;
+      font-size: .875rem;
+    }
+    main {
+      display: grid;
+      grid-template-columns: 32% minmax(0, 1fr);
+      column-gap: 8%;
+      align-items: start;
+      margin-top: clamp(2.5rem, 7vh, 5rem);
+    }
+    h1 {
+      font: 700 clamp(2.125rem, 3.6vw, 2.875rem)/1.28 var(--serif);
+      letter-spacing: .015em;
+    }
+    .intro p {
+      margin-top: 1.25rem;
+      max-width: 19em;
+      color: var(--muted);
+      line-height: 1.9;
+    }
+    details { min-width: 0 }
+    summary, button {
+      cursor: pointer;
+      min-height: 3rem;
+      touch-action: manipulation;
+    }
+    summary { list-style: none; font-weight: 600 }
+    summary::-webkit-details-marker { display: none }
+    summary:hover { color: var(--accent) }
+    summary svg { color: var(--accent) }
+    details[open] > summary svg { transform: rotate(180deg) }
+    .example { margin-top: 1.25rem; font-size: .9375rem }
+    .example summary { width: fit-content; color: var(--accent) }
+    .example summary:hover { text-decoration: underline; text-underline-offset: .3em }
+    dl { border-left: 2px solid var(--line); padding-left: 1rem }
+    dt { font-weight: 600; margin-top: .75rem }
+    dd { margin-top: .2rem; color: var(--muted) }
+    .fields { display: grid; gap: 1.375rem; grid-template-columns: minmax(0, 1fr) }
+    label { display: inline-block; font-weight: 600; margin-bottom: .5rem }
+    label + small { margin-left: .625rem }
+    textarea {
+      display: block;
+      font: inherit;
+      color: var(--ink);
+      background: var(--field);
+      border: 1px solid var(--border);
+      border-radius: .5rem;
+      width: 100%;
+      min-height: 3.5rem;
+      padding: .75rem .95rem;
+      resize: vertical;
+      caret-color: var(--accent);
+    }
+    textarea::placeholder { color: var(--muted); opacity: 1; font-size: .9375rem }
+    textarea:hover, textarea:focus { border-color: var(--accent) }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
+    .notes {
+      margin: 1.5rem 0;
+      border-block: 1px solid var(--line);
+    }
+    .notes summary { min-height: 3.75rem; padding-block: .5rem }
+    .notes svg { margin-left: auto }
+    .notes .fields { padding: .5rem 0 1.5rem }
+    .actions { flex-wrap: wrap; gap: .75rem }
+    button {
+      font: inherit;
+      font-weight: 600;
+      justify-content: center;
+      border: 1px solid var(--accent);
+      border-radius: .5rem;
+      padding: .6rem 1.2rem;
+      color: var(--accent);
+      background: transparent;
+    }
+    button:hover { background: var(--tint) }
+    button:active { border-color: var(--deep); color: var(--deep) }
+    #record { color: var(--field); background: var(--accent) }
+    #record:hover, #record:active { background: var(--deep) }
+    .actions + p { margin-top: .875rem }
+    @media (prefers-reduced-motion: no-preference) {
+      button, summary, textarea { transition: color .15s, border-color .15s, background-color .15s }
+      summary svg { transition: transform .15s }
+    }
+    @media (max-width: 52rem) {
+      body { width: min(90%, 38rem) }
+      header { padding: 1rem 0 }
+      main { display: block; margin-top: 1.75rem }
+      .intro { margin-bottom: 1.25rem }
+      .intro p { margin-top: .625rem; max-width: none; line-height: 1.7 }
+      .example { margin-top: .25rem }
+      .fields { gap: 1.125rem }
+      .notes { margin: 1.25rem 0 }
+    }
+    @media (max-width: 32rem) {
+      button { width: 100% }
+      header .aside { font-size: .8125rem }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M5 2.75h14a1.5 1.5 0 0 1 1.5 1.5V20H5a2 2 0 0 1-2-2V4.75a2 2 0 0 1 2-2ZM7.5 3v17M12 3v8l2.5-2 2.5 2V3"/>
+      </svg>
+      反馈案例卡
+    </span>
+    <span class="aside">仅在本机填写</span>
+  </header>
+  <main>
+    <div class="intro">
+      <h1>留下一次反馈</h1>
+      <p>记下当时的任务和反馈原话，就能下载完整记录。评测笔记可以直接补在下载的 Markdown 文件里。</p>
+      <details class="example">
+        <summary>
+          查看周报示例
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <dl>
+          <dt>当时的任务与产物</dt>
+          <dd>把运营数据写成周报。15 人收到邮件，9 人打开。20 人受邀，5 人报名。初稿写了打开率 60%、报名率 25%、销售额同比增长 12%。</dd>
+          <dt>反馈原话</dt>
+          <dd>“60% 是多少人里有多少人打开了？把人数也写上。”</dd>
+          <dt>当时可见的约束</dt>
+          <dd>周报模板要求，按人数算的比例要附上实际人数和总人数。</dd>
+          <dt>评测笔记</dt>
+          <dd>按模板，打开率要补上 9 人 / 15 人，报名率也要补上 5 人 / 20 人。销售额同比比较的是金额，保留 12% 的写法。</dd>
+        </dl>
+      </details>
+    </div>
+    <form autocomplete="off">
+      <div class="fields" id="visible">
+        <div>
+          <label for="task">当时的任务与产物</label>
+          <textarea id="task" rows="3" placeholder="粘贴原任务和产物片段，或留下能找回原版的链接、文件位置。"></textarea>
+        </div>
+        <div>
+          <label for="feedback">反馈原话</label>
+          <textarea id="feedback" rows="2" placeholder="直接粘贴当时说的话。"></textarea>
+        </div>
+        <div>
+          <label for="constraints">当时可见的约束</label><small>选填</small>
+          <textarea id="constraints" rows="2" placeholder="当时 Agent 能看到哪些规则、示例或约定？"></textarea>
+        </div>
+      </div>
+      <details class="notes">
+        <summary>
+          评测笔记
+          <small>仅存入完整记录</small>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="fields">
+          <div>
+            <label for="rule">共同要求及依据</label>
+            <textarea id="rule" rows="2" placeholder="哪条要求同时适用于几处？当时从哪里能看出来？"></textarea>
+          </div>
+          <div>
+            <label for="original">反馈点名的原例</label>
+            <textarea id="original" rows="2" placeholder="重做原来的任务，应该看到什么变化？"></textarea>
+          </div>
+          <div>
+            <label for="related">没点名、也该改的地方</label>
+            <textarea id="related" rows="2" placeholder="还有哪处适用同一要求？具体应该怎样改？"></textarea>
+          </div>
+          <div>
+            <label for="preserve">相似却应保留的地方</label>
+            <textarea id="preserve" rows="2" placeholder="哪处看起来相似，却有理由保持原样？"></textarea>
+          </div>
+          <div>
+            <label for="evidence">结果证据</label>
+            <textarea id="evidence" rows="4" placeholder="记下模型、提示词、三处的实测结果和产物位置。如果有返工，写明原因，另记后来新增的要求。"></textarea>
+          </div>
+        </div>
+      </details>
+      <div class="actions">
+        <button type="button" id="record">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+          下载完整记录
+        </button>
+        <button type="button" id="agent">下载给 Agent 的任务</button>
+      </div>
+      <p class="aside">下载后才会留存，关闭页面不会自动保存。给 Agent 的任务只含前三项。</p>
+    </form>
+  </main>
+  <script>
+    function download(title, source) {
+      const sections = Array.from(source.querySelectorAll('textarea'), field =>
+        '## ' + field.labels[0].textContent + '\n\n' + field.value
+      )
+      const content = ['# ' + title, ...sections].join('\n\n') + '\n'
+      const file = new Blob([content], { type: 'text/markdown;charset=utf-8' })
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(file)
+      link.download = title + '.md'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 0)
+    }
+
+    document.getElementById('record').addEventListener('click', () => {
+      download('反馈完整记录', document.querySelector('form'))
+    })
+    document.getElementById('agent').addEventListener('click', () => {
+      download('给 Agent 的任务', document.getElementById('visible'))
+    })
+  </script>
+</body>
+</html>
