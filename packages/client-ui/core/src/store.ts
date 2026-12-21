@@ -508,6 +508,14 @@ function effortOf(value: string | undefined): Effort | undefined {
   return value === undefined || value.trim() === '' ? undefined : value
 }
 
+function emptyComposer() {
+  return {
+    composerDraft: '',
+    composerAttachments: [],
+    composerMentions: [],
+  }
+}
+
 export const useUIStore = create<UIState>()((set, get) => {
   const patchSession = (sessionId: string, patch: Partial<Session>) => {
     set((state) => ({
@@ -1037,9 +1045,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     activeFile: null,
     fileProjectId: null,
     fileQuery: '',
-    composerDraft: '',
-    composerAttachments: [],
-    composerMentions: [],
+    ...emptyComposer(),
     draftModel: '',
     draftProvider: '',
     draftEffort: undefined,
@@ -1447,7 +1453,7 @@ export const useUIStore = create<UIState>()((set, get) => {
                 )
               }
             })()
-            set({ composerDraft: '', composerAttachments: [], composerMentions: [] })
+            set(emptyComposer())
             return
           }
           const content = runningText.startsWith('/queue ')
@@ -1466,7 +1472,7 @@ export const useUIStore = create<UIState>()((set, get) => {
               notify(`排队失败：${error instanceof Error ? error.message : String(error)}`, 'error')
             }
           })()
-          set({ composerDraft: '', composerAttachments: [], composerMentions: [] })
+          set(emptyComposer())
           if (hadAttachments) notify('排队只发送文本，附件已从输入框清掉', 'info')
           return
         }
@@ -1479,7 +1485,7 @@ export const useUIStore = create<UIState>()((set, get) => {
             const answer = (text ?? state.composerDraft).trim()
             if (!answer) return
             get().answerQuestion(pendingQuestion.question.id, [answer])
-            set({ composerDraft: '', composerAttachments: [], composerMentions: [] })
+            set(emptyComposer())
             return
           }
           notify('先处理待批准的请求，再继续', 'warning')
@@ -1599,9 +1605,7 @@ export const useUIStore = create<UIState>()((set, get) => {
               sessions: [created, ...current.sessions.filter((entry) => entry.id !== created.id)],
               activeSessionId: created.id,
               activeProjectId: project.id,
-              composerDraft: '',
-              composerAttachments: [],
-              composerMentions: [],
+              ...emptyComposer(),
             }))
             await launchRun(created.id, project, prompt, {
               baseMessages: [userItem],
@@ -1639,7 +1643,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         runStartedAt: Date.now(),
         lastEvent: '正在分析请求',
       }))
-      set({ composerDraft: '', composerAttachments: [], composerMentions: [] })
+      set(emptyComposer())
 
       void launchRun(session.id, project, prompt, {
         baseMessages,
