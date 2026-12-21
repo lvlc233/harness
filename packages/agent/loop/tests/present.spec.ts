@@ -70,12 +70,12 @@ test('1) chat 里也能 present：块从正文剥掉、写 present/action、不�
   const app = await boot([
     {
       type: 'text-delta',
-      text: '用量在上面。<present>{"form":"focused","by":"user","reason":"你要看用量","blocks":[{"state":"usage","params":{}}]}</present>',
+      text: '文件在上面。<present>{"form":"focused","by":"user","reason":"你要看文件","blocks":[{"state":"files","params":{}}]}</present>',
     },
     { type: 'done', finishReason: 'stop' },
   ])
   const handle = await app.ctx.agents.create({ driver: binding(app) })
-  handle.send({ content: '看下用量' })
+  handle.send({ content: '看下文件' })
   await handle.whenIdle()
 
   // 目录（含协议）进系统提示词；chat 没有工具面也能拿到。
@@ -83,11 +83,11 @@ test('1) chat 里也能 present：块从正文剥掉、写 present/action、不�
   assert.equal(system?.role, 'system')
   const systemText = system !== undefined && 'content' in system ? String(system.content) : ''
   assert.match(systemText, /状态上屏（present）/)
-  assert.match(systemText, /usage「用量」/)
+  assert.match(systemText, /files「文件」/)
 
   const record = app.ctx.records.get(app.recordId)!
   const assistant = record.events().find((event) => event.type === 'assistant/message')
-  assert.equal((assistant?.data as { content: string }).content, '用量在上面。')
+  assert.equal((assistant?.data as { content: string }).content, '文件在上面。')
   const presented = record.events().filter((event) => event.type === 'present/action')
   assert.equal(presented.length, 1)
   const data = presented[0]!.data as {
@@ -97,11 +97,11 @@ test('1) chat 里也能 present：块从正文剥掉、写 present/action、不�
   }
   assert.equal(data.by, 'user')
   assert.equal(data.form, 'focused')
-  assert.equal(data.blocks[0]?.state, 'usage')
+  assert.equal(data.blocks[0]?.state, 'files')
   // present 不投影进模型可见历史：历史里只有剥掉块之后的那句话。
   assert.deepEqual(record.deriveMessages(), [
-    { role: 'user', content: '看下用量' },
-    { role: 'assistant', content: '用量在上面。' },
+    { role: 'user', content: '看下文件' },
+    { role: 'assistant', content: '文件在上面。' },
   ])
   await handle.dispose()
 })

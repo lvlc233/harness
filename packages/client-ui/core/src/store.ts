@@ -27,6 +27,7 @@ import { draftSelectionOf, modelEndpointsOf, pickerModelOf } from './model-picke
 import {
   bindHarnessWorkspace,
   cancelRun,
+  clearHarnessSessions,
   createHarnessSession,
   deleteHarnessSession,
   forkRun,
@@ -165,6 +166,8 @@ interface UIState {
   workspaces: Workspace[]
 
   connectHarness: () => Promise<void>
+  /** 只刷新目录；失败时保留已知会话并写入 sessionsError。 */
+  refreshSessions: () => Promise<void>
   setTheme: (theme: Appearance) => void
   setAccent: (accent: AccentName) => void
   setDensity: (density: Density) => void
@@ -188,7 +191,8 @@ interface UIState {
   addMention: (mention: Mention) => void
   removeMention: (id: string) => void
   createSession: (projectId?: string, mode?: string) => void
-  deleteSession: (sessionId: string) => void
+  deleteSession: (sessionId: string) => Promise<void>
+  clearAllSessions: () => Promise<{ removed: number; sessionId: string }>
   renameSession: (sessionId: string, title: string) => void
   togglePin: (sessionId: string) => void
   forkSession: (sessionId: string, prompt: string) => void
@@ -652,7 +656,8 @@ export const useUIStore = create<UIState>()((set, get) => {
   const loadSessionHistory = async (session: Session, activate: boolean): Promise<void> => {
     try {
       const detail = await readHarnessSession(session.id)
-      const row = get().sessions.find((entry) => entry.id === session.id) ?? session
+      const row = get().sessions.find((entry) => entry.id === session.id)
+      if (row === undefined) return
       const base = { ...row }
       // 打开成功就清掉上一次的失败原因，标签不再是错误态。
       delete base.loadError
@@ -666,7 +671,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       // 宿主已经没有这个会话（常见于 home/release 重建后留下的本地旧行）：
       // 不要只把它标红，直接从列表移除，避免用户反复点开一个不存在的会话。
       if ((error as { status?: unknown }).status === 404) {
-        removeSessionLocally(session.id)
+        replaceDirectory(get().sessions.filter((entry) => entry.id !== session.id))
         notify('这个会话已经不存在，已从列表移除', 'info')
         return
       }
@@ -777,7 +782,6 @@ export const useUIStore = create<UIState>()((set, get) => {
         ...entry,
         title: detail.title || entry.title,
         pinned: detail.pinned,
-        archived: detail.archived,
         updatedAt: Math.max(entry.updatedAt, detail.updatedAt),
       }))
     } catch {
@@ -984,22 +988,51 @@ export const useUIStore = create<UIState>()((set, get) => {
     }
   }
 
-  const removeSessionLocally = (sessionId: string) => {
+  // 手动刷新、首次连接和删除共用一个目录；不能让较早的响应复活已删会话。
+  let directoryRequest: AbortController | undefined
+  const replaceDirectory = (sessions: Session[]) => {
+    directoryRequest?.abort()
     const state = get()
-    const remaining = state.sessions.filter((session) => session.id !== sessionId)
-    const next = remaining
-      .filter((session) => session.projectId === state.activeProjectId)
-      .sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? remaining[0]
+    const ids = new Set(sessions.map((session) => session.id))
+    const selected = sessions.find((session) => session.id === state.activeSessionId)
+    const lostSelection = state.activeSessionId !== '' && selected === undefined
     set({
-      sessions: remaining,
-      activeSessionId: state.activeSessionId === sessionId ? (next?.id ?? '') : state.activeSessionId,
-      activeProjectId:
-        state.activeSessionId === sessionId && next ? next.projectId : state.activeProjectId,
+      sessions,
+      activeSessionId: selected?.id ?? '',
+      activeProjectId: selected?.projectId ?? state.activeProjectId,
       activityBySession: Object.fromEntries(
-        Object.entries(state.activityBySession).filter(([id]) => id !== sessionId),
+        Object.entries(state.activityBySession).filter(([id]) => ids.has(id)),
       ),
+      notifications: state.notifications.filter((entry) => entry.sessionId === undefined || ids.has(entry.sessionId)),
+      ...(lostSelection ? {
+        ...emptyComposer(),
+        jobs: [], jobsLoaded: false, jobsError: undefined,
+      } : {}),
     })
-    if (state.activeSessionId === sessionId && !next) resetDraftSettings()
+    if (lostSelection) resetDraftSettings()
+  }
+
+  // 摘要决定一行是否存在。已加载的消息和运行态属于本标签页，不能被空摘要覆盖。
+  const sessionRow = (summary: SessionSummary, previous?: Session): Session => {
+    const error = summary.error ?? (summary.mode === undefined ? '会话没有记录模式，无法打开' : undefined)
+    const status = previous === undefined || previous.loadError !== undefined ? 'idle' : previous.status
+    return {
+      ...(previous ?? {
+        messages: [], changes: [], tokens: { input: 0, output: 0 }, contextUsed: 0,
+        approvalPolicy: 'ask', runChain: [],
+      }),
+      id: summary.id,
+      projectId: summary.workspaceId,
+      title: summary.title,
+      updatedAt: summary.updatedAt,
+      pinned: summary.pinned,
+      model: summary.selection?.model ?? '',
+      provider: summary.selection?.provider,
+      effort: effortOf(summary.selection?.reasoningEffort),
+      mode: summary.mode,
+      status: error === undefined ? status : 'error',
+      loadError: error,
+    }
   }
 
   // 每次 refreshFiles 递增：项目切换后，旧请求回来时只丢弃，不覆盖新工作区。
@@ -1099,13 +1132,16 @@ export const useUIStore = create<UIState>()((set, get) => {
         })
       }
 
-      let workspaces: Workspace[] = []
-      let workspacesError: string | undefined
+      let workspaces: Workspace[]
       try {
         workspaces = await listHarnessWorkspaces(new AbortController().signal)
       } catch (error) {
-        workspaces = []
-        workspacesError = error instanceof Error ? error.message : String(error)
+        set({
+          service: { status: 'connected', model: modelName },
+          sessionsLoaded: true,
+          sessionsError: '无法读取工作区：' + (error instanceof Error ? error.message : String(error)),
+        })
+        return
       }
       set((state) => {
         let projects = state.projects
@@ -1123,88 +1159,36 @@ export const useUIStore = create<UIState>()((set, get) => {
       // 真实工作区一到就补文件树快照；失败只记 filesError，界面显示空态。
       void get().refreshFiles()
 
-      // 首屏只拿摘要：历史在打开某个会话时才读（loadSessionHistory）。以前这里
-      // 对每条会话并行「切会话 + 读历史」，几百条会话互相踩宿主的当前会话，
-      // 结果就是列表出现了、每条会话的内容却读成了空的。
-      const loaded: Session[] = []
-      const failures: string[] = []
-      if (workspacesError !== undefined) failures.push(`无法读取工作区：${workspacesError}`)
-      const fallbackModel = get().models.find((entry) => entry.isDefault) ?? get().models[0]
-      for (const workspace of workspaces) {
-        const project = get().projects.find((entry) => entry.id === workspace.id) ??
-          get().projects.find((entry) => normalizePath(entry.path) === normalizePath(workspace.path))
-        if (!project) continue
-        let summaries: SessionSummary[] = []
-        try {
-          summaries = await listHarnessSessions(workspace.id)
-        } catch (error) {
-          failures.push(error instanceof Error ? error.message : String(error))
-          continue
-        }
-        for (const summary of summaries) {
-          loaded.push({
-            id: summary.id,
-            projectId: project.id,
-            title: summary.title,
-            ...(summary.createdAt === undefined ? {} : { createdAt: summary.createdAt }),
-            updatedAt: summary.updatedAt,
-            pinned: summary.pinned,
-            archived: summary.archived,
-            // `/api/sessions` 不报告运行状态：这里是“没有在运行”，不是猜出来的。
-            status: 'idle',
-            messages: [],
-            changes: [],
-            model: summary.selection?.model ?? fallbackModel?.id ?? '',
-            ...(summary.selection?.provider === undefined ? {} : { provider: summary.selection.provider }),
-            effort: effortOf(summary.selection?.reasoningEffort),
-            approvalPolicy: 'ask',
-            ...(summary.mode === undefined ? {} : { mode: summary.mode }),
-            tokens: { input: 0, output: 0 },
-            contextUsed: 0,
-            lastEvent: '尚无运行',
-            runChain: [],
-          })
-        }
-      }
-
-      loaded.sort((a, b) => b.updatedAt - a.updatedAt)
-      const current = get().sessions
-      const drafts = current.filter((session) => !session.runId && session.id === get().activeSessionId)
-      const merged: Session[] = [
-        ...drafts,
-        ...loaded.filter((session) => !drafts.some((draft) => draft.id === session.id)),
-      ]
-      // 恢复上次打开的会话；但只恢复摘要里记了模式的会话。没有模式的旧会话进不了
-      // activeSessionId：工作台按模式投影，选中它会整页装配失败，刷新后还会回到
-      // 同一状态（浏览器档案锁死）。这种会话只在那一行写明原因，界面回到 hero。
-      const restoredSessionId = get().activeSessionId
-      const restoredRow = merged.find((session) => session.id === restoredSessionId)
-      const restorable = restoredRow !== undefined && restoredRow.mode !== undefined
-      const activeSessionId = restorable ? restoredSessionId : ''
-      const sessions = restoredRow !== undefined && !restorable
-        ? merged.map((session) => session.id === restoredRow.id
-          ? { ...session, status: 'error' as const, loadError: '旧会话没有记录模式，无法打开' }
-          : session)
-        : merged
-      set({
-        sessions,
-        sessionsLoaded: true,
-        sessionsError: failures.length === 0 ? undefined : failures.join('；'),
-        activeSessionId,
-        activeProjectId:
-          sessions.find((session) => session.id === activeSessionId)?.projectId ?? get().activeProjectId,
-        activityBySession: Object.fromEntries(
-          sessions.map((session) => [session.id, activityFromItems(session.id, session.messages)]),
-        ),
-        service: {
-          status: 'connected',
-          model: modelName,
-        },
-      })
+      const restoring = get().sessions.length === 0 ? get().activeSessionId : ''
+      await get().refreshSessions()
+      set({ service: { status: 'connected', model: modelName } })
       resetDraftSettings()
-      // 恢复出来的会话内容同样按需读一次：摘要里没有轮次（失败只标记那一行）。
-      const restored = sessions.find((session) => session.id === activeSessionId)
-      if (restored !== undefined) void loadSessionHistory(restored, false)
+      // 只在连接时恢复浏览器记下的会话；普通刷新不打开正文。
+      if (restoring !== '' && restoring === get().activeSessionId) {
+        const restored = get().sessions.find((entry) => entry.id === restoring)
+        if (restored !== undefined) void loadSessionHistory(restored, false)
+      }
+    },
+
+    refreshSessions: async () => {
+      directoryRequest?.abort()
+      const controller = new AbortController()
+      directoryRequest = controller
+      const projectId = get().activeProjectId
+      try {
+        if (projectId === '') throw new Error('宿主还没有报告工作区。')
+        const summaries = await listHarnessSessions(projectId, { signal: controller.signal })
+        if (controller.signal.aborted) return
+        const previous = new Map(get().sessions.map((row) => [row.id, row]))
+        const sessions = summaries
+          .map((summary) => sessionRow(summary, previous.get(summary.id)))
+          .sort((left, right) => right.updatedAt - left.updatedAt)
+        replaceDirectory(sessions)
+        set({ sessionsLoaded: true, sessionsError: undefined })
+      } catch (error) {
+        if (controller.signal.aborted) return
+        set({ sessionsLoaded: true, sessionsError: error instanceof Error ? error.message : String(error) })
+      }
     },
 
     setTheme: (theme) => set({ theme }),
@@ -1308,20 +1292,16 @@ export const useUIStore = create<UIState>()((set, get) => {
       resetDraftSettings()
       if (mode !== undefined && mode !== '') set({ draftMode: mode })
     },
-    deleteSession: (sessionId) => {
-      if (!get().sessions.some((session) => session.id === sessionId)) return
-      void deleteHarnessSession(sessionId).then(
-        () => {
-          removeSessionLocally(sessionId)
-          get().pushToast('会话已删除', 'info')
-        },
-        (error: unknown) => {
-          get().pushToast(
-            `无法删除会话：${error instanceof Error ? error.message : String(error)}`,
-            'error',
-          )
-        },
-      )
+    deleteSession: async (sessionId) => {
+      await deleteHarnessSession(sessionId)
+      replaceDirectory(get().sessions.filter((session) => session.id !== sessionId))
+      await get().refreshSessions()
+    },
+    clearAllSessions: async () => {
+      const result = await clearHarnessSessions()
+      replaceDirectory([])
+      await get().refreshSessions()
+      return result
     },
     renameSession: (sessionId, title) => {
       const clean = title.trim()
@@ -1586,7 +1566,6 @@ export const useUIStore = create<UIState>()((set, get) => {
               createdAt: detail.createdAt,
               updatedAt: detail.updatedAt,
               pinned: detail.pinned,
-              archived: false,
               status: 'running',
               messages: [userItem],
               changes: [],
@@ -1601,6 +1580,7 @@ export const useUIStore = create<UIState>()((set, get) => {
               runStartedAt: Date.now(),
               runChain: [],
             }
+            directoryRequest?.abort()
             set((current) => ({
               sessions: [created, ...current.sessions.filter((entry) => entry.id !== created.id)],
               activeSessionId: created.id,

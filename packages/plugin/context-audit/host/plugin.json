@@ -2,7 +2,7 @@
   "name": "context-audit",
   "version": "0.1.0",
   "entry": "index.mjs",
-  "description": "只读上下文审计：给 Agent 一个查当前会话上下文构成、缓存结构与未用工具的工具。",
+  "description": "上下文与用量。按当前会话的记录查看请求构成、缓存结构、模型用量与未使用的工具。",
   "dependencies": {},
   "permissions": {
     "tools": ["context_audit"],

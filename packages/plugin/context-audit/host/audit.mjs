@@ -8,7 +8,6 @@
 import { createHash } from 'node:crypto'
 
 const asRecord = (value) => (typeof value === 'object' && value !== null ? value : {})
-const numberOr = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0)
 const shortHash = (value) => createHash('sha1').update(String(value)).digest('hex').slice(0, 12)
 
 /** 字符级 token 估算：ASCII 每 4 字符 1 token，其余每字符 1 token（与宿主估算同口径）。 */
@@ -37,42 +36,22 @@ function contentText(content) {
   return JSON.stringify(content)
 }
 
-function firstCount(...values) {
-  for (const value of values) {
-    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value
+/** 估算的分项与总数都来自请求头，缺失时不推算。 */
+function requestEstimate({ data: { estimate }, seq }) {
+  if (!estimate || ![estimate.text, estimate.files, estimate.tools, estimate.images].every(
+    (count) => Number.isFinite(count) && count >= 0,
+  ) || estimate.total !== estimate.text + estimate.files + estimate.tools + estimate.images) {
+    throw new Error(`request/header at seq ${seq} has a missing or inconsistent estimate`)
   }
-  return null
+  return estimate
 }
 
-/** 从 attempt.usage 抽缓存计量；规范字段优先，再兼容 provider 原生字段。 */
-function extractCacheUsage(usage, rawInputTokens) {
-  if (!usage || typeof usage !== 'object' || !Number.isFinite(rawInputTokens)) return null
-  const canonicalRead = firstCount(usage.cacheReadTokens)
-  const canonicalWrite = firstCount(usage.cacheWriteTokens)
-  if (canonicalRead !== null || canonicalWrite !== null) {
-    const read = Math.min(canonicalRead ?? 0, rawInputTokens)
-    const write = Math.min(canonicalWrite ?? 0, rawInputTokens - read)
-    return { readTokens: read, writeTokens: write, inputTokens: rawInputTokens }
-  }
-  const anthropicRead = firstCount(usage.cache_read_input_tokens)
-  const anthropicWrite = firstCount(usage.cache_creation_input_tokens)
-  if (anthropicRead !== null || anthropicWrite !== null) {
-    const read = anthropicRead ?? 0
-    const write = anthropicWrite ?? 0
-    return { readTokens: read, writeTokens: write, inputTokens: rawInputTokens + read + write }
-  }
-  const deepseekHit = firstCount(usage.prompt_cache_hit_tokens)
-  if (deepseekHit !== null) {
-    const miss = firstCount(usage.prompt_cache_miss_tokens)
-    const read = Math.min(deepseekHit, rawInputTokens)
-    return { readTokens: read, writeTokens: 0, inputTokens: miss !== null ? read + miss : rawInputTokens }
-  }
-  const details = asRecord(usage.prompt_tokens_details)
-  const openaiCached = firstCount(details.cached_tokens)
-  if (openaiCached !== null) {
-    return { readTokens: Math.min(openaiCached, rawInputTokens), writeTokens: 0, inputTokens: rawInputTokens }
-  }
-  return null
+/** record 的输入总量已经包含缓存读写，两者合计不超过输入。 */
+function extractCacheUsage({ cacheReadTokens, cacheWriteTokens, inputTokens }) {
+  if (cacheReadTokens === undefined && cacheWriteTokens === undefined) return null
+  const readTokens = Math.min(cacheReadTokens ?? 0, inputTokens)
+  const writeTokens = Math.min(cacheWriteTokens ?? 0, inputTokens - readTokens)
+  return { readTokens, writeTokens, inputTokens }
 }
 
 function diffBlocks(beforeBlocks, afterBlocks) {
@@ -94,7 +73,7 @@ function diffBlocks(beforeBlocks, afterBlocks) {
 export function buildContextAudit(events, sessionId) {
   const steps = []
   const turns = []
-  const callIdToName = new Map()
+  const calledTools = new Set()
   let currentTurn = null
   let openStep = null
   let latestSnapshot = null
@@ -109,8 +88,7 @@ export function buildContextAudit(events, sessionId) {
     return currentTurn
   }
 
-  for (const rawEvent of events) {
-    const event = rawEvent
+  for (const event of events) {
     const data = asRecord(event.data)
     if (event.type === 'turn/start') {
       currentTurn = { turn: turns.length + 1, input: typeof data.input === 'string' ? data.input : '', startTime: event.time, endTime: null, outcome: null, compactions: { prune: 0, checkpoint: 0 } }
@@ -121,33 +99,21 @@ export function buildContextAudit(events, sessionId) {
     }
     if (event.type === 'request/header') {
       const turn = ensureTurn(event.time)
-      const raw = asRecord(data.estimate)
-      const stepNo = typeof data.step === 'number' ? data.step : steps.filter((entry) => entry.turn === turn.turn).length + 1
       const step = {
-        id: `${turn.turn}:${stepNo}`,
+        id: `${turn.turn}:${data.step}`,
         turn: turn.turn,
-        step: stepNo,
+        step: data.step,
         seq: event.seq,
         time: event.time,
-        provider: typeof data.provider === 'string' ? data.provider : '',
-        model: typeof data.model === 'string' ? data.model : '',
-        reasoningEffort: typeof data.reasoningEffort === 'string' ? data.reasoningEffort : null,
-        estimate: {
-          text: numberOr(raw.text),
-          files: numberOr(raw.files),
-          tools: numberOr(raw.tools),
-          images: numberOr(raw.images),
-          total: numberOr(raw.total),
-          unknownImages: numberOr(raw.unknownImages),
-        },
+        provider: data.provider,
+        model: data.model,
+        reasoningEffort: data.reasoningEffort ?? null,
+        estimate: requestEstimate(event),
         contextWindow: typeof data.contextWindow === 'number' && data.contextWindow > 0 ? data.contextWindow : null,
-        declaredTools: Array.isArray(data.tools) ? data.tools.filter((tool) => typeof tool === 'string') : [],
         compactions: { ...pending },
-        systemTokens: 0,
-        injectedTokens: 0,
-        conversationTokens: 0,
-        systemHash: '',
-        toolsHash: '',
+        systemTokens: null,
+        systemHash: null,
+        toolsHash: null,
         sections: [],
         schemas: [],
         toolCalls: 0,
@@ -157,9 +123,9 @@ export function buildContextAudit(events, sessionId) {
         inputTokens: 0,
         outputTokens: 0,
         hasUsage: false,
-        durationMs: 0,
+        durationMs: null,
         outcomes: [],
-        cacheReceipt: { calls: 0, receivedCalls: 0, readTokens: 0, writeTokens: 0, inputTokens: 0 },
+        cacheReceipt: { receivedCalls: 0, readTokens: 0, writeTokens: 0, inputTokens: 0 },
       }
       pending = { prune: 0, checkpoint: 0 }
       openStep = step
@@ -167,34 +133,22 @@ export function buildContextAudit(events, sessionId) {
       continue
     }
     if (event.type === 'request/snapshot') {
-      const snapshotData = asRecord(data.snapshot)
-      if (Object.keys(snapshotData).length > 0) latestSnapshot = snapshotData
+      if (data.snapshot !== undefined) latestSnapshot = data
+      else if (data.hash !== latestSnapshot?.hash) throw new Error(`request/snapshot at seq ${event.seq} has no matching snapshot`)
       if (latestSnapshot !== null && openStep !== null) {
-        const system = typeof latestSnapshot.system === 'string' ? latestSnapshot.system : ''
+        const { system, tools: rawSchemas, context } = latestSnapshot.snapshot
         const systemTokens = estimateTextTokens(system)
-        const injectedList = Array.isArray(latestSnapshot.injected) ? latestSnapshot.injected.filter((item) => typeof item === 'string') : []
-        const context = asRecord(latestSnapshot.context)
-        const rawSections = Array.isArray(context.sections) ? context.sections : []
-        const sections = rawSections.map((rawSection) => {
-          const section = asRecord(rawSection)
-          const text = typeof section.text === 'string' ? section.text : ''
-          return {
-            name: typeof section.name === 'string' ? section.name : '(unnamed)',
-            order: typeof section.order === 'number' ? section.order : 0,
-            tokens: estimateTextTokens(text),
-            hash: shortHash(text),
-          }
-        }).sort((a, b) => a.order - b.order)
-        const rawSchemas = Array.isArray(latestSnapshot.tools) ? latestSnapshot.tools : []
-        const schemas = rawSchemas.map((rawSchema) => {
-          const schema = asRecord(rawSchema)
-          const name = typeof schema.name === 'string' ? schema.name : '(unnamed)'
-          const payload = { name, description: schema.description, parameters: schema.parameters }
-          return { name, tokens: estimateTextTokens(JSON.stringify(payload)), hash: shortHash(JSON.stringify(payload)) }
+        if (systemTokens > openStep.estimate.text) {
+          throw new Error(`request/snapshot at seq ${event.seq} exceeds the request/header text estimate`)
+        }
+        const sections = context.sections.map(({ name, order, text }) => ({
+          name, order, tokens: estimateTextTokens(text), hash: shortHash(text),
+        })).sort((a, b) => a.order - b.order)
+        const schemas = rawSchemas.map(({ name, description, parameters }) => {
+          const payload = JSON.stringify({ name, description, parameters })
+          return { name, tokens: estimateTextTokens(payload), hash: shortHash(payload) }
         })
         openStep.systemTokens = systemTokens
-        openStep.injectedTokens = injectedList.reduce((sum, text) => sum + estimateTextTokens(text), 0)
-        openStep.conversationTokens = Math.max(0, openStep.estimate.text - systemTokens - openStep.injectedTokens)
         openStep.systemHash = shortHash(system)
         openStep.toolsHash = shortHash(JSON.stringify(rawSchemas))
         openStep.sections = sections
@@ -206,15 +160,16 @@ export function buildContextAudit(events, sessionId) {
       if (openStep !== null) {
         openStep.attempts += 1
         openStep.outcomes.push(typeof data.outcome === 'string' ? data.outcome : 'unknown')
-        if (typeof data.durationMs === 'number' && Number.isFinite(data.durationMs)) openStep.durationMs += data.durationMs
+        if (!Number.isFinite(data.durationMs)) openStep.durationMs = null
+        else if (openStep.attempts === 1) openStep.durationMs = data.durationMs
+        else if (openStep.durationMs !== null) openStep.durationMs += data.durationMs
         const usage = asRecord(data.usage)
-        openStep.cacheReceipt.calls += 1
         if (typeof usage.inputTokens === 'number' && Number.isFinite(usage.inputTokens)
           && typeof usage.outputTokens === 'number' && Number.isFinite(usage.outputTokens)) {
           openStep.inputTokens += usage.inputTokens
           openStep.outputTokens += usage.outputTokens
           openStep.hasUsage = true
-          const receipt = extractCacheUsage(usage, usage.inputTokens)
+          const receipt = extractCacheUsage(usage)
           if (receipt !== null) {
             openStep.cacheReceipt.receivedCalls += 1
             openStep.cacheReceipt.readTokens += receipt.readTokens
@@ -228,8 +183,8 @@ export function buildContextAudit(events, sessionId) {
       continue
     }
     if (event.type === 'tool/call') {
-      const name = typeof data.name === 'string' ? data.name : '(unknown)'
-      if (typeof data.callId === 'string') callIdToName.set(data.callId, name)
+      const { name } = data
+      calledTools.add(name)
       if (openStep !== null) {
         openStep.toolCalls += 1
         if (!openStep.toolNames.includes(name)) openStep.toolNames.push(name)
@@ -237,8 +192,6 @@ export function buildContextAudit(events, sessionId) {
       continue
     }
     if (event.type === 'tool/result') {
-      const name = (typeof data.callId === 'string' ? callIdToName.get(data.callId) : undefined) ?? '(unknown)'
-      void name
       if (openStep !== null) openStep.toolOutputTokens += estimateTextTokens(contentText(data.content))
       continue
     }
@@ -263,20 +216,28 @@ export function buildContextAudit(events, sessionId) {
   const cacheSteps = steps.map((step, index) => {
     const prev = index > 0 ? steps[index - 1] : null
     const structureKey = `${step.toolsHash}|${step.systemHash}`
-    if (structureKey !== lastStructureKey) {
+    if (step.systemTokens !== null && structureKey !== lastStructureKey) {
       structureVersion += 1
       lastStructureKey = structureKey
     }
+    // 动态注入属于消息。快照还没到时只有整项文本，不能拆出系统部分。
     const composition = [
-      { key: 'system', tokens: step.systemTokens },
+      ...(step.systemTokens === null ? [] : [{ key: 'system', tokens: step.systemTokens }]),
       { key: 'tools', tokens: step.estimate.tools },
-      { key: 'conversation', tokens: step.conversationTokens },
+      { key: 'conversation', tokens: step.estimate.text - (step.systemTokens ?? 0) },
       { key: 'files', tokens: step.estimate.files },
       { key: 'images', tokens: step.estimate.images },
     ]
-    const fixedTokens = step.systemTokens + step.estimate.tools
+    const fixedTokens = step.systemTokens === null ? null : step.systemTokens + step.estimate.tools
     let cache
-    if (prev === null) {
+    if (step.systemTokens === null || prev?.systemTokens === null) {
+      cache = {
+        status: 'unknown', primary: 'unknown', reasons: [], culprit: null,
+        reuseTokens: null, recomputeTokens: null, reuseRatio: null, lostTokens: null,
+        changedTools: { added: [], removed: [], changed: [] },
+        changedSections: { added: [], removed: [], changed: [] },
+      }
+    } else if (prev === null) {
       cache = {
         status: 'cold', primary: 'cold', reasons: ['cold'], culprit: '冷启动',
         reuseTokens: 0, recomputeTokens: step.estimate.total, reuseRatio: 0, lostTokens: 0,
@@ -360,10 +321,11 @@ export function buildContextAudit(events, sessionId) {
       model: step.model,
       reasoningEffort: step.reasoningEffort,
       total: step.estimate.total,
+      unknownImages: step.estimate.unknownImages,
       contextWindow: step.contextWindow,
       ratio: step.contextWindow !== null ? step.estimate.total / step.contextWindow : null,
       fixedTokens,
-      fixedShare: step.estimate.total > 0 ? fixedTokens / step.estimate.total : null,
+      fixedShare: fixedTokens !== null && step.estimate.total > 0 ? fixedTokens / step.estimate.total : null,
       composition,
       sections: step.sections.map((section) => ({
         ...section,
@@ -381,14 +343,11 @@ export function buildContextAudit(events, sessionId) {
       outputTokens: step.hasUsage ? step.outputTokens : null,
       durationMs: step.durationMs,
       outcomes: step.outcomes,
-      structureVersion,
+      structureVersion: step.systemTokens === null ? null : structureVersion,
       cache,
       cacheReceipt: {
-        calls: step.cacheReceipt.calls,
-        receivedCalls: step.cacheReceipt.receivedCalls,
-        readTokens: step.cacheReceipt.readTokens,
-        writeTokens: step.cacheReceipt.writeTokens,
-        inputTokens: step.cacheReceipt.inputTokens,
+        calls: step.attempts,
+        ...step.cacheReceipt,
         hitRate: step.cacheReceipt.inputTokens > 0 ? step.cacheReceipt.readTokens / step.cacheReceipt.inputTokens : null,
         received: step.cacheReceipt.receivedCalls > 0,
       },
@@ -417,7 +376,8 @@ export function buildContextAudit(events, sessionId) {
   const sectionMap = new Map()
   for (let index = 0; index < cacheSteps.length; index += 1) {
     const step = cacheSteps[index]
-    const prev = index > 0 ? cacheSteps[index - 1] : null
+    if (step.systemHash === null) continue
+    const prev = index > 0 && cacheSteps[index - 1].systemHash !== null ? cacheSteps[index - 1] : null
     for (const section of step.sections) {
       const entry = sectionMap.get(section.name) ?? {
         name: section.name, presentSteps: 0, addedSteps: 0, changedSteps: 0, removedSteps: 0, totalTokens: 0, maxTokens: 0,
@@ -448,12 +408,6 @@ export function buildContextAudit(events, sessionId) {
     .map((entry) => ({ ...entry, avgTokens: entry.presentSteps > 0 ? entry.totalTokens / entry.presentSteps : 0 }))
     .sort((a, b) => b.avgTokens - a.avgTokens)
 
-  const toolCallsByName = new Map()
-  for (const rawEvent of events) {
-    if (rawEvent.type !== 'tool/call') continue
-    const name = typeof asRecord(rawEvent.data).name === 'string' ? asRecord(rawEvent.data).name : '(unknown)'
-    toolCallsByName.set(name, (toolCallsByName.get(name) ?? 0) + 1)
-  }
   const schemaMap = new Map()
   for (const step of cacheSteps) {
     for (const schema of step.schemas) {
@@ -464,18 +418,18 @@ export function buildContextAudit(events, sessionId) {
     }
   }
   const unusedTools = [...schemaMap.values()]
-    .filter((entry) => (toolCallsByName.get(entry.name) ?? 0) === 0)
+    .filter((entry) => !calledTools.has(entry.name))
     .map((entry) => ({ ...entry, calls: 0, wastedTokens: entry.tokens * entry.declaredSteps }))
-  const toolSchemaTotal = cacheSteps.reduce((sum, step) => sum + numberOr(step.composition.find((part) => part.key === 'tools')?.tokens), 0)
+  const toolSchemaTotal = steps.reduce((sum, step) => sum + step.estimate.tools, 0)
 
   const totalSteps = cacheSteps.length
-  const totalEstimated = cacheSteps.reduce((sum, step) => sum + numberOr(step.total), 0)
-  const totalReuse = cacheSteps.reduce((sum, step) => sum + numberOr(step.cache.reuseTokens), 0)
-  const totalFixed = cacheSteps.reduce((sum, step) => sum + numberOr(step.fixedTokens), 0)
-  const systemVersions = (() => { let count = 0; let last = null; for (const step of cacheSteps) { if (step.systemHash !== last) { count += 1; last = step.systemHash } } return count })()
-  const toolsVersions = (() => { let count = 0; let last = null; for (const step of cacheSteps) { if (step.toolsHash !== last) { count += 1; last = step.toolsHash } } return count })()
+  const totalEstimated = cacheSteps.reduce((sum, step) => sum + step.total, 0)
+  const snapshots = cacheSteps.filter((step) => step.systemHash !== null)
+  const complete = snapshots.length === totalSteps && totalEstimated > 0
+  const measured = cacheSteps.filter((step) => step.inputTokens !== null)
+  const countVersions = (field) => snapshots.filter((step, index) => step[field] !== snapshots[index - 1]?.[field]).length
 
-  const receiptSteps = cacheSteps.filter((step) => step.cacheReceipt.received && step.cacheReceipt.inputTokens > 0)
+  const receiptSteps = cacheSteps.filter((step) => step.cacheReceipt.received)
   const receiptInput = receiptSteps.reduce((sum, step) => sum + step.cacheReceipt.inputTokens, 0)
   const receiptRead = receiptSteps.reduce((sum, step) => sum + step.cacheReceipt.readTokens, 0)
   const receiptWrite = receiptSteps.reduce((sum, step) => sum + step.cacheReceipt.writeTokens, 0)
@@ -487,10 +441,10 @@ export function buildContextAudit(events, sessionId) {
     summary: {
       turns: turns.length,
       steps: totalSteps,
-      inputTokens: cacheSteps.reduce((sum, step) => sum + numberOr(step.inputTokens), 0),
-      outputTokens: cacheSteps.reduce((sum, step) => sum + numberOr(step.outputTokens), 0),
+      inputTokens: measured.length ? measured.reduce((sum, step) => sum + step.inputTokens, 0) : null,
+      outputTokens: measured.length ? measured.reduce((sum, step) => sum + step.outputTokens, 0) : null,
       unknownUsageAttempts,
-      avgFixedShare: totalEstimated > 0 ? totalFixed / totalEstimated : null,
+      avgFixedShare: complete ? cacheSteps.reduce((sum, step) => sum + step.fixedTokens, 0) / totalEstimated : null,
       compactions: turns.reduce((sum, turn) => sum + turn.compactions.prune + turn.compactions.checkpoint, 0),
       estimatedTokens: totalEstimated,
     },
@@ -499,13 +453,13 @@ export function buildContextAudit(events, sessionId) {
       reuseSteps: cacheSteps.filter((step) => step.cache.status === 'reuse').length,
       breakSteps: breakSteps.length,
       coldSteps: cacheSteps.filter((step) => step.cache.status === 'cold').length,
-      reuseRatio: totalEstimated > 0 ? totalReuse / totalEstimated : null,
+      reuseRatio: complete ? cacheSteps.reduce((sum, step) => sum + step.cache.reuseTokens, 0) / totalEstimated : null,
       breakByReason,
       stepsWithReason,
-      lostTokens: breakSteps.reduce((sum, step) => sum + numberOr(step.cache.lostTokens), 0),
+      lostTokens: breakSteps.reduce((sum, step) => sum + step.cache.lostTokens, 0),
       structureVersions: structureVersion,
-      toolsVersions,
-      systemVersions,
+      toolsVersions: countVersions('toolsHash'),
+      systemVersions: countVersions('systemHash'),
       culprits: [...culpritMap.values()].sort((a, b) => b.lostTokens - a.lostTokens),
     },
     realReceipts: {

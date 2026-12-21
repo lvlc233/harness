@@ -368,18 +368,13 @@ export interface Session {
   /** 会话创建时使用的模式 id；服务端没报告时省略。 */
   mode?: string
   /**
-   * 打开这一行会话失败的原因（切会话或读历史的服务端原文）。
-   *
-   * 只在打开失败时存在；打开成功即清除。这一行不会因此被选中，主区停在原来
-   * 的会话上，所以 `status: 'error'` 配合它只表示“这一行打不开”，不是运行失败。
+   * 目录报告的损坏原因或打开会话时的错误。读不到正文的行也保留在目录里。
    */
   loadError?: string
   /** Latest Harness run bound to this session; absent for a draft session. */
   runId?: string
   /** Run ids from the session's first run to runId; events live in each run. */
   runChain?: string[]
-  /** Soft-deleted on the service; only present when archived sessions are loaded. */
-  archived?: boolean
 }
 
 /**

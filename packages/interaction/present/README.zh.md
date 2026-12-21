@@ -38,7 +38,7 @@ mountPresent(ctx, { cwd, owners: [myOwner] })
 给模型的协议是标记之间的一行 JSON：
 
 ```text
-<present>{"form":"focused","by":"user","reason":"你要看用量","blocks":[{"state":"usage","params":{}}]}</present>
+<present>{"form":"focused","by":"user","reason":"你要看本会话的文件","blocks":[{"state":"files","params":{}}]}</present>
 ```
 
 - `form`：`inline`（在对话里长出）、`focused`（接管整屏，对话收成一条可召回的线）、`ambient`（只在边上留一行）。
@@ -50,7 +50,7 @@ mountPresent(ctx, { cwd, owners: [myOwner] })
 
 ## Understand the implementation
 
-**目录。** `PresentService.catalog(sessionId)` 此刻把每个 owner 过一遍 `inspect(context)`。每条带状态 id、标题、可用形态、寿命（`task`：状态结束就收；`session`：会话在就在）以及这一刻有没有内容。内置 owner：`usage`（record 里的 assistant attempts）、`tasks`（持久任务 + 后台作业）、`files`（本会话读过或写过的文件，来自文件观察策略）、`subagents`（在运行的 activation）。没有内容的状态照样可以 present——面板打开后是空态或它真实的读取错误。
+**目录。** `PresentService.catalog(sessionId)` 此刻把每个 owner 过一遍 `inspect(context)`。每条带状态 id、标题、可用形态、寿命（`task`：状态结束就收；`session`：会话在就在）以及这一刻有没有内容。内置状态由三个 owner 提供，分别是 `tasks`（持久任务 + 后台作业）、`files`（本会话读过或写过的文件，来自文件观察策略）、`subagents`（在运行的 activation）。没有内容的状态照样可以 present——面板打开后是空态或它真实的读取错误。
 
 **提示词。** `present` hook 以 `order: 60` 运行，每次组装只读每个 owner 一次。状态 id、标题、支持的形态、参数提示和协议写进系统提示词。各状态的 `hasContent` 和可选的 `detail` 随本次请求的 `[Harness context]` 消息发送。owner 的 `inspect()` 抛错时，组装失败。
 
@@ -68,7 +68,7 @@ mountPresent(ctx, { cwd, owners: [myOwner] })
 
 ### What the model sees
 
-所有模式（含 chat）都能看到 `## 状态上屏（present）` 段。它说明「看下 X」怎么在目录里找、如何按 JSON 协议发起呈现和检查形态。没有内容的状态也可以呈现。每次请求还会为每个状态带一行实时信息，例如 `present usage: 有内容（2 次模型调用）`。
+所有模式（含 chat）都能看到 `## 状态上屏（present）` 段。它说明「看下 X」怎么在目录里找、如何按 JSON 协议发起呈现和检查形态。没有内容的状态也可以呈现。每次请求还会为每个状态带一行实时信息，例如 `present files: 有内容（2 个文件）`。
 
 ### Token effect
 
@@ -80,7 +80,7 @@ mountPresent(ctx, { cwd, owners: [myOwner] })
 
 ## Known Limitations
 
-- **内置四个 owner。** `ctx.present.registerOwner(owner)` 可注册插件状态，下一次组装可见。调用其返回的清理函数可撤销注册。
+- **内置三个 owner。** 插件通过 `ctx.present.registerOwner(owner)` 注册状态。例如，[上下文与用量](../../plugin/context-audit/README.zh.md) 注册 `plugin:context-audit`。注册的状态在下一次组装时可见，调用返回的清理函数即可撤销注册。
 - **`ambient` 由「有没有那一行渲染器」声明。** `forms` 只列 `inline` 与 `focused`；一个状态写了 `ambient()` 就等于它支持环境形态，`formsOf` 据此派生第三种形态。既不能在 `forms` 里声明 ambient 又没有渲染器，目录文本与拒绝文案也就不会和壳真能画出的东西不一致。
 - **这里不管钉住。** 钉住是壳对已上屏块的动作。
 - **没有配额。** 一次 present 可以带任意多块，由壳布局。

@@ -192,32 +192,8 @@ declare module 'cordis' {
 export interface PresentServiceOptions {
   /** 工作目录绝对值；owner 现读文件类状态时用。 */
   readonly cwd: string
-  /** 状态 owner；缺省用内置的四个（用量、任务与作业、文件、子代理）。 */
+  /** 状态 owner；未提供时使用内置状态。 */
   readonly owners?: readonly PresentOwner[]
-}
-
-/**
- * 用量 owner：本会话已经发生过的模型调用。
- *
- * attempt 是真实 provider 调用的记录，成功、失败、取消都算；没有 attempt 就
- * 是还没有内容。
- * @returns 状态 owner。
- */
-function usageOwner(): PresentOwner {
-  const attemptsOf = (context: PresentOwnerContext): number =>
-    context.record?.events().filter((event) => event.type === 'assistant/attempt').length ?? 0
-  return {
-    state: 'usage',
-    title: '用量',
-    forms: Object.freeze(['inline', 'focused'] as const),
-    lifetime: 'session',
-    inspect: (context) => {
-      const attempts = attemptsOf(context)
-      return attempts === 0
-        ? { hasContent: false }
-        : { hasContent: true, detail: `${attempts} 次模型调用` }
-    },
-  }
 }
 
 /**
@@ -301,12 +277,12 @@ function subagentsOwner(ctx: Context): PresentOwner {
 }
 
 /**
- * 内置的四个状态 owner：会话用量、任务与作业、文件、子代理。
+ * 任务与作业、文件、子代理由宿主提供，插件在自己的作用域登记其他状态。
  * @param ctx - 挂着 present 的 context。
  * @returns 状态 owner，按目录展示顺序。
  */
 function builtinOwners(ctx: Context): readonly PresentOwner[] {
-  return Object.freeze([usageOwner(), tasksOwner(ctx), filesOwner(ctx), subagentsOwner(ctx)])
+  return Object.freeze([tasksOwner(ctx), filesOwner(ctx), subagentsOwner(ctx)])
 }
 
 /**

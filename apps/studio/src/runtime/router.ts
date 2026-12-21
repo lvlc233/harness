@@ -46,21 +46,3 @@ export async function followAutomaticMode(): Promise<void> {
   const sessionId = useUIStore.getState().activeSessionId
   await setSessionPin(null, sessionId === '' ? undefined : sessionId)
 }
-
-/**
- * 清空宿主上的全部会话记录，并重置本地会话列表到空态。
- *
- * 破坏性操作；调用方必须先让用户确认。宿主空闲时才会成功，运行中返回 409。
- * @returns 删除数量与新会话 id。
- */
-export async function clearAllSessions(): Promise<{ removed: number; sessionId: string }> {
-  const body = await request<{ removed?: unknown; sessionId?: unknown }>('/sessions', {
-    method: 'DELETE',
-  })
-  const removed = typeof body.removed === 'number' ? body.removed : 0
-  const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
-  // 会话文件已删，本地列表必须清空；随后重新连一次宿主拿新会话。
-  useUIStore.setState({ sessions: [], activeSessionId: '' })
-  await useUIStore.getState().connectHarness()
-  return { removed, sessionId }
-}

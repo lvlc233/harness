@@ -255,7 +255,14 @@ test('12) 时间与实时状态只注入当前请求，系统前缀稳定且能�
   })
   const harness = await createHarness({ cwd, home, llmFactory: factory })
   try {
+    await writeFile(join(cwd, 'context.txt'), 'hello', 'utf8')
     for (const content of ['hi', 'next']) {
+      if (content === 'next') {
+        const read = await harness.ctx.tools.execute([
+          { callId: 'read-context', name: 'read_file', arguments: JSON.stringify({ path: 'context.txt' }) },
+        ])
+        assert.equal(read.results[0]?.isError, false)
+      }
       harness.agent.send({ content })
       await harness.agent.whenIdle()
     }
@@ -263,7 +270,7 @@ test('12) 时间与实时状态只注入当前请求，系统前缀稳定且能�
     const first = requests[0]!.messages
     const second = requests[1]!.messages
     const system = textOf(first[0]?.content)
-    assert.doesNotMatch(system, /Current time:|次模型调用/)
+    assert.doesNotMatch(system, /Current time:|1 个文件/)
     assert.match(system, /Time zone:/)
     assert.ok(system.includes(`Working directory: ${cwd}`))
     assert.match(system, /Platform:/)
@@ -274,8 +281,8 @@ test('12) 时间与实时状态只注入当前请求，系统前缀稳定且能�
     assert.deepEqual(second.slice(1, 3), [first[2], { role: 'assistant', content: 'ok' }])
     assert.equal(first.at(-1)?.content, 'hi')
     assert.equal(second.at(-1)?.content, 'next')
-    assert.match(textOf(first.at(-2)?.content), /present usage: 没有内容/)
-    assert.match(textOf(second.at(-2)?.content), /present usage: 有内容（1 次模型调用）/)
+    assert.match(textOf(first.at(-2)?.content), /present files: 没有内容/)
+    assert.match(textOf(second.at(-2)?.content), /present files: 有内容（1 个文件）/)
     const replayed = replayRequests(harness.record.events())
     assert.deepEqual(replayed.map((step) => step.request), requests)
     assert.deepEqual(replayed[0]!.snapshot.context.sections, replayed[1]!.snapshot.context.sections)

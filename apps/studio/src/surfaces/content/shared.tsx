@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
-import type { SessionBudgetStatus } from '@new-harness/client-ui-core/harness-runtime'
 import { Icon, type IconName } from '../../ui/icons'
 
 /**
@@ -294,22 +293,6 @@ export function KeyValues({ rows }: { rows: readonly KeyValueRow[] }) {
   )
 }
 
-/** 用量条：ratio 未知时不画填充，只写「未知」。 */
-export function Meter({ label, detail, ratio }: { label: string; detail: ReactNode; ratio?: number }) {
-  const width = ratio === undefined ? 0 : Math.max(0, Math.min(1, ratio)) * 100
-  return (
-    <div className="sf-meter">
-      <div className="sf-meter-head">
-        <span>{label}</span>
-        <span className="sf-meter-detail">{detail}</span>
-      </div>
-      <div className="sf-meter-track" data-unknown={ratio === undefined}>
-        {ratio === undefined ? null : <span className="sf-meter-fill" style={{ width: `${width}%` }} />}
-      </div>
-    </div>
-  )
-}
-
 /** 宿主的 `/api/status` 载荷（只读展示用；缺字段就是未知）。 */
 export interface HostStatusPayload {
   readonly schemaVersion?: number
@@ -322,14 +305,6 @@ export interface HostStatusPayload {
   readonly closing?: boolean
   readonly storageHealthy?: boolean
   readonly plan?: boolean
-  readonly budget?: SessionBudgetStatus
-  readonly usage?: { readonly inputTokens?: number; readonly outputTokens?: number; readonly totalTokens?: number }
-  readonly context?: {
-    readonly estimatedInputTokens?: number
-    readonly contextWindow?: number
-    readonly ratio?: number
-    readonly partial?: boolean
-  }
 }
 
 /** 宿主的 `/api/profile` 载荷（只读展示用）。 */
@@ -345,8 +320,7 @@ export interface HostProfilePayload {
 /**
  * 宿主当前打开的会话与界面里选中的会话不一致时的提示。
  *
- * `/api/usage`、`/api/trace`、`/api/jobs` 只认宿主当前会话；如果界面选中的是
- * 另一个（或还没打开），数据就不是这一屏的会话的。这里只陈述事实，不冒充。
+ * 轨迹表面把响应里的会话 id 和界面选中的会话核对。
  */
 export function SessionScopeNote({ hostSessionId }: { hostSessionId?: string }) {
   const activeSessionId = useUIStore((state) => state.activeSessionId)

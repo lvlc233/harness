@@ -2,7 +2,6 @@ import type { SurfaceDef } from '../../runtime/surfaces'
 import { SessionsSurface } from './sessions'
 import { FilesSurface } from './files'
 import { TasksSurface } from './tasks'
-import { UsageSurface } from './usage'
 import { TraceSurface } from './trace'
 import { ExtensionsSurface } from './extensions'
 import { SubagentsSurface } from './subagents'
@@ -41,15 +40,6 @@ export const contentSurfaceDefs: readonly SurfaceDef[] = [
     icon: 'tasks',
     keywords: ['任务', '作业', '后台', 'task', 'tasks', 'jobs', 'kill', '输出'],
     component: TasksSurface,
-  },
-  {
-    id: 'usage',
-    title: '用量',
-    kind: 'panel',
-    group: '查看',
-    icon: 'usage',
-    keywords: ['用量', 'token', '成本', '预算', 'usage', 'budget', 'context', '上下文'],
-    component: UsageSurface,
   },
   {
     id: 'trace',

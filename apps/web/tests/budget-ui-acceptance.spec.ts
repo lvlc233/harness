@@ -5,13 +5,10 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { makeDistFixture } from './dist-fixture.ts'
 
-// `packages/client-ui` is excluded from the root tsconfig include list, so the budget
-// runtime is loaded through a non-literal specifier and typed locally. A static import
-// would pull the excluded client-ui sources into `tsc --noEmit`.
+// 浏览器包由 Studio 编译，这里动态导入，避免把浏览器源码带入根仓类型检查。
 const harnessRuntimeSpecifier: string = '@new-harness/client-ui-core/harness-runtime'
 
-// harness-runtime resolves API paths against the browser location; the runtime test
-// installs a fetch shim that resolves the same relative paths against the real web host.
+// 让测试中的相对请求按浏览器语义发往真实 Web 服务。
 ;(globalThis as unknown as Record<string, unknown>).location = new URL('http://127.0.0.1/')
 
 interface SessionBudgetStatus {
@@ -32,8 +29,9 @@ interface SessionBudgetView {
 }
 
 interface HarnessRuntimeModule {
-  readSessionBudget(signal?: AbortSignal): Promise<SessionBudgetView>
-  writeSessionBudget(budget: SessionBudgetStatus | null): Promise<SessionBudgetView>
+  readSessionBudget(sessionId: string, signal?: AbortSignal): Promise<SessionBudgetView>
+  writeSessionBudget(sessionId: string, budget: SessionBudgetStatus | null): Promise<SessionBudgetView>
+  readUsage(sessionId: string, signal?: AbortSignal): Promise<{ sessionId: string }>
 }
 
 async function startBudgetHost(root: string): Promise<{
@@ -50,7 +48,7 @@ async function startBudgetHost(root: string): Promise<{
   return { home, webUrl: web.url, close: () => web.close() }
 }
 
-test('readSessionBudget/writeSessionBudget round-trip through the real web host', { timeout: 180_000 }, async () => {
+test('预算和用量指定已打开会话，不跟随宿主切换目标', { timeout: 180_000 }, async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'v8-budget-runtime-'))
   const dist = await makeDistFixture()
   const oldDist = process.env.HARNESS_DIST
@@ -65,28 +63,28 @@ test('readSessionBudget/writeSessionBudget round-trip through the real web host'
       return originalFetch(target, init)
     }) as typeof fetch
 
-    const { readSessionBudget, writeSessionBudget } = (await import(harnessRuntimeSpecifier)) as HarnessRuntimeModule
+    const { readSessionBudget, writeSessionBudget, readUsage } = (await import(harnessRuntimeSpecifier)) as HarnessRuntimeModule
+    const { sessionId } = await (await fetch('/api/session')).json() as { sessionId: string }
+    const other = await (await fetch('/api/session', { method: 'POST' })).json() as { sessionId: string }
+    assert.notEqual(sessionId, other.sessionId)
+    assert.equal((await readSessionBudget(sessionId)).budget, undefined)
+    assert.equal((await readUsage(sessionId)).sessionId, sessionId)
+    assert.equal((await readUsage(other.sessionId)).sessionId, other.sessionId)
+    await assert.rejects(readUsage('not-open'), { status: 404 })
+    await assert.rejects(readSessionBudget('not-open'), { status: 404 })
+    await assert.rejects(writeSessionBudget('not-open', { maxTotalTokens: 17 }), { status: 404 })
 
-    const initial = await readSessionBudget()
-    assert.equal(initial.budget, undefined)
-    const rawInitial = (await (await originalFetch(new URL('/api/session', activeHost.webUrl))).json()) as { budget?: unknown }
-    assert.equal(rawInitial.budget, undefined)
-
-    const written = await writeSessionBudget({ maxTotalTokens: 5000, maxInputTokens: 4000 })
+    const written = await writeSessionBudget(sessionId, { maxTotalTokens: 5000, maxInputTokens: 4000 })
     assert.deepEqual(written.budget, { maxTotalTokens: 5000, maxInputTokens: 4000 })
     assert.deepEqual(written.usage, { inputTokens: 0, outputTokens: 0, totalTokens: 0 })
 
-    const rawAfterWrite = (await (await originalFetch(new URL('/api/session', activeHost.webUrl))).json()) as {
-      budget?: unknown
-      usage?: unknown
-    }
-    assert.deepEqual(rawAfterWrite.budget, { maxTotalTokens: 5000, maxInputTokens: 4000 })
-    assert.deepEqual(rawAfterWrite.usage, { inputTokens: 0, outputTokens: 0, totalTokens: 0 })
-
-    const cleared = await writeSessionBudget(null)
+    assert.deepEqual(await readSessionBudget(sessionId), written)
+    const current = await (await fetch('/api/session')).json() as { sessionId: string; budget?: unknown }
+    assert.equal(current.sessionId, other.sessionId)
+    assert.equal(current.budget, undefined)
+    const cleared = await writeSessionBudget(sessionId, null)
     assert.equal(cleared.budget, undefined)
-    const rawAfterClear = (await (await originalFetch(new URL('/api/session', activeHost.webUrl))).json()) as { budget?: unknown }
-    assert.equal(rawAfterClear.budget, undefined)
+    assert.equal((await readSessionBudget(sessionId)).budget, undefined)
   } finally {
     globalThis.fetch = originalFetch
     if (host) await host.close()
@@ -113,17 +111,18 @@ test('writeSessionBudget surfaces the server 400 message and leaves the budget u
     }) as typeof fetch
 
     const { writeSessionBudget } = (await import(harnessRuntimeSpecifier)) as HarnessRuntimeModule
+    const { sessionId } = await (await fetch('/api/session')).json() as { sessionId: string }
 
     await assert.rejects(
-      writeSessionBudget({ maxTotalTokens: 0 }),
+      writeSessionBudget(sessionId, { maxTotalTokens: 0 }),
       /budget\.maxTotalTokens must be a positive integer/,
     )
     await assert.rejects(
-      writeSessionBudget({ maxInputTokens: 3 }),
+      writeSessionBudget(sessionId, { maxInputTokens: 3 }),
       /budget\.maxTotalTokens is required/,
     )
     await assert.rejects(
-      writeSessionBudget({ maxTotalTokens: 10, surprise: 1 } as SessionBudgetStatus),
+      writeSessionBudget(sessionId, { maxTotalTokens: 10, surprise: 1 } as SessionBudgetStatus),
       /budget has unknown field "surprise"/,
     )
 

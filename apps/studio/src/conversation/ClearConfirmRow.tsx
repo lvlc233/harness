@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { Icon } from '../ui/icons'
-import { clearAllSessions } from '../runtime/router'
 
 /** 内联清空确认的属性。 */
 export interface ClearConfirmRowProps {
@@ -19,7 +18,7 @@ export interface ClearConfirmRowProps {
  * @returns 确认行。
  */
 export function ClearConfirmRow({ onKeep }: ClearConfirmRowProps) {
-  // 数量取召唤那一刻的会话数：清空成功后会话列表先变空，确认句里的数字不能跟着变成 0。
+  // 数量取召唤那一刻的会话数：清空过程中刷新目录不改变已经确认的数量。
   const [count] = useState(() => useUIStore.getState().sessions.length)
   const busySession = useUIStore((state) => state.sessions.some(
     (session) => session.status === 'running' || session.status === 'waiting',
@@ -40,7 +39,7 @@ export function ClearConfirmRow({ onKeep }: ClearConfirmRowProps) {
     setBusy(true)
     setError(undefined)
     try {
-      const result = await clearAllSessions()
+      const result = await useUIStore.getState().clearAllSessions()
       setComposerDraft('')
       pushToast(
         result.removed === 0 ? '没有可清空的会话' : `已清空 ${result.removed} 个会话`,
@@ -53,7 +52,6 @@ export function ClearConfirmRow({ onKeep }: ClearConfirmRowProps) {
     }
   }
 
-  // 清空进行中会话列表会先被清空，这时不能把行换成“没有可清空的会话”。
   if (count === 0 && !busy) {
     return (
       <div className="dock-confirm" role="group" aria-label="清空会话确认">

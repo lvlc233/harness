@@ -38,7 +38,7 @@ mountPresent(ctx, { cwd, owners: [myOwner] })
 The model-facing protocol is one line of JSON inside the markers:
 
 ```text
-<present>{"form":"focused","by":"user","reason":"你要看用量","blocks":[{"state":"usage","params":{}}]}</present>
+<present>{"form":"focused","by":"user","reason":"你要看本会话的文件","blocks":[{"state":"files","params":{}}]}</present>
 ```
 
 - `form`: `inline` (grows in the conversation), `focused` (takes the screen; the conversation collapses to a recallable line), `ambient` (one line at the side).
@@ -50,7 +50,7 @@ The service exports `PresentSplitter` and `parsePresentPayload`; the loop uses t
 
 ## Understand the implementation
 
-**Catalog.** `PresentService.catalog(sessionId)` maps every owner through `inspect(context)` right now. Each entry carries the state id, title, supported forms, lifetime (`task` = close when the state ends, `session` = live as long as the session), and whether there is content at this moment. Built-in owners: `usage` (assistant attempts in the record), `tasks` (durable tasks + background jobs), `files` (files read or written this session, from the filesystem observation policy), `subagents` (running activations). A state with no content is still presentable — the panel opens on its empty state or its real read error.
+**Catalog.** `PresentService.catalog(sessionId)` maps every owner through `inspect(context)` right now. Each entry carries the state id, title, supported forms, lifetime (`task` = close when the state ends, `session` = live as long as the session), and whether there is content at this moment. The built-in owners are `tasks` (durable tasks + background jobs), `files` (files read or written this session, from the filesystem observation policy), and `subagents` (running activations). A state with no content is still presentable — the panel opens on its empty state or its real read error.
 
 **Prompt.** The `present` hook runs at `order: 60` and reads each owner once per assembly. The system prompt contains the state ids, titles, supported forms, parameter hints and protocol. The hook contributes each state's `hasContent` and optional `detail` to the current request's `[Harness context]` message. If an owner's `inspect()` throws, assembly fails.
 
@@ -68,7 +68,7 @@ The service exports `PresentSplitter` and `parsePresentPayload`; the loop uses t
 
 ### What the model sees
 
-In all modes, including chat, the `## 状态上屏（present）` section explains how to match “看下 X” against the catalog, request a state with JSON and check its form. Empty states are still presentable. Each request also carries a live line per state, such as `present usage: 有内容（2 次模型调用）`.
+In all modes, including chat, the `## 状态上屏（present）` section explains how to match “看下 X” against the catalog, request a state with JSON and check its form. Empty states are still presentable. Each request also carries a live line per state, such as `present files: 有内容（2 个文件）`.
 
 ### Token effect
 
@@ -80,7 +80,7 @@ Changes in call counts, task counts or other inspection results leave the system
 
 ## Known Limitations
 
-- **Four built-in owners.** `ctx.present.registerOwner(owner)` adds a plugin state to the next assembly. Its disposer removes the state.
+- **Three built-in owners.** Plugins add states with `ctx.present.registerOwner(owner)`. For example, the [Context and usage plugin](../../plugin/context-audit/README.md) registers `plugin:context-audit` (上下文与用量). The next assembly includes the state. Calling the disposer removes it.
 - **`ambient` is declared by having the renderer.** `forms` lists only `inline` and `focused`; a state is ambient-capable exactly when it implements `ambient()`, and `formsOf` derives the third form from it. Declaring `ambient` in `forms` while implementing nothing is not expressive but impossible, so the catalog and the rejection message cannot disagree with what the shell can actually draw.
 - **No pinning here.** Pinning is a shell action on an already-presented block.
 - **No quota.** A present may carry any number of blocks; the shell lays them out.

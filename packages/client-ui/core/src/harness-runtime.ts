@@ -208,12 +208,30 @@ export interface SessionBudgetView {
   readonly usage?: SessionUsageStatus
 }
 
-/**
- * 把响应里的 budget/usage 规整成可展示的视图。
- * @param body - `/api/session` 或 `/api/session/budget` 的响应。
- * @returns 预算视图。
- */
-function budgetViewOf(body: { readonly budget?: unknown; readonly usage?: unknown }): SessionBudgetView {
+/** 视图以查询参数指定会话，返回值的形状由注册视图的插件定义。 */
+export function readRecordView(sessionId: string, name: string, signal?: AbortSignal): Promise<unknown> {
+  const path = `/record-views/${encodeURIComponent(name)}?sessionId=${encodeURIComponent(sessionId)}`
+  return request(path, { signal, headers: { 'x-session-id': sessionId } })
+}
+
+/** 预算和用量只读写指定的已打开会话。空请求头会让服务端把操作落到其他会话。 */
+async function sessionRequest<T extends { sessionId?: unknown }>(
+  sessionId: string,
+  path: string,
+  options: RequestInit,
+): Promise<T> {
+  if (sessionId.trim() === '') throw new Error('请先打开会话。')
+  const headers = new Headers(options.headers)
+  headers.set('x-session-id', sessionId)
+  const body = await request<T>(path, { ...options, headers })
+  if (body.sessionId !== sessionId) throw new Error(`宿主返回的会话与请求的 ${sessionId} 不一致。`)
+  return body
+}
+
+type SessionBudgetResponse = { sessionId?: unknown; budget?: unknown; usage?: unknown }
+
+/** 把会话头或预算回执规整成可展示的视图。 */
+function budgetViewOf(body: SessionBudgetResponse): SessionBudgetView {
   return {
     ...(isStatusBudget(body.budget) ? { budget: body.budget } : {}),
     ...(isStatusUsage(body.usage) ? { usage: body.usage } : {}),
@@ -221,26 +239,26 @@ function budgetViewOf(body: { readonly budget?: unknown; readonly usage?: unknow
 }
 
 /**
- * 读当前会话的预算与累计用量（`GET /api/session`）。
+ * 读指定会话的预算与累计用量（`GET /api/session`）。
+ * @param sessionId - 已打开的会话 id。
  * @param signal - 取消信号。
  * @returns 预算视图。
  */
-export async function readSessionBudget(signal?: AbortSignal): Promise<SessionBudgetView> {
-  const body = await request<{ budget?: unknown; usage?: unknown }>('/session', {
-    ...(signal === undefined ? {} : { signal }),
-  })
+export async function readSessionBudget(sessionId: string, signal?: AbortSignal): Promise<SessionBudgetView> {
+  const body = await sessionRequest<SessionBudgetResponse>(sessionId, '/session', { signal })
   return budgetViewOf(body)
 }
 
 /**
- * 设置或清除当前会话预算（`POST /api/session/budget`）。
+ * 设置或清除指定会话预算（`POST /api/session/budget`）。
  *
  * 失败时抛错，调用方保留旧视图；`null` 表示清除。
+ * @param sessionId - 已打开的会话 id。
  * @param budget - 预算对象或 null。
  * @returns 保存后的预算视图。
  */
-export async function writeSessionBudget(budget: SessionBudgetStatus | null): Promise<SessionBudgetView> {
-  const body = await request<{ budget?: unknown; usage?: unknown }>('/session/budget', {
+export async function writeSessionBudget(sessionId: string, budget: SessionBudgetStatus | null): Promise<SessionBudgetView> {
+  const body = await sessionRequest<SessionBudgetResponse>(sessionId, '/session/budget', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ budget }),
@@ -1086,10 +1104,9 @@ export type SessionSummary = {
   /** 创建时间；`/api/sessions` 不报告时省略，不能拿 `updatedAt` 顶替。 */
   createdAt?: number
   updatedAt: number
-  archived: boolean
   pinned: boolean
-  latestRunId?: string
-  active: boolean
+  /** 已保存但无法读取的行带宿主报告的原始错误。 */
+  error?: string
   /** 会话当前的模型选择；`/api/sessions` 不报告时省略。 */
   selection?: SessionModelSelection
   /** 会话创建/恢复时选择的模式 id；`/api/sessions` 不报告时省略。 */
@@ -1102,6 +1119,7 @@ type RawSession = {
   id?: unknown
   title?: unknown
   preview?: unknown
+  error?: unknown
   updatedAt?: unknown
   provider?: unknown
   model?: unknown
@@ -1128,9 +1146,10 @@ function selectionFieldsOf(raw: RawSession): { selection?: SessionModelSelection
   }
 }
 
+/** 读取完整会话目录。被更新的请求取代后，迟到的响应不能清除新会话的运行记录。 */
 export async function listHarnessSessions(
   workspaceId: string,
-  options: { includeArchived?: boolean; signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal } = {},
 ): Promise<SessionSummary[]> {
   const body = await request<{ sessions?: RawSession[] }>('/sessions', { signal: options.signal })
   if (!Array.isArray(body.sessions)) throw new Error('本地 Harness 服务没有返回会话列表。')
@@ -1144,32 +1163,62 @@ export async function listHarnessSessions(
     }
     const title = typeof session.title === 'string' && session.title !== ''
       ? session.title
-      : typeof session.preview === 'string' && session.preview !== '' ? session.preview : '新会话'
+      : typeof session.preview === 'string' && session.preview !== '' ? session.preview
+        : typeof session.error === 'string' ? session.id : '新会话'
     summaries.push({
       id: session.id,
       workspaceId,
       title,
       updatedAt: session.updatedAt,
-      archived: false,
       pinned: false,
+      ...(typeof session.error === 'string' ? { error: session.error } : {}),
       ...selectionFieldsOf(session),
       ...(typeof session.mode === 'string' && session.mode !== '' ? { mode: session.mode } : {}),
-      // `/api/sessions` 不报告运行状态。这里的 active 不能拿“当前会话”顶替：
-      // store 把它当作“正在运行”，标错会禁掉该会话的发送。
-      active: false,
     })
   }
+  options.signal?.throwIfAborted()
+  const ids = new Set(summaries.map((summary) => summary.id))
+  discardSessions((id) => !ids.has(id))
   return summaries
 }
 
 /**
- * 新建会话：`POST /api/session` 不带目标即创建；给了 `mode` 时按该模式建。
- * 返回的 id 优先取自响应体，缺省时读 `/api/status` 报告的当前会话。
- * @param workspaceId - 工作区 id。
- * @param title - 会话标题。
- * @param mode - 模式 id；省略时用服务端默认。
- * @returns 新会话详情。
+ * 释放已删除会话的请求路由与运行正文。宿主也可能在其他标签页删除会话。
+ * @param removed - 该会话是否已被删除。
  */
+function discardSessions(removed: (id: string) => boolean): void {
+  if (currentSessionId !== null && removed(currentSessionId)) currentSessionId = null
+  for (const [runId, run] of runs) {
+    if (run.sessionId !== undefined && removed(run.sessionId)) runs.delete(runId)
+  }
+}
+
+/** 删除指定会话，不切换到目标，也不触发历史恢复。 */
+export async function deleteHarnessSession(sessionId: string): Promise<void> {
+  const receipt = await request<{ sessionId?: unknown; deleted?: unknown }>('/session/delete', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId }),
+  })
+  if (receipt.sessionId !== sessionId || receipt.deleted !== true) {
+    throw new Error(`宿主未确认删除会话 ${sessionId}。`)
+  }
+  discardSessions((id) => id === sessionId)
+}
+
+/** 清空宿主会话后，默认请求指向回执里的新会话。 */
+export async function clearHarnessSessions(): Promise<{ removed: number; sessionId: string }> {
+  const receipt = await request<{ removed?: unknown; sessionId?: unknown }>('/sessions', { method: 'DELETE' })
+  const { removed, sessionId } = receipt
+  if (typeof removed !== 'number' || !Number.isInteger(removed) || removed < 0 ||
+      typeof sessionId !== 'string' || sessionId === '') {
+    throw new Error('宿主未确认清空会话。')
+  }
+  runs.clear()
+  currentSessionId = sessionId
+  return { removed, sessionId }
+}
+
 /**
  * 读当前打开会话的头：`GET /api/session`。
  *
@@ -1242,6 +1291,7 @@ export async function setSessionPin(mode: string | null, sessionId?: string): Pr
   return body.pinnedMode
 }
 
+/** 新建会话；给了模式时按该模式创建。 */
 export async function createHarnessSession(
   workspaceId: string,
   title?: string,
@@ -1272,9 +1322,7 @@ export async function createHarnessSession(
     // 会话刚在这里创建，`now` 是客户端观察到的创建时刻，不是从服务端字段猜的。
     createdAt: now,
     updatedAt: now,
-    archived: false,
     pinned: false,
-    active: false,
     runIds: [],
     ...(mode === undefined || mode === '' ? {} : { mode }),
   }
@@ -1682,15 +1730,15 @@ export interface UsagePayload {
 }
 
 /**
- * 读取当前会话的用量汇总。
+ * 读取指定会话的用量汇总。
+ * @param sessionId - 已打开的会话 id。
  * @param signal - 取消信号。
  * @returns 用量载荷。
  */
-export async function readUsage(signal?: AbortSignal): Promise<UsagePayload> {
-  const body = await request<Record<string, unknown>>('/usage', { signal })
+export async function readUsage(sessionId: string, signal?: AbortSignal): Promise<UsagePayload> {
+  const body = await sessionRequest<UsagePayload>(sessionId, '/usage', { signal })
   if (
     body.schemaVersion !== 1
-    || typeof body.sessionId !== 'string'
     || typeof body.calls !== 'number'
     || typeof body.inputTokens !== 'number'
     || typeof body.outputTokens !== 'number'
@@ -1699,7 +1747,7 @@ export async function readUsage(signal?: AbortSignal): Promise<UsagePayload> {
   ) {
     throw new Error('本地 Harness 服务没有返回用量数据。')
   }
-  return body as unknown as UsagePayload
+  return body
 }
 
 /**
@@ -1748,6 +1796,7 @@ async function openHarnessSession(id: string, signal?: AbortSignal): Promise<Ses
 
   for (const view of views) {
     runs.set(view.id, {
+      sessionId: id,
       view,
       reducer: null,
       events: [],
@@ -1767,11 +1816,7 @@ async function openHarnessSession(id: string, signal?: AbortSignal): Promise<Ses
     ...(first === undefined ? {} : { createdAt: first.createdAt }),
     // 没有任何轮次时没有可报告的更新时间，0 表示未知。
     updatedAt: last?.updatedAt ?? 0,
-    archived: false,
     pinned: false,
-    ...(last === undefined ? {} : { latestRunId: last.id }),
-    // 历史会话在读的时候没有在跑的运行；store 只把 active 当作“运行中”。
-    active: false,
     runIds: views.map((view) => view.id),
   }
 }
@@ -1870,6 +1915,8 @@ export async function readHarnessTrace(sessionId?: string, signal?: AbortSignal)
 
 /** 一次运行：页面事件流 + 归约后的 RunView。 */
 type RunRecord = {
+  /** 运行所属的会话，历史与实时运行都按它释放。 */
+  sessionId?: string
   view: RunView
   reducer: LiveRunReducer | null
   events: PageEvent[]
@@ -2150,6 +2197,7 @@ export async function startRun(
   reducer.run.approvalPolicy = approvalPolicyOf(settings.approvalPolicy)
   reducer.run.effort = settings.reasoningEffort
   const record: RunRecord = {
+    sessionId: settings.sessionId ?? currentSessionId ?? undefined,
     view: reducer.run,
     reducer,
     events: [],
@@ -2291,9 +2339,4 @@ export async function updateHarnessSession(
   _patch: { title?: string; pinned?: boolean },
 ): Promise<SessionDetail> {
   throw new Error('当前后端未接入：修改会话。')
-}
-
-/** 删除会话当前后端未接入。 */
-export async function deleteHarnessSession(_id: string): Promise<SessionDetail> {
-  throw new Error('当前后端未接入：删除会话。')
 }

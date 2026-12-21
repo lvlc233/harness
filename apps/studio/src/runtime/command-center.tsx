@@ -1,34 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { filterCommands, useStudioCommands, type StudioCommand } from './commands'
-import { useSurfaces, type SurfaceDef } from './surfaces'
-import { Icon, type IconName } from '../ui/icons'
+import type { SurfaceDef } from './surfaces'
+import { Icon } from '../ui/icons'
+import { useSessionRows } from './session-rows'
 
 /** 命令中心里的一条可执行项：与 `/` 菜单同一份命令，外加会话行。 */
 type CommandResult = StudioCommand
 
 /**
- * 相对时间：只给人类读的一个短标签，不参与任何事实判断。
- * @param value - 毫秒时间戳。
- * @returns “刚刚 / 12 分钟 / 3 小时 / 2 天”。
- */
-function timeAgo(value: number): string {
-  const delta = Date.now() - value
-  if (delta < 60_000) return '刚刚'
-  if (delta < 3_600_000) return `${Math.floor(delta / 60_000)} 分钟前`
-  if (delta < 86_400_000) return `${Math.floor(delta / 3_600_000)} 小时前`
-  return `${Math.floor(delta / 86_400_000)} 天前`
-}
-
-/**
- * 命令中心：唯一的“门”。
- *
- * 常驻界面里没有导航；新会话、旧会话、文件/任务/用量/轨迹/扩展/设置与插件
- * 表面都从这里进入。⌘K 打开；输入过滤，↑↓ 选择，↵ 执行，esc 关闭。
+ * 命令中心：搜索目录会话、操作与表面。⌘K 打开；输入过滤，↑↓ 选择，↵ 执行，esc 关闭。
  */
 function CommandCenter({ close }: { close: () => void }) {
-  const surfaces = useSurfaces()
-  const sessions = useUIStore((state) => state.sessions)
+  const sessions = useSessionRows()
   const commands = useStudioCommands()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
@@ -36,15 +20,14 @@ function CommandCenter({ close }: { close: () => void }) {
 
   // 会话是数据，不是命令：它们只在这里并入列表，`/` 菜单不列它们。
   const results = useMemo<readonly CommandResult[]>(() => {
-    const ordered = [...sessions].sort((left, right) => right.updatedAt - left.updatedAt)
     return [
       ...commands,
-      ...ordered.map((session): CommandResult => ({
+      ...sessions.map((session): CommandResult => ({
         key: `session:${session.id}`,
         group: '会话',
-        label: session.title === '' ? '未命名会话' : session.title,
-        hint: timeAgo(session.updatedAt),
-        icon: 'sessions' as IconName,
+        label: session.title,
+        hint: [session.current && '当前', session.status, session.time, session.sameTitle && session.id].filter(Boolean).join(' · '),
+        icon: 'sessions',
         keywords: `session 会话 ${session.id}`,
         run: () => {
           useUIStore.getState().setActiveSession(session.id)

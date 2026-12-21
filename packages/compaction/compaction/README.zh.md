@@ -133,7 +133,7 @@ const outcome = await ctx.compaction.compactNow(record, { route: currentRoute, s
 
 ## Known Limitations
 
-- **摘要用量不计价。** `compaction/checkpoint.usage` 记录 provider 返回的计量，但用量页面只统计 `assistant/attempt` 调用；摘要调用不出现在那里。
+- **摘要用量不计价。** `compaction/checkpoint.usage` 记录供应商返回的计量。会话账单只统计 `assistant/attempt` 调用。
 - **摘要读不到图片。** 占位保留身份，不保留内容。只有图片、几乎没有文本的跨度可能因为检查点消息无法低于近零文本价而失败 `SUMMARY_NOT_SMALLER`。
 - **极短的手动跨度不能缩小。** 手动压缩不看压力阈值，但检查点消息仍必须比跨度便宜；低于框定价的跨度以 `SUMMARY_NOT_SMALLER` 失败，而不是写一条更大的检查点。
 - **图片 token 不在历史价里。** 图片密集会话的压力估计偏低；`headroomTokens` 吸收差额。

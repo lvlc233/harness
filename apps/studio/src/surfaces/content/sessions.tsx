@@ -1,16 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
-import {
-  forkHarnessSession,
-  listHarnessSessions,
-  request,
-  type SessionSummary,
-} from '@new-harness/client-ui-core/harness-runtime'
-import type { SessionStatus } from '@new-harness/client-ui-core/types'
-import { relativeTime } from '@new-harness/client-ui-core/format'
+import { forkHarnessSession, request } from '@new-harness/client-ui-core/harness-runtime'
+import { useSessionRows, type SessionRowData } from '../../runtime/session-rows'
+import { SessionRow } from '../../ui/SessionRow'
 import { Icon } from '../../ui/icons'
-import { useSurfaces, type SurfaceRenderProps } from '../../runtime/surfaces'
-import { Action, Chip, Empty, Failure, Loading, Section, errorText } from './shared'
+import type { SurfaceRenderProps } from '../../runtime/surfaces'
+import { Action, Empty, Failure, Loading, Section, errorText } from './shared'
 
 /** `/api/sessions/search` 的一条命中片段。 */
 interface SearchMatch {
@@ -22,20 +17,9 @@ interface SearchMatch {
 /** `/api/sessions/search` 的一条结果。 */
 interface SearchResult {
   readonly sessionId: string
-  readonly title?: string
   readonly matches: readonly SearchMatch[]
-  readonly updatedAt?: number
   readonly skippedLines?: number
-}
-
-/** 列表里一行：服务端摘要 + store 已有的运行态。 */
-interface Row {
-  readonly id: string
-  readonly title: string
-  readonly updatedAt: number
-  readonly status?: SessionStatus
-  readonly loadError?: string
-  readonly current: boolean
+  readonly error?: string
 }
 
 const MATCH_LABEL: Record<SearchMatch['type'], string> = {
@@ -45,52 +29,11 @@ const MATCH_LABEL: Record<SearchMatch['type'], string> = {
   title: '标题',
 }
 
-/**
- * 判断一个未知值是否像一条搜索命中：只认 id 与片段，其余字段缺省就不显示。
- * @param value - 原始条目。
- * @returns 收窄后的结果；形状不对时 undefined。
- */
-function searchResultOf(value: unknown): SearchResult | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const record = value as Record<string, unknown>
-  if (typeof record.sessionId !== 'string' || record.sessionId === '') return undefined
-  if (!Array.isArray(record.matches)) return undefined
-  const matches: SearchMatch[] = []
-  for (const entry of record.matches) {
-    if (typeof entry !== 'object' || entry === null) continue
-    const match = entry as Record<string, unknown>
-    if (typeof match.snippet !== 'string') continue
-    if (match.type !== 'user' && match.type !== 'assistant' && match.type !== 'tool' && match.type !== 'title') continue
-    matches.push({
-      seq: typeof match.seq === 'number' ? match.seq : 0,
-      type: match.type,
-      snippet: match.snippet,
-    })
-  }
-  if (matches.length === 0) return undefined
-  return {
-    sessionId: record.sessionId,
-    matches,
-    ...(typeof record.title === 'string' && record.title !== '' ? { title: record.title } : {}),
-    ...(typeof record.updatedAt === 'number' ? { updatedAt: record.updatedAt } : {}),
-    ...(typeof record.skippedLines === 'number' ? { skippedLines: record.skippedLines } : {}),
-  }
-}
-
-/**
- * 会话表面：宿主磁盘上的会话目录、服务端全文搜索、以某模式新建与整会话分叉。
- *
- * 列表事实来自 `GET /api/sessions`；运行态、可打开性来自 store 里同一批会话。
- * 打开只走 `store.setActiveSession`（它会先打开会话再读历史），不在本地假装切换。
- */
+/** 搜索只提供命中片段与读取诊断，标题、打开与删除都跟随目录。 */
 export function SessionsSurface({ close }: SurfaceRenderProps) {
-  const surfaces = useSurfaces()
-  const sessions = useUIStore((state) => state.sessions)
-  const activeSessionId = useUIStore((state) => state.activeSessionId)
+  const sessions = useSessionRows()
   const sessionsError = useUIStore((state) => state.sessionsError)
-
-  const [summaries, setSummaries] = useState<readonly SessionSummary[]>()
-  const [listError, setListError] = useState<string>()
+  const refreshSessions = useUIStore((state) => state.refreshSessions)
   const [listLoading, setListLoading] = useState(true)
   const [reloadToken, setReloadToken] = useState(0)
   const [query, setQuery] = useState('')
@@ -103,51 +46,30 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
     error?: string
   }>({ status: 'idle', results: [] })
 
-  const searchController = useRef<AbortController | undefined>(undefined)
-
   useEffect(() => {
-    const controller = new AbortController()
     setListLoading(true)
-    void listHarnessSessions('local', { signal: controller.signal }).then(
-      (rows) => {
-        if (controller.signal.aborted) return
-        setSummaries(rows)
-        setListError(undefined)
-        setListLoading(false)
-      },
-      (error: unknown) => {
-        if (controller.signal.aborted) return
-        setListError(errorText(error))
-        setListLoading(false)
-      },
-    )
-    return () => controller.abort()
-  }, [reloadToken])
+    void refreshSessions().then(() => setListLoading(false))
+  }, [refreshSessions, reloadToken])
 
   const needle = query.trim().toLowerCase()
 
   useEffect(() => {
-    searchController.current?.abort()
     if (query.trim().length < 2) {
       setSearch({ status: 'idle', results: [] })
       return
     }
     const controller = new AbortController()
-    searchController.current = controller
     setSearch({ status: 'loading', results: [] })
     const timer = window.setTimeout(() => {
-      const params = new URLSearchParams({ q: query.trim(), limit: '20' })
-      void request<{ results?: unknown }>(`/sessions/search?${params.toString()}`, { signal: controller.signal }).then(
+      const params = new URLSearchParams({ q: query.trim() })
+      void request<{ results: SearchResult[] }>(`/sessions/search?${params.toString()}`, { signal: controller.signal }).then(
         (body) => {
           if (controller.signal.aborted) return
           if (!Array.isArray(body.results)) {
             setSearch({ status: 'error', results: [], error: '本地 Harness 服务没有返回搜索结果列表。' })
             return
           }
-          const results = body.results
-            .map(searchResultOf)
-            .filter((entry): entry is SearchResult => entry !== undefined)
-          setSearch({ status: 'done', results })
+          setSearch({ status: 'done', results: body.results })
         },
         (error: unknown) => {
           if (controller.signal.aborted) return
@@ -159,47 +81,13 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [query])
+  }, [query, reloadToken])
 
-  const rows = useMemo<Row[]>(() => {
-    const byId = new Map(sessions.map((session) => [session.id, session]))
-    if (summaries === undefined) {
-      return sessions
-        .map((session) => ({
-          id: session.id,
-          title: session.title,
-          updatedAt: session.updatedAt,
-          status: session.status,
-          ...(session.loadError === undefined ? {} : { loadError: session.loadError }),
-          current: session.id === activeSessionId,
-        }))
-        .filter((row) => needle === '' || row.title.toLowerCase().includes(needle) || row.id.toLowerCase().includes(needle))
-    }
-    return summaries
-      .map((summary) => {
-        const local = byId.get(summary.id)
-        return {
-          id: summary.id,
-          title: summary.title,
-          updatedAt: summary.updatedAt,
-          ...(local === undefined ? {} : { status: local.status }),
-          ...(local?.loadError === undefined ? {} : { loadError: local.loadError }),
-          current: summary.id === activeSessionId,
-        }
-      })
-      .filter((row) => needle === '' || row.title.toLowerCase().includes(needle) || row.id.toLowerCase().includes(needle))
-  }, [summaries, sessions, activeSessionId, needle])
-
-  const openSession = (id: string) => {
-    const target = useUIStore.getState().sessions.find((session) => session.id === id)
-    if (target === undefined) {
-      setNotice({ tone: 'warning', text: `会话 ${id} 还没有出现在工作台的会话列表里，无法打开。` })
-      return
-    }
-    setNotice(undefined)
-    useUIStore.getState().setActiveSession(id)
-    close()
-  }
+  const rows = sessions.flatMap((row) => {
+    const hit = search.results.find((result) => result.sessionId === row.id)
+    const matched = row.title.toLowerCase().includes(needle) || row.id.toLowerCase().includes(needle)
+    return matched || hit !== undefined ? [{ row, hit }] : []
+  })
 
   const createSession = () => {
     const store = useUIStore.getState()
@@ -212,13 +100,12 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
     close()
   }
 
-  const forkSession = async (row: Row) => {
+  const forkSession = async (row: SessionRowData) => {
     setBusy(`fork:${row.id}`)
     setNotice(undefined)
     try {
       const forked = await forkHarnessSession(row.id)
-      await useUIStore.getState().connectHarness()
-      setReloadToken((value) => value + 1)
+      await refreshSessions()
       const present = useUIStore.getState().sessions.some((session) => session.id === forked.sessionId)
       if (present) {
         useUIStore.getState().setActiveSession(forked.sessionId)
@@ -236,43 +123,6 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
     }
   }
 
-  const statusChip = (row: Row) => {
-    if (row.loadError !== undefined) return <Chip tone="danger" title={row.loadError}>打不开</Chip>
-    if (row.status === 'running') return <Chip tone="accent">运行中</Chip>
-    if (row.status === 'waiting') return <Chip tone="warning">等待回应</Chip>
-    if (row.status === 'error') return <Chip tone="danger">出错</Chip>
-    return null
-  }
-
-  const rowList = (list: readonly Row[]) => (
-    <div className="sf-card">
-      {list.map((row) => (
-        <div className="sf-row" key={row.id} data-current={row.current}>
-          <button type="button" className="sf-row-hit" onClick={() => openSession(row.id)}>
-            <span className="sf-row-body">
-              <span className="sf-row-title">{row.title === '' ? '未命名会话' : row.title}</span>
-              <span className="sf-row-meta">
-                <span className="sf-meta-text">{relativeTime(row.updatedAt)}</span>
-              </span>
-              {row.loadError === undefined ? null : <span className="sf-row-error">{row.loadError}</span>}
-            </span>
-            {statusChip(row)}
-          </button>
-          <div className="sf-row-actions">
-            {row.current ? <span className="sf-current" title="当前会话">当前</span> : null}
-            <Action
-              icon="branch"
-              label={`分叉 ${row.title === '' ? row.id : row.title}`}
-              title="整会话分叉（到最后一轮结束处）"
-              busy={busy === `fork:${row.id}`}
-              onClick={() => void forkSession(row)}
-            />
-          </div>
-        </div>
-      ))}
-    </div>
-  )
-
   return (
     <div className="sf-root">
       <div className="sf-toolbar">
@@ -281,7 +131,7 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="筛选标题，或搜索全部历史"
+            placeholder="搜索标题、会话 ID 或正文"
             aria-label="筛选或搜索会话"
             spellCheck={false}
             autoFocus
@@ -293,10 +143,6 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
           )}
         </label>
         <Action icon="refresh" label="刷新会话列表" busy={listLoading} onClick={() => setReloadToken((value) => value + 1)} />
-      </div>
-
-      <div className="sf-create">
-        <span className="sf-note">第一句话会决定怎么开始。</span>
         <Action tone="primary" icon="plus" onClick={createSession}>新建会话</Action>
       </div>
 
@@ -304,78 +150,55 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
         <p className="sf-note" data-tone={notice.tone} role="status">{notice.text}</p>
       )}
 
-      {listError === undefined ? null : (
-        <Failure message={listError} onRetry={() => setReloadToken((value) => value + 1)} />
-      )}
-      {sessionsError === undefined ? null : (
-        <p className="sf-note" data-tone="warning">上次连接时读取会话列表失败：{sessionsError}</p>
-      )}
-
-      {query.trim().length >= 2 ? (
-        <Section
-          title="全文匹配"
-          hint={search.status === 'loading' ? '正在搜索…' : `${search.results.length} 个会话`}
-        >
-          {search.status === 'error' && search.error !== undefined ? <Failure message={search.error} /> : null}
-          {search.status === 'loading' ? <Loading rows={2} label="正在搜索会话历史" /> : null}
-          {search.status === 'done' && search.results.length === 0 ? (
-            <Empty icon="search" title="没有匹配的片段" detail="搜索在宿主保存的全部会话里查找；换一个词再试。" />
-          ) : null}
-          {search.results.length === 0 ? null : (
-            <div className="sf-card">
-              {search.results.map((result) => (
-                <button
-                  type="button"
-                  className="sf-row sf-row-hit"
-                  key={result.sessionId}
-                  onClick={() => openSession(result.sessionId)}
-                >
-                  <span className="sf-row-body">
-                    <span className="sf-row-title">
-                      {result.title ?? result.sessionId}
-                      {result.updatedAt === undefined ? null : (
-                        <span className="sf-meta-text"> · {relativeTime(result.updatedAt)}</span>
-                      )}
-                    </span>
-                    <span className="sf-matches">
-                      {result.matches.slice(0, 5).map((match) => (
-                        <span className="sf-match" key={`${match.seq}:${match.type}:${match.snippet.slice(0, 12)}`}>
-                          <span className="sf-match-kind">{MATCH_LABEL[match.type]}</span>
-                          <span className="sf-match-text">{match.snippet}</span>
-                        </span>
-                      ))}
-                      {result.matches.length > 5 ? (
-                        <span className="sf-meta-text">还有 {result.matches.length - 5} 段未显示</span>
-                      ) : null}
-                    </span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </Section>
-      ) : null}
+      {sessionsError !== undefined && <Failure message={sessionsError} />}
+      {search.error !== undefined && <Failure message={search.error} />}
 
       <Section
         title="会话"
-        hint={listError !== undefined ? '读取失败' : listLoading && summaries === undefined ? '正在读取…' : `${rows.length} 个`}
+        hint={search.status === 'loading' ? '正在搜索…' : sessionsError === undefined ? `${rows.length} 个` : '刷新失败'}
       >
-        {listLoading && summaries === undefined ? (
-          <Loading rows={4} label="正在读取会话列表" />
-        ) : listError !== undefined ? null : rows.length === 0 ? (
+        {rows.length > 0 ? (
+          <div className="sf-card">
+            {rows.map(({ row, hit }) => (
+              <SessionRow
+                key={row.id}
+                row={row}
+                onOpen={close}
+                actions={(
+                  <Action
+                    icon="branch"
+                    label={`分叉 ${row.title}`}
+                    title="整会话分叉（到最后一轮结束处）"
+                    busy={busy === `fork:${row.id}`}
+                    onClick={() => void forkSession(row)}
+                  />
+                )}
+              >
+                {hit !== undefined && (
+                  <span className="sf-matches">
+                    {hit.matches.filter((match) => match.type !== 'title').map((match) => (
+                      <span className="sf-match" key={match.seq}>
+                        <span className="sf-match-kind">{MATCH_LABEL[match.type]}</span>
+                        <span className="sf-match-text">{match.snippet}</span>
+                      </span>
+                    ))}
+                    {hit.error !== undefined && <span className="sf-row-error">搜索失败：{hit.error}</span>}
+                    {hit.skippedLines !== undefined && <span className="sf-row-error">搜索跳过了 {hit.skippedLines} 行损坏的记录。</span>}
+                  </span>
+                )}
+              </SessionRow>
+            ))}
+          </div>
+        ) : listLoading || search.status === 'loading' ? (
+          <Loading rows={4} label="正在读取会话" />
+        ) : sessionsError === undefined && search.error === undefined && (
           <Empty
             icon="sessions"
             title={needle === '' ? '还没有保存的会话' : '没有匹配的会话'}
-            detail={needle === '' ? '第一条消息会创建会话；宿主磁盘上的会话都会列在这里。' : '换一个标题片段或模式名。'}
+            detail={needle === '' ? '发出第一条消息即可开始。' : '可按标题或会话 ID 筛选，输入两个字起搜索正文。'}
           />
-        ) : (
-          rowList(rows)
         )}
       </Section>
-
-      <p className="sf-footnote">
-        会话由宿主持久化：这里没有改名或置顶；要清空全部会话，在对话里说一句“清空会话”。
-      </p>
     </div>
   )
 }

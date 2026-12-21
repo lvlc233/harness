@@ -1,4 +1,4 @@
-/* 内容表面的样式（会话、文件、任务/作业、用量、轨迹、扩展、子代理、设置）。
+/* 内容表面的样式（会话、文件、任务/作业、轨迹、扩展、子代理、设置）。
    类名统一 `sf-` 前缀；所有颜色、间距、字体都取 tokens.css 的变量。 */
 
 .sf-root {
@@ -70,13 +70,6 @@
 .sf-search-clear:hover {
   color: var(--text);
   background: color-mix(in srgb, var(--text) 8%, transparent);
-}
-
-.sf-create {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
 }
 
 .sf-select-label {
@@ -633,103 +626,6 @@
   overflow-wrap: anywhere;
 }
 
-/* ---- 用量条 / 指标 ---- */
-
-.sf-meter {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.sf-meter-head {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: var(--t-caption);
-  color: var(--text-2);
-}
-
-.sf-meter-detail {
-  color: var(--text-2);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
-.sf-meter-track {
-  height: 5px;
-  border-radius: var(--r-pill);
-  background: color-mix(in srgb, var(--text) 8%, transparent);
-  overflow: hidden;
-}
-
-.sf-meter-track[data-unknown='true'] {
-  background: repeating-linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--text) 10%, transparent) 0 6px,
-    transparent 6px 12px
-  );
-}
-
-.sf-meter-fill {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--accent);
-  transition: width var(--dur-3) var(--ease-out);
-}
-
-.sf-metrics {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.sf-metric {
-  flex: 1 1 120px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: color-mix(in srgb, var(--text) 2.5%, transparent);
-}
-
-.sf-metric-value {
-  font-size: 22px;
-  line-height: 1.15;
-  font-weight: 500;
-  letter-spacing: -0.02em;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-}
-
-.sf-metric-label {
-  font-size: var(--t-micro);
-  letter-spacing: 0.02em;
-  color: var(--text-2);
-}
-
-/* ---- 表格（按模型用量的块状列表） ---- */
-
-.sf-stats {
-  gap: 0;
-}
-
-.sf-stats > * + *::before {
-  content: '·';
-  margin: 0 8px;
-  color: var(--text-2);
-}
-
-.sf-total {
-  background: color-mix(in srgb, var(--text) 3%, transparent);
-}
-
-.sf-total .sf-row-title {
-  font-weight: 600;
-}
-
 /* 端点标题后的槽位 id：挂在名字后面，提醒它是宿主写死的 provider id。 */
 .sf-id {
   color: var(--text-3);
@@ -800,12 +696,6 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.sf-budget-view {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
 }
 
 /* ---- 外观控件 ---- */
@@ -1716,19 +1606,6 @@
 /* ---- 窄屏 ---- */
 
 @media (max-width: 640px) {
-  .sf-metrics {
-    gap: 8px;
-  }
-
-  .sf-metric {
-    flex-basis: 96px;
-    padding: 10px 12px;
-  }
-
-  .sf-metric-value {
-    font-size: 19px;
-  }
-
   .sf-turn-body {
     padding-left: 14px;
   }

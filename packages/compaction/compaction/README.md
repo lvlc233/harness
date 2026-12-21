@@ -133,7 +133,7 @@ A checkpoint rewrites the prefix at the span start, so the cached prefix is inva
 
 ## Known Limitations
 
-- **Summary usage is not priced.** `compaction/checkpoint.usage` records what the provider returned, but the usage page only counts `assistant/attempt` calls; summary calls do not appear there.
+- **Summary usage is not priced.** `compaction/checkpoint.usage` records the provider receipt. The session bill counts only `assistant/attempt` calls.
 - **Images are not readable to the summary.** Placeholders preserve identity, not content. A span with only images and almost no text may fail `SUMMARY_NOT_SMALLER` because the checkpoint message cannot undercut a near-zero text price.
 - **A very short manual span cannot shrink.** Manual compaction does not use the pressure threshold, but the checkpoint message still has to be cheaper than the span; a span below the frame price fails `SUMMARY_NOT_SMALLER` instead of writing a larger checkpoint.
 - **Image tokens are outside history prices.** Image-heavy sessions estimate pressure lower; `headroomTokens` absorbs the gap.

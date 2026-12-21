@@ -1,7 +1,6 @@
 /**
- * 上下文审计的 Studio 表面：inspector 侧栏，读宿主通用 record view
- * `/api/record-views/context-audit`，不读文件、不算缓存。打开的是当前会话（或
- * 从会话列表里挑一个历史会话）的只读视图；固定卡与对比只属于这一面板。
+ * Studio 会话提供当前目标、目录与计量接口。审计读取同一目标的 record 视图，
+ * 固定的步骤、对比和预算草稿仅属于打开的会话。
  */
 
 const COLORS = {
@@ -14,7 +13,7 @@ const COLORS = {
 const LABELS = {
   system: '系统提示',
   tools: '工具声明',
-  conversation: '对话与工具结果',
+  conversation: '消息与动态上下文',
   files: '文件占位',
   images: '图片',
 }
@@ -27,7 +26,8 @@ const FEATURES = {
 }
 const STEP_LABELS = { system: '系统提示变', tools: '工具切换', compaction: '压缩改写', cold: '冷启动', none: '续接' }
 const KIND_LABELS = { system: '系统块', tools: '工具切换', compaction: '压缩改写', cold: '冷启动' }
-const HEAT = { stable: '#d9e4f5', changed: '#ecd9bd', absent: '#efede7', compaction: '#e7c2bc' }
+const HEAT = { stable: '#d9e4f5', changed: '#ecd9bd', absent: '#efede7', compaction: '#e7c2bc', unknown: '#929299' }
+const missingSnapshots = '缺少相邻请求快照，无法比较缓存结构。'
 
 const fmtInt = (value) => (typeof value === 'number' && Number.isFinite(value) ? Math.round(value).toLocaleString('en-US') : '—')
 const fmtTok = (value) => {
@@ -51,7 +51,7 @@ const diffText = (changed) => {
 
 export default function apply(api) {
   const { React, h } = api
-  const { useCallback, useEffect, useMemo, useRef, useState } = React
+  const { useEffect, useRef, useState } = React
 
   function EmptyArt() {
     return h('svg', { className: 'ca-empty-art', viewBox: '0 0 64 64', fill: 'none', 'aria-hidden': true },
@@ -64,7 +64,7 @@ export default function apply(api) {
     const max = steps.reduce((top, step) => Math.max(top, step.total), 1)
     return h('div', { className: 'ca-river-block' },
       h('div', { className: 'ca-section-head' },
-        h('span', { className: 'ca-section-title' }, '上下文河流'),
+        h('span', { className: 'ca-section-title' }, '每步输入构成'),
         h('span', { className: 'ca-hint' }, '每根柱一步 · 点击柱看构成')),
       h('div', { className: 'ca-river' },
         steps.map((step) => h('button', {
@@ -83,52 +83,34 @@ export default function apply(api) {
           h('i', { style: { background: COLORS[key] } }), LABELS[key]))))
   }
 
-  function Verdict({ audit }) {
-    const s = audit.summary
-    const cache = audit.cache
-    const culprit = cache.culprits && cache.culprits[0]
-    const unused = audit.unusedTools
-    const dynamic = audit.dynamicSections || []
+  function Overview({ audit, selected, onSelect }) {
+    const { summary, cache, unusedTools, dynamicSections } = audit
+    const culprit = cache.culprits[0]
     const rows = [
       {
-        label: '贵在哪',
-        main: '固定开销占输入估算 ' + fmtPct(s.avgFixedShare) + '：系统提示与工具声明每步都在。',
-        more: unused && unused.count > 0 ? '其中 ' + unused.count + ' 个工具整段会话从没调用，累计声明税 ' + fmtTok(unused.wastedTokens) + ' tok。' : '',
+        label: '固定开销',
+        main: '系统提示与工具声明占估算输入的 ' + fmtPct(summary.avgFixedShare) + '。',
+        more: unusedTools.count > 0 ? unusedTools.count + ' 个工具在这段会话中没有调用，声明累计约 ' + fmtTok(unusedTools.wastedTokens) + ' tokens。' : '',
       },
       {
-        label: '坏在哪',
-        main: '缓存前缀在 ' + cache.breakSteps + ' / ' + s.steps + ' 步被切断' + (culprit ? '，第一大主因是 ' + culprit.name + '（' + culprit.steps + ' 步）' : '') + '。',
-        more: '压缩又在 ' + cache.stepsWithReason.compaction + ' 步叠加改写；结构估算的可续前缀是 ' + fmtPct(cache.reuseRatio) + '。',
-      },
-      {
-        label: '先改哪',
-        main: '把每步都变的 system 块挪出固定前缀' + (dynamic.length > 0 ? '（当前是 ' + dynamic.join('、') + '）' : '') + '。',
-        more: unused && unused.count > 0 ? '再裁掉从未调用的 ' + unused.count + ' 个工具，每步少带约 ' + fmtTok(unused.perStepTokens) + ' tok 声明税（估算）。' : '',
+        label: '前缀复用',
+        main: '估计可复用 ' + fmtPct(cache.reuseRatio) + ' 的输入。' + summary.steps + ' 步中，前缀在 ' + cache.breakSteps + ' 步发生变化，压缩共 ' + summary.compactions + ' 次。',
+        more: culprit ? '最常变化的起点是 ' + culprit.name + '，涉及 ' + culprit.steps + ' 步。' : '',
       },
     ]
-    return h('div', { className: 'ca-verdict' },
-      rows.map((row) => h('div', { className: 'ca-verdict-row', key: row.label },
-        h('span', { className: 'ca-verdict-label' }, row.label),
-        h('div', { className: 'ca-verdict-text' },
-          h('p', null, row.main),
-          row.more ? h('p', { className: 'ca-verdict-more' }, row.more) : null))))
-  }
-
-  function Overview({ audit, selected, onSelect }) {
-    const s = audit.summary
+    if (dynamicSections.length > 0) rows.push({
+      label: '变化位置',
+      main: '系统提示中的 ' + dynamicSections.join('、') + ' 多次变动，可检查这些内容是否需要放在固定前缀里。',
+    })
     return h(React.Fragment, null,
-      h(Verdict, { audit }),
-      h('div', { className: 'ca-metrics' },
-        [
-          { label: '累计输入（回执）', value: fmtTok(s.inputTokens), note: 'tok' },
-          { label: '累计输出（回执）', value: fmtTok(s.outputTokens), note: 'tok' },
-          { label: '固定开销占比', value: fmtPct(s.avgFixedShare), note: '估算' },
-          { label: '压缩', value: String(s.compactions), note: '次' },
-        ].map((item) => h('div', { className: 'ca-metric', key: item.label },
-          h('span', { className: 'ca-metric-label' }, item.label),
-          h('span', { className: 'ca-metric-value' }, item.value, h('small', null, item.note))))),
       h(RiverChart, { audit, selected, onSelect }),
-      h('p', { className: 'ca-footnote' }, '构成来自 request/header 的估算分项与 request/snapshot 的分块；缓存为相邻请求的结构估算，不是供应商回执。'))
+      h('div', { className: 'ca-verdict' },
+        rows.map((row) => h('div', { className: 'ca-verdict-row', key: row.label },
+          h('span', { className: 'ca-verdict-label' }, row.label),
+          h('div', { className: 'ca-verdict-text' },
+            h('p', null, row.main),
+            row.more ? h('p', { className: 'ca-verdict-more' }, row.more) : null)))),
+      h('p', { className: 'ca-footnote' }, '构成与前缀复用按请求记录估算。供应商返回的缓存数据见「缓存与归因」。'))
   }
 
   function StepMeta({ audit, step, onSelect, pinned, onTogglePin }) {
@@ -180,8 +162,12 @@ export default function apply(api) {
         return { key, before, after, delta, shareDelta: shareAfter - shareBefore }
       })
       const biggest = rows.slice().sort((left, right) => Math.abs(right.delta) - Math.abs(left.delta))[0]
-      const reuseBefore = a.cache.reuseRatio || 0
-      const reuseAfter = b.cache.reuseRatio || 0
+      const reuseBefore = a.cache.reuseRatio
+      const reuseAfter = b.cache.reuseRatio
+      const comparison = a.cache.status === 'unknown' || b.cache.status === 'unknown'
+        ? missingSnapshots
+        : '可续前缀 ' + fmtPct(reuseBefore) + ' → ' + fmtPct(reuseAfter) + '（' + fmtPp(reuseAfter - reuseBefore) + '）。' +
+          'A 断因 ' + STEP_LABELS[a.cache.primary] + '，B 断因 ' + STEP_LABELS[b.cache.primary] + '。'
       return h('div', { className: 'ca-compare' },
         h('div', { className: 'ca-compare-head' },
           h('span', { className: 'ca-section-title' }, '对比 · ' + a.id + ' → ' + b.id),
@@ -203,8 +189,7 @@ export default function apply(api) {
             h('span', { className: 'ca-mono' }, (row.delta >= 0 ? '+' : '') + fmtInt(row.delta)),
             h('span', { className: 'ca-mono' }, fmtPp(row.shareDelta))))),
         h('p', { className: 'ca-compare-note' }, '最大变化：' + LABELS[biggest.key] + ' ' + (biggest.delta >= 0 ? '+' : '') + fmtInt(biggest.delta) +
-          ' tok。可续前缀 ' + fmtPct(reuseBefore) + ' → ' + fmtPct(reuseAfter) + '（' + fmtPp(reuseAfter - reuseBefore) + '）；' +
-          'A 断因 ' + (STEP_LABELS[a.cache.primary] || a.cache.primary) + '，B 断因 ' + (STEP_LABELS[b.cache.primary] || b.cache.primary) + '。'),
+          ' tok。' + comparison),
         h('p', { className: 'ca-compare-note' }, '结构估算，用于判断哪一层在变胖、缓存有没有变差；百分比为两块占各自步骤估算输入的份额差。')
       )
     })() : null
@@ -231,8 +216,7 @@ export default function apply(api) {
   }
 
   function BlockStructure({ step, blockKey }) {
-    const cache = step.cache || {}
-    const changedSections = cache.changedSections || { added: [], removed: [], changed: [] }
+    const { changedSections } = step.cache
     const changedNames = new Set([...changedSections.added, ...changedSections.changed])
 
     if (blockKey === 'system') {
@@ -250,7 +234,7 @@ export default function apply(api) {
     }
 
     if (blockKey === 'tools') {
-      const schemas = step.schemas.slice().sort((a, b) => b.tokens - a.tokens).slice(0, 12)
+      const schemas = step.schemas.slice().sort((a, b) => b.tokens - a.tokens)
       const called = new Set(step.toolNames || [])
       return h('div', { className: 'ca-block-detail-inner' },
         h('div', { className: 'ca-block-detail-head' },
@@ -259,25 +243,21 @@ export default function apply(api) {
         schemas.map((schema) => h('div', { className: 'ca-section-row', key: schema.name },
           h('span', { className: 'ca-section-name', title: schema.name }, schema.name),
           h('span', { className: 'ca-section-tokens' }, fmtInt(schema.tokens) + ' tok · ' + (called.has(schema.name) ? '本步调用' : '未调用')))),
-        step.schemas.length > schemas.length
-          ? h('p', { className: 'ca-footnote' }, '只列 token 最多的 ' + schemas.length + ' 个；共 ' + step.schemas.length + ' 个 schema。')
-          : null,
-        h('p', { className: 'ca-footnote' }, 'schema 是每一步都随请求发送的固定税，不是这一轮实际用掉的内容。'))
+        h('p', { className: 'ca-footnote' }, '每次请求都会带上可用工具的声明，即使这一步没有调用工具。'))
     }
 
     if (blockKey === 'conversation') {
       const total = step.composition.find((part) => part.key === 'conversation')?.tokens || 0
       const currentToolOutput = step.toolOutputTokens || 0
-      const history = Math.max(0, total - currentToolOutput)
       return h('div', { className: 'ca-block-detail-inner' },
         h('div', { className: 'ca-block-detail-head' },
-          h('span', null, '对话与工具结果'),
+          h('span', null, '消息与动态上下文'),
           h('span', { className: 'ca-hint' }, '本步调用 ' + (step.toolCalls || 0) + ' 次工具')),
         h('div', { className: 'ca-section-row' },
-          h('span', { className: 'ca-section-name' }, '消息历史与更早的工具结果'),
-          h('span', { className: 'ca-section-tokens' }, fmtInt(history) + ' tok · ' + fmtPct(history / (step.total || 1)))),
+          h('span', { className: 'ca-section-name' }, '本次输入中的消息、工具结果与动态上下文'),
+          h('span', { className: 'ca-section-tokens' }, fmtInt(total) + ' tok')),
         h('div', { className: 'ca-section-row' },
-          h('span', { className: 'ca-section-name' }, '本步新增工具结果'),
+          h('span', { className: 'ca-section-name' }, '请求后产生的工具结果（未计入本次输入）'),
           h('span', { className: 'ca-section-tokens' }, fmtInt(currentToolOutput) + ' tok')),
         (step.toolNames || []).length > 0
           ? h('p', { className: 'ca-footnote' }, '本步工具：' + step.toolNames.join('、'))
@@ -286,24 +266,26 @@ export default function apply(api) {
     }
 
     return h('div', { className: 'ca-block-detail-inner' },
-      h('p', { className: 'ca-footnote' }, LABELS[blockKey] + '只以占位文本计入请求估算；当前记录没有保存文件路径列表或图片清单。'))
+      h('p', { className: 'ca-footnote' }, blockKey === 'images'
+        ? '图片按模型的计量规则估算。没有估算值的图片未计入总数。'
+        : '文件引用按传给模型的占位文本估算。'))
   }
 
   function Composition({ step, expandedBlock, onToggleBlock }) {
     const total = step.total || 1
     const receipt = step.cacheReceipt
-    const diff = step.inputTokens != null && step.total > 0 ? (step.inputTokens - step.total) / step.total : null
-    const cache = step.cache || {}
-    const reasons = (cache.reasons || []).filter((reason) => reason !== 'none')
-    const cachePrimary = cache.primary || 'none'
-    const changedSections = cache.changedSections || { added: [], removed: [], changed: [] }
-    const changedTools = cache.changedTools || { added: [], removed: [], changed: [] }
+    const diff = step.attempts === 1 && step.inputTokens != null && step.total > 0
+      ? (step.inputTokens - step.total) / step.total : null
+    const cache = step.cache
+    const reasons = cache.reasons.filter((reason) => reason !== 'none')
+    const { primary: cachePrimary, changedSections, changedTools } = cache
     const changedSectionNames = [...changedSections.added, ...changedSections.changed, ...changedSections.removed]
 
     return h(React.Fragment, null,
       h('div', { className: 'ca-section-head' },
         h('span', { className: 'ca-section-title' }, '这一步的输入构成'),
-        h('span', { className: 'ca-hint' }, '点一行看结构 · 估算 ' + fmtInt(step.total) + ' tok')),
+        h('span', { className: 'ca-hint' }, '估算 ' + fmtInt(step.total) + ' tokens' + (step.contextWindow == null ? ' · 窗口未知' : ' · 占窗口 ' + fmtPct(step.ratio, 1)))),
+      step.unknownImages > 0 && h('p', { className: 'ca-note' }, '有 ' + fmtInt(step.unknownImages) + ' 张图片缺少估算值，未计入总数。'),
       h('div', { className: 'ca-stack' },
         step.composition.map((part) => (part.tokens > 0
           ? h('span', { key: part.key, style: { width: (part.tokens / total * 100).toFixed(3) + '%', background: COLORS[part.key] }, title: LABELS[part.key] + ' ' + fmtInt(part.tokens) })
@@ -327,16 +309,16 @@ export default function apply(api) {
             open ? h('div', { className: 'ca-block-detail' }, h(BlockStructure, { step, blockKey: part.key })) : null)
         })),
 
-      h('div', { className: 'ca-cache-step' },
+      cache.status === 'unknown' ? h('p', { className: 'ca-cache-step ca-note' }, missingSnapshots) : h('div', { className: 'ca-cache-step' },
         h('div', { className: 'ca-section-head' },
           h('span', { className: 'ca-section-title' }, '缓存结构'),
           h('span', { className: 'ca-hint' }, STEP_LABELS[cachePrimary] || cachePrimary)),
         h('div', { className: 'ca-reuse-bar' },
-          h('span', { style: { width: ((cache.reuseRatio || 0) * 100).toFixed(2) + '%', background: '#3f8c70' } }),
-          h('span', { style: { width: (100 - (cache.reuseRatio || 0) * 100).toFixed(2) + '%', background: '#e2dfd8' } })),
+          h('span', { style: { width: (cache.reuseRatio * 100).toFixed(2) + '%', background: '#3f8c70' } }),
+          h('span', { style: { width: (100 - cache.reuseRatio * 100).toFixed(2) + '%', background: '#e2dfd8' } })),
         h('div', { className: 'ca-reuse-line' },
-          h('span', null, '可续前缀 ', h('b', null, fmtInt(cache.reuseTokens || 0)), ' tok · ' + fmtPct(cache.reuseRatio, 1)),
-          h('span', null, '需重算 ', h('b', null, fmtInt(cache.recomputeTokens || 0)), ' tok')),
+          h('span', null, '可续前缀 ', h('b', null, fmtInt(cache.reuseTokens)), ' tok · ' + fmtPct(cache.reuseRatio, 1)),
+          h('span', null, '需重算 ', h('b', null, fmtInt(cache.recomputeTokens)), ' tok')),
         reasons.length > 0
           ? h('p', { className: 'ca-cache-reason' }, '断因：' + reasons.map((reason) => STEP_LABELS[reason] || reason).join(' + ') +
             (cache.culprit ? ' · 首个断点块：' + cache.culprit : ''))
@@ -351,7 +333,9 @@ export default function apply(api) {
       h('div', { className: 'ca-mini-grid' },
         [
           { label: '回执输入', value: step.inputTokens == null ? '—' : fmtInt(step.inputTokens), note: 'tok' },
-          { label: '估算偏差', value: diff == null ? '—' : (diff >= 0 ? '+' : '') + fmtPct(diff, 1), note: '' },
+          step.attempts > 1
+            ? { label: '模型尝试', value: fmtInt(step.attempts), note: '次' }
+            : { label: '估算偏差', value: diff == null ? '—' : (diff >= 0 ? '+' : '') + fmtPct(diff, 1), note: '' },
           { label: '回执输出', value: step.outputTokens == null ? '—' : fmtInt(step.outputTokens), note: 'tok' },
           { label: '模型耗时', value: fmtMs(step.durationMs), note: '' },
           { label: '工具调用', value: String(step.toolCalls || 0), note: '次' },
@@ -364,16 +348,18 @@ export default function apply(api) {
   function Heatmap({ audit, onSelect }) {
     const steps = audit.steps
     const sectionRows = (audit.sectionStats || []).slice(0, 6)
-    const cell = (step, title, kind) => h('span', {
+    const cell = (step, title, kind) => h('button', {
+      type: 'button',
       key: step.id + title,
       className: 'ca-heat-cell',
       style: { background: HEAT[kind] },
       title: '第 ' + step.turn + ' 轮第 ' + step.step + ' 步 · ' + title + ' · ' + (
-        kind === 'stable' ? '稳定' : kind === 'changed' ? '变了' : kind === 'compaction' ? '压缩改写' : '不存在'),
+        kind === 'unknown' ? missingSnapshots : kind === 'stable' ? '稳定' : kind === 'changed' ? '变了' : kind === 'compaction' ? '压缩改写' : '不存在'),
       onClick: () => onSelect(step.id),
     })
     const rows = sectionRows.map((stat) => {
       const cells = steps.map((step, index) => {
+        if (step.cache.status === 'unknown') return cell(step, stat.name, 'unknown')
         const current = step.sections.find((section) => section.name === stat.name)
         if (!current) return cell(step, stat.name, 'absent')
         if (index === 0) return cell(step, stat.name, 'stable')
@@ -386,6 +372,7 @@ export default function apply(api) {
         h('div', { className: 'ca-heat-cells' }, cells))
     })
     const toolCells = steps.map((step, index) => {
+      if (step.cache.status === 'unknown') return cell(step, '工具声明', 'unknown')
       if (index === 0) return cell(step, '工具声明', 'stable')
       return cell(step, '工具声明', steps[index - 1].toolsHash === step.toolsHash ? 'stable' : 'changed')
     })
@@ -401,7 +388,7 @@ export default function apply(api) {
         h('div', { className: 'ca-heat-row' }, h('span', { className: 'ca-heat-label' }, '工具声明'), h('div', { className: 'ca-heat-cells' }, toolCells)),
         h('div', { className: 'ca-heat-row' }, h('span', { className: 'ca-heat-label' }, '对话历史'), h('div', { className: 'ca-heat-cells' }, conversationCells))),
       h('div', { className: 'ca-heat-legend' },
-        [['stable', '稳定 / 追加'], ['changed', '变了'], ['absent', '不存在'], ['compaction', '压缩改写']].map(([kind, label]) =>
+        [['stable', '稳定 / 追加'], ['changed', '变了'], ['absent', '不存在'], ['compaction', '压缩改写'], ['unknown', '缺少快照']].map(([kind, label]) =>
           h('span', { key: kind }, h('i', { style: { background: HEAT[kind] } }), label))))
   }
 
@@ -417,9 +404,9 @@ export default function apply(api) {
         receipts.has
           ? h('span', { className: 'ca-receipt-body' }, '命中率 ' + fmtPct(receipts.hitRate, 1) + ' · 读 ' + fmtTok(receipts.readTokens) +
             ' / 写 ' + fmtTok(receipts.writeTokens) + ' · ' + receipts.steps + ' / ' + receipts.totalSteps + ' 步有回执')
-          : h('span', { className: 'ca-receipt-body' }, '暂无：' + receipts.totalCalls + ' 次模型尝试，' + receipts.calls + ' 次带缓存计量。旧会话或未返回缓存字段的 provider 没有命中数据；新调用由适配器写进 assistant/attempt.usage。')),
+          : h('span', { className: 'ca-receipt-body' }, '共 ' + receipts.totalCalls + ' 次模型尝试，未收到可计算命中率的缓存数据。')),
 
-      h('div', { className: 'ca-metrics ca-metrics-4' },
+      h('div', { className: 'ca-metrics' },
         [
           { label: '结构可续前缀', value: fmtPct(cache.reuseRatio), note: '估算' },
           { label: '结构版本 · 系统 / 工具', value: cache.systemVersions + ' / ' + cache.toolsVersions, note: '' },
@@ -449,232 +436,251 @@ export default function apply(api) {
         (topCulprit ? ' 当前最大主因：' + topCulprit.name + '。' : '')))
   }
 
-  function ContextAudit({ params }) {
-    const messageAt = params && typeof params.at === 'number' ? params.at : null
-    const [audit, setAudit] = useState(null)
-    const [sessions, setSessions] = useState([])
-    const [pickedSession, setPickedSession] = useState('')
-    const [selected, setSelected] = useState(null)
+  const message = (error) => error instanceof Error ? error.message : String(error)
+  const amount = (value, currency) => value === undefined ? '未知'
+    : [value.toLocaleString('zh-CN', { maximumSignificantDigits: 6 }), currency].filter(Boolean).join(' ')
+
+  // 审计、账单和预算分别报告失败。只在运行中跟读，每次等上次读取完成。
+  function useReport(read, id, busy, revision) {
+    const [report, setReport] = useState({})
+    useEffect(() => {
+      if (!id) return
+      const controller = new AbortController()
+      const { signal } = controller
+      let timer
+      const load = async () => {
+        try {
+          const data = await read(id, signal)
+          if (signal.aborted) return
+          setReport({ data })
+        } catch (error) {
+          if (!signal.aborted) setReport({ error: message(error) })
+          return
+        }
+        if (busy) timer = window.setTimeout(load, 4000)
+      }
+      void load()
+      return () => {
+        controller.abort()
+        window.clearTimeout(timer)
+      }
+    }, [read, id, busy, revision])
+    return [report, setReport]
+  }
+
+  function UsageMetrics({ usage, unknownAttempts }) {
+    const partial = usage.unknownCalls > 0 && usage.total !== undefined
+    const metrics = [
+      ['有用量记录的调用', fmtInt(usage.calls), '次'],
+      ['累计输入', fmtInt(usage.inputTokens), 'tokens'],
+      ['累计输出', fmtInt(usage.outputTokens), 'tokens'],
+      [partial ? '已计价部分' : '费用', amount(usage.total, usage.currency)],
+    ]
+    return h('div', { className: 'ca-usage' },
+      h('div', { className: 'ca-metrics' }, metrics.map(([name, value, unit]) =>
+        h('div', { className: 'ca-metric', key: name },
+          h('span', { className: 'ca-metric-label' }, name),
+          h('span', { className: 'ca-metric-value' }, value, unit && h('small', null, unit))))),
+      unknownAttempts > 0 && h('p', { className: 'ca-note' }, '另有 ' + unknownAttempts + ' 次模型尝试没有返回用量。'),
+      usage.unknownCalls > 0 && h('p', { className: 'ca-note' }, usage.unknownCalls + ' 次调用缺少价格，金额未知。'))
+  }
+
+  function ModelBill({ usage }) {
+    if (!usage.models.length) {
+      return h('p', { className: 'ca-note' }, usage.calls === 0 ? '还没有带用量回执的调用。' : '宿主未提供按模型拆分的用量。')
+    }
+    const columns = [
+      ['调用', (row) => fmtInt(row.calls)],
+      ['输入', (row) => fmtInt(row.inputTokens)],
+      ['输出', (row) => fmtInt(row.outputTokens)],
+      ['费用', (row) => amount(row.total, usage.currency)],
+    ]
+    return h('div', { className: 'ca-bill' },
+      h('table', { 'aria-label': '按模型计费' },
+        h('thead', null, h('tr', null,
+          h('th', { scope: 'col' }, '模型'),
+          columns.map(([name]) => h('th', { key: name, scope: 'col' }, name)))),
+        h('tbody', null, usage.models.map((row) =>
+          h('tr', { key: row.model },
+            h('th', { scope: 'row' }, row.model),
+            columns.map(([name, format]) => h('td', { key: name, 'data-label': name }, format(row))))))))
+  }
+
+  const limits = [
+    ['maxTotalTokens', '总量上限', 'totalTokens'],
+    ['maxInputTokens', '输入上限', 'inputTokens'],
+    ['maxOutputTokens', '输出上限', 'outputTokens'],
+  ]
+
+  function Budget({ session, report, setReport, saving, setSaving }) {
+    // 草稿只在编辑时存在。自动刷新更新已保存的额度和消耗，不改输入框。
+    const [draft, setDraft] = useState(null)
+    const [notice, setNotice] = useState(null)
+    const { budget, usage } = report.data ?? {}
+    const fields = draft ?? Object.fromEntries(limits.map(([key]) => [key, String(budget?.[key] ?? '')]))
+
+    const write = async (next) => {
+      setSaving(true)
+      setNotice(null)
+      try {
+        const data = await session.writeSessionBudget(session.id, next)
+        setReport({ data })
+        setDraft(null)
+        setNotice({ text: next === null ? '已清除会话预算。' : '已保存会话预算。' })
+      } catch (error) {
+        setNotice({ error: true, text: message(error) })
+      } finally {
+        setSaving(false)
+      }
+    }
+
+    const save = (event) => {
+      event.preventDefault()
+      const next = {}
+      for (const [key, label] of limits) {
+        const value = fields[key].trim()
+        if (!value && key !== 'maxTotalTokens') continue
+        if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) <= 0) {
+          setNotice({ error: true, text: label + '必须是正整数。' })
+          return
+        }
+        next[key] = Number(value)
+      }
+      void write(next)
+    }
+
+    if (!report.data && !draft) return report.error ? null : h('p', { className: 'ca-note' }, '正在读取会话预算…')
+    return h('form', { className: 'ca-budget', onSubmit: save, 'aria-label': '会话预算' },
+      h('p', { className: 'ca-section-title' }, '会话预算 · tokens'),
+      h('div', { className: 'ca-limits' }, limits.map(([key, label, count]) =>
+        h('label', { key },
+          h('span', null, label + (key === 'maxTotalTokens' ? '（必填）' : '')),
+          h('input', {
+            name: key, value: fields[key], inputMode: 'numeric', disabled: saving,
+            placeholder: key === 'maxTotalTokens' ? '正整数' : '不限',
+            onChange: (event) => {
+              setDraft({ ...fields, [key]: event.target.value })
+              setNotice(null)
+            },
+          }),
+          budget?.[key] !== undefined && h('span', { className: 'ca-progress' },
+            usage?.[count] === undefined ? '已用量未知' : '已用 ' + fmtInt(usage[count]),
+            ' / ' + fmtInt(budget[key]))))),
+      h('div', { className: 'ca-budget-actions' },
+        h('button', { type: 'submit', className: 'ca-btn ca-follow-on', disabled: saving }, saving ? '写入中…' : '保存预算'),
+        h('button', { type: 'button', className: 'ca-btn', disabled: saving || !budget, onClick: () => void write(null) }, '清除预算'),
+        notice && h('span', { className: notice.error ? 'ca-error' : 'ca-note', role: notice.error ? 'alert' : 'status' }, notice.text)))
+  }
+
+  function Steps({ audit, selected, select, at }) {
+    const card = useRef(null)
     const [expandedBlock, setExpandedBlock] = useState(null)
     const [pinnedIds, setPinnedIds] = useState([])
     const [compareIds, setCompareIds] = useState([])
-    const [followLatest, setFollowLatest] = useState(true)
-    const lastSessionRef = useRef(null)
-    const [error, setError] = useState(null)
-    const [loading, setLoading] = useState(true)
-    const [nonce, setNonce] = useState(0)
-    const [auditNonce, setAuditNonce] = useState(0)
-    const reload = useCallback(() => setNonce((value) => value + 1), [])
+    const steps = audit.steps
+    const step = selected === null ? steps.at(-1) : steps.find((item) => item.id === selected)
+    const reveal = (id) => {
+      select(id)
+      window.requestAnimationFrame(() => card.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
+    }
 
+    // 从某条消息打开时只定位一次，跟读不会把人拉回去。
     useEffect(() => {
-      let alive = true
-      const controller = new AbortController()
-      setLoading(true)
-      setError(null)
-      const url = '/api/record-views/context-audit' + (pickedSession === '' ? '' : '?sessionId=' + encodeURIComponent(pickedSession))
-      fetch(url, { signal: controller.signal, cache: 'no-store' })
-        .then(async (response) => {
-          if (!response.ok) {
-            const body = await response.json().catch(() => null)
-            throw new Error(body && typeof body.error === 'string' ? body.error : 'HTTP ' + response.status)
-          }
-          return response.json()
-        })
-        .then((data) => {
-          if (!alive) return
-          if (lastSessionRef.current !== data.sessionId) {
-            lastSessionRef.current = data.sessionId
-            setPinnedIds([])
-            setCompareIds([])
-            setFollowLatest(true)
-            setSelected(null)
-            setExpandedBlock(null)
-          }
-          setAudit(data)
-          setLoading(false)
-        })
-        .catch((failure) => {
-          if (!alive || controller.signal.aborted) return
-          setError(failure instanceof Error ? failure.message : String(failure))
-          setLoading(false)
-        })
-      return () => {
-        alive = false
-        controller.abort()
-      }
-    }, [pickedSession, nonce, auditNonce])
-
-    useEffect(() => {
-      // 会话在跑的时候，侧栏跟着 record 的新结果走；页面不可见时不拉数据。
-      const timer = window.setInterval(() => {
-        if (document.visibilityState === 'visible') setAuditNonce((value) => value + 1)
-      }, 4000)
-      return () => window.clearInterval(timer)
-    }, [])
-
-    useEffect(() => {
-      let alive = true
-      fetch('/api/sessions', { cache: 'no-store' })
-        .then((response) => (response.ok ? response.json() : null))
-        .then((data) => {
-          if (!alive || !data || !Array.isArray(data.sessions)) return
-          setSessions(data.sessions.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 30))
-        })
-        .catch((failure) => { console.warn('[context-audit] 读取会话列表失败', failure) })
-      return () => { alive = false }
-    }, [nonce])
-
-    useEffect(() => {
-      if (!audit || !Array.isArray(audit.steps) || audit.steps.length === 0) return
-      if (selected !== null && audit.steps.some((step) => step.id === selected)) return
-      const withUsage = audit.steps.filter((step) => step.inputTokens != null && step.total > 0)
-      const preferred = withUsage.length > 0
-        ? withUsage.reduce((best, step) => (step.total > best.total ? step : best), withUsage[0])
-        : audit.steps.reduce((best, step) => (step.total > best.total ? step : best), audit.steps[0])
-      setSelected(preferred.id)
-    }, [audit, selected])
-
-    useEffect(() => {
-      if (messageAt === null || !audit || !Array.isArray(audit.steps) || audit.steps.length === 0) return
-      const steps = audit.steps
-      const sorted = steps.slice().sort((a, b) => a.time - b.time)
-      let candidate = sorted[sorted.length - 1]
-      for (const step of sorted) {
-        if (step.time <= messageAt) candidate = step
-        else break
-      }
-      setSelected(candidate.id)
+      if (typeof at !== 'number') return
+      const target = steps.findLast((item) => item.time <= at)
+      if (!target) return
       setExpandedBlock('system')
-      setFollowLatest(false)
-      window.setTimeout(() => {
-        const card = document.querySelector('.ca-step-card')
-        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      }, 80)
-    }, [audit, messageAt])
+      reveal(target.id)
+    }, [at])
 
-    useEffect(() => {
-      if (messageAt !== null || !followLatest || !audit || !Array.isArray(audit.steps) || audit.steps.length === 0) return
-      const last = audit.steps[audit.steps.length - 1]
-      setSelected((current) => (current === last.id ? current : last.id))
-    }, [audit, followLatest, messageAt])
-
-    const step = useMemo(() => {
-      if (!audit || !Array.isArray(audit.steps)) return null
-      return audit.steps.find((item) => item.id === selected) || audit.steps[0] || null
-    }, [audit, selected])
-
-    const selectStepAndReveal = useCallback((id) => {
-      setFollowLatest(false)
-      setSelected(id)
-      window.requestAnimationFrame(() => {
-        const card = document.querySelector('.ca-step-card')
-        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      })
-    }, [])
-
-    const togglePin = useCallback((id) => {
-      setPinnedIds((previous) => {
-        if (previous.includes(id)) {
-          setCompareIds((current) => current.filter((item) => item !== id))
-          return previous.filter((item) => item !== id)
-        }
-        if (previous.length >= 8) return previous
-        return [...previous, id]
-      })
-    }, [])
-
-    const toggleCompare = useCallback((id) => {
-      setCompareIds((previous) => {
-        if (previous.includes(id)) return previous.filter((item) => item !== id)
-        if (previous.length >= 2) return [previous[1], id]
-        return [...previous, id]
-      })
-    }, [])
-
-    const clearPins = useCallback(() => {
-      setPinnedIds([])
-      setCompareIds([])
-    }, [])
-
-    const selectFromStepNav = useCallback((id) => {
-      setFollowLatest(false)
-      setSelected(id)
-    }, [])
-
-    const sessionTitle = useMemo(() => {
-      if (!audit) return ''
-      const found = sessions.find((item) => item.id === audit.sessionId)
-      return found && found.title ? found.title : '当前会话'
-    }, [audit, sessions])
-
-    if (loading && audit === null) {
-      return h('div', { className: 'ca-root' },
-        h('div', { className: 'ca-state' }, '正在读取上下文…'))
+    const togglePin = (id) => {
+      if (pinnedIds.includes(id)) {
+        setPinnedIds(pinnedIds.filter((item) => item !== id))
+        setCompareIds(compareIds.filter((item) => item !== id))
+      } else setPinnedIds([...pinnedIds, id])
     }
-    if (error !== null && audit === null) {
-      return h('div', { className: 'ca-root' },
-        h('div', { className: 'ca-error' }, h('p', null, error), h('button', { type: 'button', className: 'ca-btn', onClick: reload }, '重试')))
-    }
-    if (!audit) return h('div', { className: 'ca-root' }, h('div', { className: 'ca-state' }, '没有上下文数据。'))
 
-    const empty = audit.summary.steps === 0
-    return h('div', { className: 'ca-root' },
-      h('div', { className: 'ca-head' },
-        h('div', { className: 'ca-head-left' },
-          h('h2', { className: 'ca-heading', title: sessionTitle }, sessionTitle),
-          h('span', { className: 'ca-session', title: audit.sessionId }, audit.sessionId)),
-        h('div', { className: 'ca-head-actions' },
-          h('select', {
-            className: 'ca-select',
-            value: pickedSession,
-            'aria-label': '选择会话',
-            onChange: (event) => setPickedSession(event.target.value),
-          },
-            h('option', { value: '' }, '当前会话'),
-            sessions.filter((item) => item.id !== audit.sessionId || pickedSession === item.id).map((item) =>
-              h('option', { key: item.id, value: item.id }, (item.title || item.id).slice(0, 26)))),
-          h('button', {
-            type: 'button',
-            className: 'ca-btn' + (followLatest ? ' ca-follow-on' : ''),
-            onClick: () => setFollowLatest((value) => !value),
-            title: '跟随会话的最新一步；点任意一步会自动暂停跟随',
-            'aria-pressed': followLatest,
-          }, followLatest ? '跟随最新：开' : '跟随最新：关'),
-          h('button', { type: 'button', className: 'ca-btn ca-refresh', onClick: reload, disabled: loading, title: '刷新' }, loading ? '…' : '刷新'))),
-      error !== null ? h('div', { className: 'ca-error ca-error-inline' }, error) : null,
-      empty
-        ? h('div', { className: 'ca-empty' }, h(EmptyArt), h('p', null, '这个会话还没有记录下请求。发出第一条消息后再来看。'))
-        : h(React.Fragment, null,
-            h(Overview, { audit, selected, onSelect: selectStepAndReveal }),
-            pinnedIds.length > 0
-              ? h(PinCompare, {
-                  audit,
-                  pinnedIds,
-                  compareIds,
-                  onToggleCompare: toggleCompare,
-                  onRemovePin: togglePin,
-                  onClearPins: clearPins,
-                })
-              : null,
-            step !== null
-              ? h('div', { className: 'ca-step-card' },
-                  h(StepMeta, {
-                    audit,
-                    step,
-                    onSelect: selectFromStepNav,
-                    pinned: pinnedIds.includes(step.id),
-                    onTogglePin: () => togglePin(step.id),
-                  }),
-                  h(Composition, {
-                    step,
-                    expandedBlock,
-                    onToggleBlock: (key) => setExpandedBlock((current) => (current === key ? null : key)),
-                  }))
-              : null,
-            h('details', { className: 'ca-fold' },
-              h('summary', null, '缓存与归因'),
-              h(CacheTab, { audit, onSelect: selectStepAndReveal }))))
+    return h(React.Fragment, null,
+      h(Overview, { audit, selected: step?.id, onSelect: reveal }),
+      pinnedIds.length > 0 && h(PinCompare, {
+        audit, pinnedIds, compareIds,
+        onToggleCompare: (id) => setCompareIds(compareIds.includes(id)
+          ? compareIds.filter((item) => item !== id) : [...compareIds, id].slice(-2)),
+        onRemovePin: togglePin,
+        onClearPins: () => { setPinnedIds([]); setCompareIds([]) },
+      }),
+      step && h('div', { className: 'ca-step-card', ref: card },
+        h(StepMeta, {
+          audit, step, onSelect: select, pinned: pinnedIds.includes(step.id),
+          onTogglePin: () => togglePin(step.id),
+        }),
+        h(Composition, {
+          step, expandedBlock,
+          onToggleBlock: (key) => setExpandedBlock(expandedBlock === key ? null : key),
+        })),
+      h('details', { className: 'ca-fold' },
+        h('summary', null, '缓存与归因'),
+        h(CacheTab, { audit, onSelect: reveal })))
   }
 
-  return { render: { 'context-audit': (props) => h(ContextAudit, { params: props?.params }) } }
+  function ContextAudit({ session, params }) {
+    const { id, rows, select, refresh, readRecordView, readUsage, readSessionBudget } = session
+    const readAudit = React.useCallback(async (sessionId, signal) => {
+      const data = await readRecordView(sessionId, 'context-audit', signal)
+      if (data.sessionId !== sessionId) throw new Error('返回的上下文不属于当前会话。')
+      return data
+    }, [readRecordView])
+    const current = rows.find((row) => row.id === id)
+    const [revision, setRevision] = useState(0)
+    const [saving, setSaving] = useState(false)
+    const [selected, setSelected] = useState(null)
+    const followLatest = selected === null
+    const [projection] = useReport(readAudit, current?.id, current?.busy, revision)
+    const [meter] = useReport(readUsage, current?.id, current?.busy, revision)
+    const [limits, setLimits] = useReport(readSessionBudget, saving ? undefined : current?.id, current?.busy, revision)
+    const audit = projection.data
+    const usage = meter.data
+    const reload = () => {
+      void refresh()
+      setRevision((value) => value + 1)
+    }
+    const failure = (source, error) => error !== undefined
+      ? h('p', { className: 'ca-error', role: 'alert' }, source + '读取失败：' + error) : null
+    return h('div', { className: 'ca-root' },
+      h('div', { className: 'ca-head' },
+        h('label', { className: 'ca-head-left' },
+          h('span', { className: 'ca-heading' }, '切换会话'),
+          h('select', {
+            className: 'ca-select', value: current ? id : '', 'aria-label': '切换会话',
+            title: current?.id, disabled: saving || rows.length === 0,
+            onChange: (event) => select(event.target.value),
+          }, !current && h('option', { value: '', disabled: true }, '选择会话'),
+          rows.map((item) => h('option', { key: item.id, value: item.id },
+            [item.title, item.sameTitle && item.id, item.status].filter(Boolean).join(' · '))))),
+        h('div', { className: 'ca-head-actions' },
+          audit?.steps.length > 0 && h('button', {
+            type: 'button', className: 'ca-btn' + (followLatest ? ' ca-follow-on' : ''),
+            onClick: () => setSelected(followLatest ? audit.steps.at(-1).id : null), 'aria-pressed': followLatest,
+          }, followLatest ? '跟随最新：开' : '跟随最新：关'),
+          h('button', { type: 'button', className: 'ca-btn', disabled: saving, onClick: reload }, '刷新'))),
+      failure('会话目录', session.error),
+      current ? h(React.Fragment, null,
+        failure('用量', meter.error),
+        usage && h(UsageMetrics, { usage, unknownAttempts: audit?.summary.unknownUsageAttempts }),
+        failure('预算', limits.error),
+        h('details', { className: 'ca-fold' },
+          h('summary', null, '按模型计费与会话预算'),
+          usage && h(ModelBill, { usage }),
+          h(Budget, { session, report: limits, setReport: setLimits, saving, setSaving })),
+        failure('上下文', projection.error),
+        !audit && !projection.error && h('div', { className: 'ca-state' }, '正在读取上下文…'),
+        audit && (audit.steps.length === 0
+          ? h('div', { className: 'ca-empty' }, h(EmptyArt), h('p', null, '这个会话还没有模型请求。'))
+          : h(Steps, { audit, selected, select: setSelected, at: params.at })))
+        : !session.error && h('p', { className: 'ca-state' }, rows.length > 0
+          ? '选择要查看的会话，工作台也会切换到该会话。' : '还没有保存的会话。'))
+  }
+
+  // 换会话时销毁该会话的草稿与选步，避免前一条记录的回执进入下一条。
+  return { render: { 'context-audit': (props) => h(ContextAudit, { ...props, key: props.session.id }) } }
 }

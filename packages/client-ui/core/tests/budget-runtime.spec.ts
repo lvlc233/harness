@@ -1,7 +1,5 @@
 /**
- * 预算 runtime 函数的契约：`readSessionBudget()` 走 `GET /api/session`，
- * `writeSessionBudget()` 走 `POST /api/session/budget`（null 表示清除），
- * 服务端错误按消息抛出。
+ * 预算与用量按指定会话寻址，拒绝其他会话的响应。预算写 null 表示清除。
  *
  * `harness-runtime` 在模块加载时读 `location.search`，所以先装一个最小 location
  * 再动态 import；fetch 全量打桩，不碰真实网络。
@@ -14,6 +12,7 @@ import assert from 'node:assert/strict'
 interface Call {
   readonly path: string
   readonly method: string
+  readonly sessionId: string | null
   readonly body?: unknown
 }
 
@@ -37,6 +36,7 @@ async function loadRuntime(respond: (call: Call) => Response): Promise<{
     const call: Call = {
       path: parsed.pathname,
       method: init?.method ?? 'GET',
+      sessionId: new Headers(init?.headers).get('x-session-id'),
       ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) as unknown } : {}),
     }
     calls.push(call)
@@ -71,7 +71,8 @@ test('1) readSessionBudget：GET /api/session，读到 budget/usage', async () =
     usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
   }))
   try {
-    const view = await loaded.runtime.readSessionBudget()
+    const view = await loaded.runtime.readSessionBudget('s1')
+    assert.equal(loaded.calls[0]?.sessionId, 's1')
     assert.deepEqual(view, {
       budget: { maxTotalTokens: 1000, maxInputTokens: 600 },
       usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -85,7 +86,7 @@ test('1) readSessionBudget：GET /api/session，读到 budget/usage', async () =
 test('2) readSessionBudget：没有预算时两项都省略', async () => {
   const loaded = await loadRuntime(() => json(200, { sessionId: 's1' }))
   try {
-    assert.deepEqual(await loaded.runtime.readSessionBudget(), {})
+    assert.deepEqual(await loaded.runtime.readSessionBudget('s1'), {})
   } finally {
     loaded.restore()
   }
@@ -98,7 +99,7 @@ test('3) writeSessionBudget：POST 预算对象与 null 清除', async () => {
     usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
   }))
   try {
-    const saved = await loaded.runtime.writeSessionBudget({ maxTotalTokens: 2000 })
+    const saved = await loaded.runtime.writeSessionBudget('s1', { maxTotalTokens: 2000 })
     assert.deepEqual(saved, {
       budget: { maxTotalTokens: 2000 },
       usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
@@ -106,11 +107,12 @@ test('3) writeSessionBudget：POST 预算对象与 null 清除', async () => {
     assert.deepEqual(loaded.calls[0], {
       path: '/api/session/budget',
       method: 'POST',
+      sessionId: 's1',
       body: { budget: { maxTotalTokens: 2000 } },
     })
 
-    await loaded.runtime.writeSessionBudget(null)
-    assert.deepEqual(loaded.calls[1], { path: '/api/session/budget', method: 'POST', body: { budget: null } })
+    await loaded.runtime.writeSessionBudget('s1', null)
+    assert.deepEqual(loaded.calls[1], { path: '/api/session/budget', method: 'POST', sessionId: 's1', body: { budget: null } })
   } finally {
     loaded.restore()
   }
@@ -120,9 +122,27 @@ test('4) writeSessionBudget：400 错误按服务端消息抛出', async () => {
   const loaded = await loadRuntime(() => json(400, { error: 'budget.maxTotalTokens must be a positive integer' }))
   try {
     await assert.rejects(
-      () => loaded.runtime.writeSessionBudget({ maxTotalTokens: 0 }),
+      () => loaded.runtime.writeSessionBudget('s1', { maxTotalTokens: 0 }),
       /budget\.maxTotalTokens must be a positive integer/,
     )
+  } finally {
+    loaded.restore()
+  }
+})
+
+test('5) 预算与用量拒绝空目标和其他会话的回执', async () => {
+  const loaded = await loadRuntime(() => json(200, {
+    sessionId: 'other', schemaVersion: 1, calls: 0, inputTokens: 0, outputTokens: 0, unknownCalls: 0, models: [],
+  }))
+  try {
+    await assert.rejects(loaded.runtime.readSessionBudget(''))
+    await assert.rejects(loaded.runtime.writeSessionBudget('', null))
+    await assert.rejects(loaded.runtime.readUsage(''))
+    assert.equal(loaded.calls.length, 0)
+    await assert.rejects(loaded.runtime.readSessionBudget('s1'))
+    await assert.rejects(loaded.runtime.writeSessionBudget('s1', null))
+    await assert.rejects(loaded.runtime.readUsage('s1'))
+    assert.deepEqual(loaded.calls.map((call) => call.sessionId), ['s1', 's1', 's1'])
   } finally {
     loaded.restore()
   }

@@ -305,6 +305,13 @@ test('react mode runs a tool loop and sends the tool result on the next request'
             ],
       ),
     })
+    harness.ctx.present.registerOwner({
+      state: 'echo-result',
+      title: '回显结果',
+      forms: ['inline'],
+      lifetime: 'session',
+      inspect: () => ({ hasContent: eventsOf(harness).some((event) => event.type === 'tool/result') }),
+    })
     ;(harness as any).ctx.tools.declare({
       name: 'echo_tool',
       description: 'echo the input',
@@ -330,7 +337,8 @@ test('react mode runs a tool loop and sends the tool result on the next request'
     assert.equal(messages[3].toolCallId, 'call-1')
     assert.equal(messages[3].content, 'echo:ping')
     assert.match(messages[4].content, /^\[Harness context\]\n/)
-    assert.match(messages[4].content, /present usage: 有内容（1 次模型调用）/)
+    assert.match(requests[0].messages.at(-2).content, /present echo-result: 没有内容/)
+    assert.match(messages[4].content, /present echo-result: 有内容/)
 
     const events = eventsOf(harness)
     const toolResult = events.find((event) => event.type === 'tool/result')

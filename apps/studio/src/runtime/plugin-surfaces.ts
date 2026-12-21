@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState, type ComponentType } from 'react'
+import { createElement, useEffect, useMemo, useState, type ComponentType } from 'react'
+import { useUIStore } from '@new-harness/client-ui-core/store'
+import { readRecordView, readSessionBudget, readUsage, writeSessionBudget } from '@new-harness/client-ui-core/harness-runtime'
 import {
   createPluginRuntime,
   loadPluginBoot,
@@ -7,6 +9,7 @@ import {
   type UiPluginRow,
 } from '@new-harness/client-ui-plugin-host'
 import type { SurfaceDef, SurfaceKind, SurfaceRenderProps } from './surfaces'
+import { useSessionRows } from './session-rows'
 
 /** 插件行在 Studio 里的表面形态：stage→舞台、inspector→面板、dock→悬浮小窗、overlay→纸页。 */
 function kindOf(slot: UiPluginRow['slot']): SurfaceKind {
@@ -14,6 +17,21 @@ function kindOf(slot: UiPluginRow['slot']): SurfaceKind {
   if (slot === 'inspector') return 'panel'
   if (slot === 'dock') return 'popover'
   return 'sheet'
+}
+
+/** 只有打开的行订阅会话目录。目录更新只改变属性，插件组件仍是同一个实例。 */
+function pluginSurface(Plugin: UiPluginRow['component']): ComponentType<SurfaceRenderProps> {
+  return function PluginSurface(props) {
+    const id = useUIStore((state) => state.activeSessionId)
+    const rows = useSessionRows()
+    const select = useUIStore((state) => state.setActiveSession)
+    const refresh = useUIStore((state) => state.refreshSessions)
+    const error = useUIStore((state) => state.sessionsError)
+    return createElement(Plugin, {
+      ...props,
+      session: { id, rows, select, refresh, error, readRecordView, readUsage, readSessionBudget, writeSessionBudget },
+    })
+  }
 }
 
 /**
@@ -38,7 +56,7 @@ function defsFromRows(rows: readonly UiPluginRow[]): SurfaceDef[] {
       ...(row.slot === 'dock'
         ? { hidden: true, dock: { label: row.title ?? row.id } }
         : {}),
-      component: row.component as ComponentType<SurfaceRenderProps>,
+      component: pluginSurface(row.component),
     })
   }
   return [...byId.values()]

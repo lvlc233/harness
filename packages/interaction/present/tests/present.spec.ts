@@ -8,18 +8,19 @@ import assert from 'node:assert/strict'
 import { brandString } from '@new-harness/brand'
 import { Context } from 'cordis'
 import ContextRegistry from '@new-harness/context'
+import { FsObservationPolicy } from '@new-harness/fs-observation'
 import RecordStore from '@new-harness/record'
 import type { AgentId } from '@new-harness/agent'
 import type { RecordId } from '@new-harness/record'
 import { PresentSplitter, mountPresent, presentCatalogText } from '../src/index.ts'
 
 /** 一行合法的 present。 */
-const USAGE = '<present>{"form":"focused","by":"user","reason":"你要看用量","blocks":[{"state":"usage","params":{}}]}</present>'
+const FILES = '<present>{"form":"focused","by":"user","reason":"你要看文件","blocks":[{"state":"files","params":{}}]}</present>'
 
 test('1) 拆分：块从正文里剥掉，块外的字一个不丢，跨块到达也能拆', () => {
   const splitter = new PresentSplitter()
   let visible = ''
-  const text = `先说一句。${USAGE}然后再说一句。`
+  const text = `先说一句。${FILES}然后再说一句。`
   // 逐字符喂：标记一定被拆在多个块之间。
   for (const char of text) visible += splitter.push(char)
   visible += splitter.flush()
@@ -27,13 +28,13 @@ test('1) 拆分：块从正文里剥掉，块外的字一个不丢，跨块到�
   const payloads = splitter.take()
   assert.equal(payloads.length, 1)
   assert.equal(payloads[0]?.ok, true)
-  assert.deepEqual(payloads[0]?.ok === true ? payloads[0].present.blocks : [], [{ state: 'usage', params: {} }])
+  assert.deepEqual(payloads[0]?.ok === true ? payloads[0].present.blocks : [], [{ state: 'files', params: {} }])
 })
 
 test('2) 拆分：一次回复里的多段 present 都收下，顺序不变', () => {
   const splitter = new PresentSplitter()
   const second = '<present>{"form":"inline","by":"agent","reason":"顺手","blocks":[{"state":"files","params":{"path":"a.ts"}}]}</present>'
-  const visible = splitter.push(`甲${USAGE}乙${second}丙`) + splitter.flush()
+  const visible = splitter.push(`甲${FILES}乙${second}丙`) + splitter.flush()
   assert.equal(visible, '甲乙丙')
   const payloads = splitter.take()
   assert.equal(payloads.length, 2)
@@ -68,10 +69,10 @@ test('5) 目录由 owner 现读：没内容写成没有内容，标题与形态�
   await ctx.use(RecordStore)
   mountPresent(ctx, { cwd: process.cwd() })
   const catalog = ctx.present.catalog('session-1')
-  assert.deepEqual(catalog.map((entry) => entry.state), ['usage', 'tasks', 'files', 'subagents'])
-  const usage = catalog.find((entry) => entry.state === 'usage')
-  assert.equal(usage?.hasContent, false)
-  assert.deepEqual(usage?.forms, ['inline', 'focused'])
+  assert.deepEqual(catalog.map((entry) => entry.state), ['tasks', 'files', 'subagents'])
+  const files = catalog.find((entry) => entry.state === 'files')
+  assert.equal(files?.hasContent, false)
+  assert.deepEqual(files?.forms, ['inline', 'focused'])
   const subagents = catalog.find((entry) => entry.state === 'subagents')
   assert.deepEqual(subagents?.forms, ['inline', 'focused', 'ambient'])
   assert.equal(subagents?.lifetime, 'task')
@@ -126,7 +127,7 @@ test('7) 状态不存在与形态不可用都写 present/failed，失败可见',
   })
   await ctx.present.accept(record, {
     ok: true,
-    present: { by: 'agent', reason: '试试', form: 'ambient', blocks: [{ state: 'usage', params: {} }] },
+    present: { by: 'agent', reason: '试试', form: 'ambient', blocks: [{ state: 'files', params: {} }] },
   })
   const failures = record.events().filter((event) => event.type === 'present/failed')
   assert.equal(failures.length, 2)
@@ -137,28 +138,22 @@ test('7) 状态不存在与形态不可用都写 present/failed，失败可见',
   await ctx.fiber.dispose()
 })
 
-test('8) 用量变化只更新请求里的状态，目录与协议保持稳定', async () => {
+test('8) 文件变化只更新请求里的状态，目录与协议保持稳定', async () => {
   const ctx = new Context()
   await ctx.use(ContextRegistry)
   await ctx.use(RecordStore)
   mountPresent(ctx, { cwd: process.cwd() })
   const recordId = brandString<RecordId>('session-3')
-  const record = ctx.records.create({ kind: 'memory' }, recordId)
+  const observations = new FsObservationPolicy(ctx)
   const first = ctx.context.assemble({ agentId: brandString<AgentId>('a1'), recordId })
-  assert.match(first.system, /usage「用量」：inline \/ focused/)
+  assert.match(first.system, /files「文件」：inline \/ focused/)
   assert.match(first.system, /files「文件」.*参数.*path/)
-  await record.append('assistant/attempt', {
-    step: 1,
-    attempt: 1,
-    provider: 'p',
-    model: 'm',
-    outcome: 'completed',
-  })
+  observations.recordRead('/workspace/a.ts', { mtimeMs: 1, size: 12 })
   const second = ctx.context.assemble({ agentId: brandString<AgentId>('a1'), recordId })
   assert.equal(first.system, second.system)
   assert.deepEqual(first.sections, second.sections)
-  assert.match(first.injected[0]!, /present usage: 没有内容/)
-  assert.match(second.injected[0]!, /present usage: 有内容（1 次模型调用）/)
+  assert.match(first.injected[0]!, /present files: 没有内容/)
+  assert.match(second.injected[0]!, /present files: 有内容（1 个文件）/)
   assert.deepEqual(second.messages, [{ role: 'user', content: second.injected[0] }])
   await ctx.fiber.dispose()
 })
@@ -166,12 +161,12 @@ test('8) 用量变化只更新请求里的状态，目录与协议保持稳定',
 test('9) 目录文本把协议写清楚：三项检查与触发者都在', () => {
   const text = presentCatalogText([
     {
-      state: 'usage',
-      title: '用量',
+      state: 'files',
+      title: '文件',
       forms: ['inline', 'focused'],
       lifetime: 'session',
       hasContent: true,
-      detail: '2 次模型调用',
+      detail: '2 个文件',
     },
   ])
   assert.match(text, /<present>/)
@@ -180,8 +175,8 @@ test('9) 目录文本把协议写清楚：三项检查与触发者都在', () =>
   assert.match(text, /用户说「看下 X」「打开 X」时/)
   assert.match(text, /没有内容的状态照样可以 present/)
   assert.match(text, /present 不是工具调用/)
-  assert.match(text, /usage「用量」：inline \/ focused/)
-  assert.doesNotMatch(text, /2 次模型调用/)
+  assert.match(text, /files「文件」：inline \/ focused/)
+  assert.doesNotMatch(text, /2 个文件/)
 })
 
 test('10) 一个 owner 每次组装只读一次，读取失败直接抛出', async () => {

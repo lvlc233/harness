@@ -2,12 +2,12 @@
   "name": "@local/context-audit",
   "version": "1.0.0",
   "private": true,
-  "description": "上下文审计：每一步的构成、缓存结构与归因。",
+  "description": "查看会话的上下文构成、缓存、模型用量和费用，管理会话预算。",
   "newHarness": {
     "client": {
       "platform": "web",
       "rows": [
-        { "id": "context-audit", "slot": "inspector", "title": "上下文" }
+        { "id": "context-audit", "slot": "overlay", "title": "上下文与用量" }
       ],
       "styles": ["styles.css"],
       "external": ["react"]

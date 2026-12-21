@@ -1,5 +1,5 @@
 /**
- * context-audit 宿主插件：只读工具 context_audit 与 record 视图 context-audit。
+ * 上下文与用量插件：只读工具、record 视图和可呈现状态。
  *
  * 视图从宿主交给 recordViews 的事件切片现算，不落新状态、不改 record。UI 与
  * 工具读同一份 buildContextAudit 结果；工具返回紧凑 JSON。
@@ -86,6 +86,21 @@ export function apply(ctx) {
     () => ctx.recordViews.register('context-audit', (events, request) => buildContextAudit(events, request.sessionId)),
     'context-audit: record view',
   )
+  // 独立宿主可以只装工具和视图。上屏状态随插件作用域一起登记、撤回。
+  const present = ctx.get('present')
+  if (present !== undefined) {
+    ctx.effect(() => present.registerOwner({
+      state: 'plugin:context-audit',
+      title: '上下文与用量',
+      forms: ['inline', 'focused'],
+      lifetime: 'session',
+      inspect({ record }) {
+        const hasContent = record !== undefined && record.events().some((event) =>
+          event.type === 'request/header' || event.type === 'assistant/attempt')
+        return { hasContent }
+      },
+    }), 'context-audit: present owner')
+  }
   return ctx.tools.declare({
     name: 'context_audit',
     description: '只读查看当前会话的上下文审计。view=summary 返回估算与缓存结构的摘要、主要断点与未调用工具；view=step 加 stepId（如 3:6）返回那一步的构成、分块与缓存结构。缓存是结构估算，不是供应商回执。',
@@ -141,11 +156,13 @@ export function apply(ctx) {
             seq: step.seq,
             model: step.model,
             total: step.total,
+            unknownImages: step.unknownImages,
             contextWindow: step.contextWindow,
             composition: step.composition,
             sections: step.sections,
             cache: step.cache,
             cacheReceipt: step.cacheReceipt,
+            attempts: step.attempts,
             inputTokens: step.inputTokens,
             outputTokens: step.outputTokens,
             toolCalls: step.toolCalls,
