@@ -22,19 +22,20 @@ kind: "package-reference"
 
 ## Use this package
 
-在仓库根目录加载内置的[笔记能力](capabilities/notes/manifest.json)，查看能力 ID 与加载警告。
+用 `loadBundledCapabilities()` 查看[笔记](capabilities/notes/manifest.json)等内置能力。加载器在源码和发布产物中都按运行时包自身的位置查找 `capabilities/`。
 
 ```ts
-import { loadCapabilities } from '@new-harness/capability-runtime'
+import { loadBundledCapabilities } from '@new-harness/capability-runtime'
 
-const { capabilities, warnings } = await loadCapabilities('packages/capability/runtime/capabilities')
+const { capabilities, warnings } = await loadBundledCapabilities()
 console.log(capabilities.map(({ manifest }) => manifest.id))
 console.log(warnings)
 ```
 
 根目录下的每个直接子目录都需要 `manifest.json` 和 `server.mjs`。后者导出的 `actions` 对象要为每个声明的动作提供处理函数。可选的 `client.mjs` 与清单、服务端代码共同参与包哈希计算。
 
-- 根目录不存在时，两个数组都为空。根目录下的非目录条目产生 `ignored-entry` 警告，包含绝对路径 `path` 和说明 `message`。
+- 内置目录缺失时抛出 `CapabilityLoadError`，错误码为 `root-unreadable`，`dir` 指向缺失的目录。用户安装的能力用 `loadCapabilities(root)` 加载，安装目录不存在时两个数组都为空。
+- 两种根目录下的非目录条目都会产生 `ignored-entry` 警告，包含绝对路径 `path` 和说明 `message`。
 - 任一能力包损坏都会使加载失败。通过 `CapabilityLoadError` 的 `dir`、`code` 和 `message` 定位原因。读取失败分为 `root-unreadable`、`manifest-unreadable`、`server-unreadable` 和 `client-unreadable`。其他失败分为 `manifest-invalid`、`server-import-failed`、`handler-missing` 和 `duplicate-id`。
 
 ## Understand the implementation

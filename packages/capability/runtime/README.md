@@ -22,19 +22,20 @@ English | [中文](README.zh.md)
 
 ## Use this package
 
-From the repository root, load the bundled [notes capability](capabilities/notes/manifest.json) to inspect its ID and any warnings.
+Use `loadBundledCapabilities()` to inspect built-ins such as [notes](capabilities/notes/manifest.json). The loader locates `capabilities/` relative to the runtime package in both source checkouts and release artifacts.
 
 ```ts
-import { loadCapabilities } from '@new-harness/capability-runtime'
+import { loadBundledCapabilities } from '@new-harness/capability-runtime'
 
-const { capabilities, warnings } = await loadCapabilities('packages/capability/runtime/capabilities')
+const { capabilities, warnings } = await loadBundledCapabilities()
 console.log(capabilities.map(({ manifest }) => manifest.id))
 console.log(warnings)
 ```
 
 Each immediate subdirectory needs a `manifest.json` and a `server.mjs` that exports an `actions` object with a handler for each declared action. The optional `client.mjs` contributes to the package hash alongside the manifest and server code.
 
-- A missing root yields two empty arrays. A non-directory entry under the root produces an `ignored-entry` warning with an absolute `path` and a `message`.
+- A missing bundled directory raises `CapabilityLoadError` with code `root-unreadable` and the directory in `dir`. Use `loadCapabilities(root)` for user installations. An absent installation directory yields two empty arrays.
+- A non-directory entry under either root produces an `ignored-entry` warning with an absolute `path` and a `message`.
 - A broken package rejects the load. Inspect `CapabilityLoadError.dir`, `code` and `message` to locate the failure. Read errors use `root-unreadable`, `manifest-unreadable`, `server-unreadable` or `client-unreadable`. Other failures use `manifest-invalid`, `server-import-failed`, `handler-missing` or `duplicate-id`.
 
 ## Understand the implementation

@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Context } from 'cordis'
 import { HandlerRunError, runHandler } from './executor.ts'
 import type { CapabilityStateBackend } from './daemon.ts'
@@ -368,22 +368,31 @@ function packageHashOf(manifest: string, server: string, client: string): string
 }
 
 /**
- * 加载 capability 根目录。
- *
- * 根目录不存在表示这个 home 还没有安装任何能力，返回空结果；根目录下的
- * 非目录条目被忽略并记入 warnings。任何能力目录只要读不动、清单不合法、
- * 入口 import 失败、缺动作处理器或 id 重复，直接抛 {@link CapabilityLoadError}，
- * 不静默跳过。
- * @param root - 根目录。
+ * 从运行时包自身加载内置能力。随包发布的目录缺失时抛出 {@link CapabilityLoadError}。
+ * @returns 内置能力与加载警告。
+ */
+export function loadBundledCapabilities(): Promise<LoadCapabilitiesResult> {
+  return scanCapabilityRoot(fileURLToPath(new URL('../capabilities/', import.meta.url)), 'bundled')
+}
+
+/**
+ * 加载用户安装的能力。安装目录不存在表示尚未安装任何能力。
+ * @param root - 安装目录。
  * @returns 已加载能力与警告。
  */
-export async function loadCapabilities(root: string): Promise<LoadCapabilitiesResult> {
+export function loadCapabilities(root: string): Promise<LoadCapabilitiesResult> {
+  return scanCapabilityRoot(root, 'installed')
+}
+
+async function scanCapabilityRoot(root: string, source: 'bundled' | 'installed'): Promise<LoadCapabilitiesResult> {
   const base = resolve(root)
-  const dirs = await readdir(base, { withFileTypes: true }).catch((error: unknown) => {
-    if (errnoOf(error) === 'ENOENT') return undefined
+  let dirs
+  try {
+    dirs = await readdir(base, { withFileTypes: true })
+  } catch (error) {
+    if (source === 'installed' && errnoOf(error) === 'ENOENT') return { capabilities: [], warnings: [] }
     throw new CapabilityLoadError('root-unreadable', base, `cannot read capability root ${base}: ${errorMessageOf(error)}`, { cause: error })
-  })
-  if (dirs === undefined) return { capabilities: [], warnings: [] }
+  }
   const capabilities: LoadedCapability[] = []
   const warnings: CapabilityLoadWarning[] = []
   const ids = new Set<string>()

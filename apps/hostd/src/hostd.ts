@@ -30,7 +30,7 @@ import type { ResolvedProfile } from '@new-harness/profile'
 import { SelfModifyTool } from '@new-harness/tool-self-modify'
 import { expandSlashText, listCommandSummaries } from '@new-harness/command'
 import { createApprovalBroker, createHarnessApi, isLoopbackBindHost, isLoopbackHostHeader, isSameOriginRequest, isStateChangingMethod, LlmConfigError } from '@new-harness/host-api'
-import { CapabilityHostError, argsHashOf, createCapabilityDaemon, createCapabilityRuntime, createGestureStore, foldCapabilityEvents, loadCapabilities, publishCapabilityDaemon, unpublishCapabilityDaemon, validateActionArgs } from '@new-harness/capability-runtime'
+import { CapabilityHostError, argsHashOf, createCapabilityDaemon, createCapabilityRuntime, createGestureStore, foldCapabilityEvents, loadBundledCapabilities, publishCapabilityDaemon, unpublishCapabilityDaemon, validateActionArgs } from '@new-harness/capability-runtime'
 import type { CapabilityRuntime, GestureStore } from '@new-harness/capability-runtime'
 import { LeaseError, openHomeLease } from './lease.ts'
 import type { HomeLease } from './lease.ts'
@@ -142,9 +142,6 @@ const MAX_FILE_BYTES = 1024 * 1024
 
 /** UI 插件包目录，位于 harness home 下。 */
 const UI_PLUGINS_DIRNAME = 'ui-plugins'
-
-/** 随仓库发布的第一方能力包目录。 */
-const BUNDLED_CAPABILITIES_DIR = new URL('../../../packages/capability/runtime/capabilities/', import.meta.url)
 
 /** 能力激活的 HTTP 前缀；语义在 capability-runtime 的 host 模块里，这里只做传输。 */
 const CAPABILITY_PREFIX = '/api/capability/'
@@ -1574,7 +1571,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       .find((capability) => capability.manifest.id === capabilityId)?.packageHash,
   })
   startupWriters.unshift(() => capabilityDaemon.close())
-  const builtinCapabilities = await loadCapabilities(fileURLToPath(BUNDLED_CAPABILITIES_DIR))
+  const builtinCapabilities = await loadBundledCapabilities()
   const runtime = await createCapabilityRuntime({
     root: join(dataHome, 'capabilities'),
     state: capabilityDaemon.states,
