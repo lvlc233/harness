@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { CapabilityLoadError } from '@new-harness/capability-runtime'
 import { startHostd } from '../src/hostd.ts'
 import type { Hostd } from '../src/hostd.ts'
 
@@ -189,6 +190,45 @@ test('freeze times out when a writer never releases, without freezing the home',
     assert.equal(retry.body.error.code, 'freeze-timeout')
   } finally {
     await host?.close()
+  }
+})
+
+test('修复坏能力清单后同一进程可立即重启同一 home，状态中保留加载警告', async (t) => {
+  const { home, cwd } = await makeDirs('hostd-capability-load')
+  t.after(async () => {
+    await rm(home, { recursive: true, force: true })
+    await rm(cwd, { recursive: true, force: true })
+  })
+  const root = join(home, 'capabilities')
+  const dir = join(root, 'probe')
+  const manifest = join(dir, 'manifest.json')
+  const stray = join(root, 'notes.txt')
+  await mkdir(dir, { recursive: true })
+  await writeFile(stray, 'notes')
+  await writeFile(join(dir, 'server.mjs'), "export const actions = { 'test.probe.read': async () => ({ receipt: 'ok' }) }")
+  await writeFile(manifest, '{')
+  const start = () => startHostd({ port: 0, home, cwd })
+  await assert.rejects(start, (error: unknown) =>
+    error instanceof CapabilityLoadError && error.code === 'manifest-invalid' && error.dir === dir,
+  )
+
+  await writeFile(manifest, JSON.stringify({
+    id: 'test.probe', version: '1.0.0', capabilityApi: 1, title: 'Probe', description: 'Probe', permissions: [],
+    actions: [{
+      id: 'test.probe.read', title: 'Read', description: 'Read', examples: [],
+      input: { type: 'object', properties: {} }, authority: ['user'], confirmation: 'none', effects: ['read'],
+    }],
+  }))
+  const host = await start()
+  try {
+    const { status, body } = await call(host.url, '/api/capability/state')
+    assert.equal(status, 200)
+    assert.ok(body.catalog.some((entry: { id: string }) => entry.id === 'test.probe'))
+    assert.ok(body.warnings.some((warning: { code: string; path: string }) =>
+      warning.code === 'ignored-entry' && warning.path === stray,
+    ))
+  } finally {
+    await host.close()
   }
 })
 

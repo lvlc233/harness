@@ -1459,6 +1459,19 @@ async function judgeModeIntent(
   }
 }
 
+/** 按依赖顺序逐项释放，即使前一项失败也要让其余资源有机会关闭。 */
+async function releaseHostResources(steps: readonly (() => unknown)[]): Promise<unknown[]> {
+  const failures: unknown[] = []
+  for (const release of steps) {
+    try {
+      await release()
+    } catch (error) {
+      failures.push(error)
+    }
+  }
+  return failures
+}
+
 /**
  * 启动 Web host：组装 harness、挂载 API、服务单页。
  * @param options - 端口、目录、模型与会话选项。
@@ -1544,6 +1557,8 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
   // `<home>/writers/`。第二个 hostd 或 A 升级冻结都以这里为准。它先于能力加载：
   // 能力包是 home 里的代码，单写者检查必须在导入它们之前完成。
   const homeLease: HomeLease = await openHomeLease({ home: dataHome })
+  // 启动失败时按取得的逆序关闭写者，最后才允许另一个宿主接管 home。
+  const startupWriters: Array<() => Promise<unknown>> = [() => homeLease.close()]
   try {
   /**
    * 能力激活的 record-first 事实：一个 home 一个单写者 daemon，事实全部落在
@@ -1558,6 +1573,8 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     identity: (capabilityId) => capabilityRuntime?.catalog
       .find((capability) => capability.manifest.id === capabilityId)?.packageHash,
   })
+  startupWriters.unshift(() => capabilityDaemon.close())
+  const builtinCapabilities = await loadCapabilities(fileURLToPath(BUNDLED_CAPABILITIES_DIR))
   const runtime = await createCapabilityRuntime({
     root: join(dataHome, 'capabilities'),
     state: capabilityDaemon.states,
@@ -1566,7 +1583,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       sessionId: sessionHost.active.sessionId,
       modelSelection: sessionHost.active.modelSelection,
     }),
-    builtins: await loadCapabilities(fileURLToPath(BUNDLED_CAPABILITIES_DIR)),
+    builtins: builtinCapabilities.capabilities,
   })
   capabilityRuntime = runtime
   const capabilityCatalog = runtime.catalog
@@ -2259,6 +2276,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       previews: state.previews.filter(visible),
       settlements: state.settlements.filter(visible),
       expired: state.expired.filter(visible),
+      warnings: [...builtinCapabilities.warnings, ...runtime.warnings],
       catalog: capabilityCatalog.map((capability) => ({
         id: capability.manifest.id,
         packageHash: capability.packageHash,
@@ -2905,23 +2923,32 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     url,
     sessionId: initial.sessionId,
     close: async (): Promise<void> => {
-      // 先停 profile 监听与 SSE 连接，否则 server.close() 会一直等长连接。
       closing = true
-      stopProfileWatch?.()
-      uiPluginEvents.close()
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve())
-        server.closeAllConnections()
-      })
-      // 宿主结束：进程里的 preview 租约不可能还有持有者，按 host-shutdown 结算。
-      await capabilityDaemon.close()
-      await unpublishCapabilityDaemon(dataHome)
-      await sessionHost.dispose()
-      await homeLease.close()
+      const failures = await releaseHostResources([
+        // 先停 profile 监听与 SSE 连接，否则 server.close() 会一直等长连接。
+        () => stopProfileWatch?.(),
+        () => uiPluginEvents.close(),
+        () => new Promise<void>((resolve, reject) => {
+          server.close((error) => error ? reject(error) : resolve())
+          server.closeAllConnections()
+        }),
+        // preview 租约按 host-shutdown 结算，最后才交还 home 的写权。
+        () => capabilityDaemon.close(),
+        () => unpublishCapabilityDaemon(dataHome),
+        () => sessionHost.dispose(),
+        () => homeLease.close(),
+      ])
+      if (failures.length === 1) throw failures[0]
+      if (failures.length > 1) {
+        throw new AggregateError(failures, 'hostd shutdown failed', { cause: failures[0] })
+      }
     },
   }
   } catch (error) {
-    await homeLease.close()
+    const failures = await releaseHostResources(startupWriters)
+    if (failures.length > 0) {
+      throw new AggregateError([error, ...failures], 'hostd startup and writer cleanup failed', { cause: error })
+    }
     throw error
   }
 }

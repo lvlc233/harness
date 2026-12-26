@@ -120,6 +120,11 @@ export interface CapabilityState {
   readonly settlements: readonly SettlementRow[]
   readonly expired: readonly SettlementRow[]
   readonly catalog: readonly CapabilityDescriptor[]
+  readonly warnings: readonly {
+    readonly code: 'ignored-entry'
+    readonly path: string
+    readonly message: string
+  }[]
 }
 
 /** attach 的结果。 */

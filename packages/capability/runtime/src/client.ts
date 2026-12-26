@@ -24,6 +24,7 @@ import type {
   PreviewRequest,
 } from './daemon.ts'
 import type { GestureKind, GestureToken } from './gesture.ts'
+import type { CapabilityLoadWarning } from './index.ts'
 
 /** 能力目录里的一条动作，供壳呈现“能做什么”。 */
 export interface CapabilityCatalogAction {
@@ -59,10 +60,12 @@ export interface CapabilityCatalogEntry {
   readonly surfaces: readonly { readonly id: string; readonly title: string; readonly kind: string; readonly actions: readonly string[]; readonly entry: Record<string, unknown> }[]
 }
 
-/** 一次状态快照：daemon 事实加上能力目录。 */
+/** 一次状态快照包含 daemon 事实、能力目录和加载警告。 */
 export interface CapabilityClientState extends CapabilityDaemonState {
   /** 当前可用的能力目录。 */
   readonly catalog: readonly CapabilityCatalogEntry[]
+  /** 宿主加载内置和本地能力时记录的警告。 */
+  readonly warnings: readonly CapabilityLoadWarning[]
 }
 
 /** 一次手势签发请求。 */

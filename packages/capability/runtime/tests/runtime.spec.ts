@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createCapabilityDaemon, createCapabilityRuntime, loadCapabilities } from '../src/index.ts'
+import { CapabilityLoadError, createCapabilityDaemon, createCapabilityRuntime, loadCapabilities } from '../src/index.ts'
 
 /** 造一个能力包目录。 */
 async function makeCapability(
@@ -74,7 +74,28 @@ test('loadCapabilities rejects destructive without confirmation', async () => {
     ;(manifest.actions as Array<Record<string, unknown>>)[0].effects = ['destructive']
     ;(manifest.actions as Array<Record<string, unknown>>)[0].confirmation = 'none'
     await makeCapability(root, 'bad', manifest, serverSource)
-    assert.equal((await loadCapabilities(root)).length, 0)
+    await assert.rejects(
+      loadCapabilities(root),
+      (error: unknown) => error instanceof CapabilityLoadError
+        && error.code === 'manifest-invalid'
+        && error.dir === join(root, 'bad'),
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('loadCapabilities identifies malformed nested actions and preserves the cause', async () => {
+  const root = await makeRoot()
+  try {
+    await makeCapability(root, 'broken', { ...addManifest('acme.bad'), actions: [null] }, serverSource)
+    await assert.rejects(
+      loadCapabilities(root),
+      (error: unknown) => error instanceof CapabilityLoadError
+        && error.code === 'manifest-invalid'
+        && error.dir === join(root, 'broken')
+        && error.cause instanceof TypeError,
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -84,7 +105,50 @@ test('loadCapabilities requires every action handler', async () => {
   const root = await makeRoot()
   try {
     await makeCapability(root, 'missing', addManifest('acme.test'), 'export const actions = {}')
-    assert.equal((await loadCapabilities(root)).length, 0)
+    await assert.rejects(
+      loadCapabilities(root),
+      (error: unknown) => error instanceof CapabilityLoadError
+        && error.code === 'handler-missing'
+        && /acme\.test\.add/.test(error.message),
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('loadCapabilities treats a missing root as no capabilities', async () => {
+  const root = await makeRoot()
+  try {
+    assert.deepEqual(await loadCapabilities(join(root, 'absent')), { capabilities: [], warnings: [] })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('loadCapabilities warns about ignored non-directory entries', async () => {
+  const root = await makeRoot()
+  try {
+    await makeCapability(root, 'test', addManifest('acme.test'), serverSource)
+    await writeFile(join(root, 'stray.txt'), 'x', 'utf8')
+    const loaded = await loadCapabilities(root)
+    assert.equal(loaded.capabilities.length, 1)
+    assert.equal(loaded.warnings.length, 1)
+    assert.equal(loaded.warnings[0]?.code, 'ignored-entry')
+    assert.equal(loaded.warnings[0]?.path, join(root, 'stray.txt'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('loadCapabilities rejects duplicate capability ids', async () => {
+  const root = await makeRoot()
+  try {
+    await makeCapability(root, 'one', addManifest('acme.test'), serverSource)
+    await makeCapability(root, 'two', addManifest('acme.test'), serverSource)
+    await assert.rejects(
+      loadCapabilities(root),
+      (error: unknown) => error instanceof CapabilityLoadError && error.code === 'duplicate-id',
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }

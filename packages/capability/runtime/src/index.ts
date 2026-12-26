@@ -1,8 +1,5 @@
 /**
- * 最小 capability runtime：manifest 加载、目录、解析、执行、宿主侧状态。
- *
- * 只实现当前产品需要的一条主路径：user principal、单动作、read/write-state；
- * 没有 confirmation 流程、没有服务组合、没有旧语义。
+ * 加载能力清单，按调用者权限与确认要求执行动作，记录宿主侧状态。
  */
 import { createHash } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
@@ -12,9 +9,11 @@ import type { Context } from 'cordis'
 import { HandlerRunError, runHandler } from './executor.ts'
 import type { CapabilityStateBackend } from './daemon.ts'
 import { argsHashOf } from './gesture.ts'
+import { CapabilityLoadError } from './errors.ts'
+import type { CapabilityLoadErrorCode } from './errors.ts'
 
-export { CapabilityHostError } from './errors.ts'
-export type { HostErrorCode } from './errors.ts'
+export { CapabilityHostError, CapabilityLoadError } from './errors.ts'
+export type { CapabilityLoadErrorCode, HostErrorCode } from './errors.ts'
 export { CAPABILITY_EVENT_TYPES, isCapabilityEventType } from './events.ts'
 export type {
   ActionEventData,
@@ -142,6 +141,23 @@ export interface LoadedCapability {
   readonly actions: Readonly<Record<string, (ctx: HandlerContext, args: Record<string, unknown>) => Promise<HandlerResult>>>
 }
 
+/** 能力根目录下被忽略的条目的分类：不是错误，但要在后台可查。 */
+export type CapabilityLoadWarningCode = 'ignored-entry'
+
+/** 加载时“无错但有影响”的事实。 */
+export interface CapabilityLoadWarning {
+  readonly code: CapabilityLoadWarningCode
+  /** 被忽略条目的绝对路径。 */
+  readonly path: string
+  readonly message: string
+}
+
+/** 一次能力根目录加载的结果：可用的能力与警告。 */
+export interface LoadCapabilitiesResult {
+  readonly capabilities: readonly LoadedCapability[]
+  readonly warnings: readonly CapabilityLoadWarning[]
+}
+
 /** handler 返回。 */
 export interface HandlerResult {
   readonly receipt: string
@@ -188,6 +204,8 @@ export interface CapabilityRuntimeOptions {
 /** runtime。 */
 export interface CapabilityRuntime {
   readonly catalog: readonly LoadedCapability[]
+  /** 能力根目录加载时的警告（无错但有影响的事实）。 */
+  readonly warnings: readonly CapabilityLoadWarning[]
   invoke(actionId: string, args: Record<string, unknown>, principal: string, sessionId: string, expectedVersion?: number, options?: InvokeOptions): Promise<ActionReceipt>
   confirm(token: string, principal: string, validate?: (context: ConfirmContext) => Promise<boolean>): Promise<ActionReceipt>
   /**
@@ -269,13 +287,11 @@ function validManifest(manifest: CapabilityManifest): boolean {
   return true
 }
 /**
- * 解析一份 manifest 文本；形状不对返回 undefined。
- * @param text - manifest.json 原文。
+ * 收窄一份已解析的 manifest；形状不对返回 undefined。
+ * @param value - JSON.parse 后的 manifest。
  * @returns 收窄后的 manifest。
  */
-function parseManifest(text: string): CapabilityManifest | undefined {
-  let value: unknown
-  try { value = JSON.parse(text) } catch { return undefined }
+function parseManifest(value: unknown): CapabilityManifest | undefined {
   if (typeof value !== 'object' || value === null) return undefined
   const manifest = value as Partial<CapabilityManifest>
   if (typeof manifest.id !== 'string' || !/^[a-z0-9]+\.[a-z0-9-]+$/.test(manifest.id)) return undefined
@@ -283,6 +299,57 @@ function parseManifest(text: string): CapabilityManifest | undefined {
   if (!Array.isArray(manifest.actions) || manifest.actions.length === 0) return undefined
   if (!validManifest(manifest as CapabilityManifest)) return undefined
   return manifest as CapabilityManifest
+}
+
+/** 取错误的一句话说明。 */
+function errorMessageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** 取文件系统错误的 errno 码；不是 errno 错误时为 undefined。 */
+function errnoOf(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  const code = (error as { code?: unknown }).code
+  return typeof code === 'string' ? code : undefined
+}
+
+/**
+ * 读一个必需文件；读不到直接抛 {@link CapabilityLoadError}。
+ * @param file - 文件路径。
+ * @param code - 失败分类。
+ * @param dir - 出问题的能力目录。
+ * @returns 文件原文。
+ */
+async function readRequired(
+  file: string,
+  code: CapabilityLoadErrorCode,
+  dir: string,
+): Promise<string> {
+  try {
+    return await readFile(file, 'utf8')
+  } catch (error) {
+    throw new CapabilityLoadError(code, dir, `cannot read ${file}: ${errorMessageOf(error)}`, { cause: error })
+  }
+}
+
+/**
+ * 读一个可选文件；不存在返回 undefined，其它读取失败直接抛错。
+ * @param file - 文件路径。
+ * @param code - 失败分类。
+ * @param dir - 出问题的能力目录。
+ * @returns 文件原文或 undefined。
+ */
+async function readOptional(
+  file: string,
+  code: CapabilityLoadErrorCode,
+  dir: string,
+): Promise<string | undefined> {
+  try {
+    return await readFile(file, 'utf8')
+  } catch (error) {
+    if (errnoOf(error) === 'ENOENT') return undefined
+    throw new CapabilityLoadError(code, dir, `cannot read ${file}: ${errorMessageOf(error)}`, { cause: error })
+  }
 }
 
 /**
@@ -302,36 +369,72 @@ function packageHashOf(manifest: string, server: string, client: string): string
 
 /**
  * 加载 capability 根目录。
+ *
+ * 根目录不存在表示这个 home 还没有安装任何能力，返回空结果；根目录下的
+ * 非目录条目被忽略并记入 warnings。任何能力目录只要读不动、清单不合法、
+ * 入口 import 失败、缺动作处理器或 id 重复，直接抛 {@link CapabilityLoadError}，
+ * 不静默跳过。
  * @param root - 根目录。
- * @returns 已加载能力。
+ * @returns 已加载能力与警告。
  */
-export async function loadCapabilities(root: string): Promise<LoadedCapability[]> {
+export async function loadCapabilities(root: string): Promise<LoadCapabilitiesResult> {
   const base = resolve(root)
-  const dirs = await readdir(base, { withFileTypes: true }).catch(() => undefined)
-  if (dirs === undefined) return []
-  const loaded: LoadedCapability[] = []
+  const dirs = await readdir(base, { withFileTypes: true }).catch((error: unknown) => {
+    if (errnoOf(error) === 'ENOENT') return undefined
+    throw new CapabilityLoadError('root-unreadable', base, `cannot read capability root ${base}: ${errorMessageOf(error)}`, { cause: error })
+  })
+  if (dirs === undefined) return { capabilities: [], warnings: [] }
+  const capabilities: LoadedCapability[] = []
+  const warnings: CapabilityLoadWarning[] = []
+  const ids = new Set<string>()
   for (const dirent of dirs) {
-    if (!dirent.isDirectory()) continue
     const dir = join(base, dirent.name)
-    const manifestText = await readFile(join(dir, 'manifest.json'), 'utf8').catch(() => undefined)
-    if (manifestText === undefined) continue
-    const manifest = parseManifest(manifestText)
-    if (manifest === undefined) continue
-    const serverText = await readFile(join(dir, 'server.mjs'), 'utf8').catch(() => undefined)
-    if (serverText === undefined) continue
-    const module = await import(`${pathToFileURL(join(dir, 'server.mjs')).href}?t=${Date.now()}`).catch(() => undefined)
+    if (!dirent.isDirectory()) {
+      warnings.push({ code: 'ignored-entry', path: dir, message: `capability root entry "${dirent.name}" is not a directory and was ignored` })
+      continue
+    }
+    const manifestText = await readRequired(join(dir, 'manifest.json'), 'manifest-unreadable', dir)
+    let raw: unknown
+    try {
+      raw = JSON.parse(manifestText)
+    } catch (error) {
+      throw new CapabilityLoadError('manifest-invalid', dir, `capability "${dirent.name}" manifest.json is not valid JSON: ${errorMessageOf(error)}`, { cause: error })
+    }
+    let manifest: CapabilityManifest | undefined
+    try {
+      manifest = parseManifest(raw)
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error
+      throw new CapabilityLoadError('manifest-invalid', dir, `capability "${dirent.name}" manifest.json has an invalid structure: ${error.message}`, { cause: error })
+    }
+    if (manifest === undefined) {
+      throw new CapabilityLoadError('manifest-invalid', dir, `capability "${dirent.name}" manifest.json does not satisfy the capability manifest contract`)
+    }
+    if (ids.has(manifest.id)) {
+      throw new CapabilityLoadError('duplicate-id', dir, `capability "${dirent.name}" declares id "${manifest.id}", which another capability under "${base}" already declares`)
+    }
+    const serverText = await readRequired(join(dir, 'server.mjs'), 'server-unreadable', dir)
+    let module: unknown
+    try {
+      module = await import(`${pathToFileURL(join(dir, 'server.mjs')).href}?t=${Date.now()}`)
+    } catch (error) {
+      throw new CapabilityLoadError('server-import-failed', dir, `capability "${dirent.name}" server.mjs failed to import: ${errorMessageOf(error)}`, { cause: error })
+    }
     const actions = (module as { actions?: unknown } | undefined)?.actions
-    if (typeof actions !== 'object' || actions === null) continue
-    const client = await readFile(join(dir, 'client.mjs'), 'utf8').catch(() => undefined)
+    if (typeof actions !== 'object' || actions === null) {
+      throw new CapabilityLoadError('handler-missing', dir, `capability "${dirent.name}" server.mjs exports no actions object`)
+    }
     const table: Record<string, (ctx: HandlerContext, args: Record<string, unknown>) => Promise<HandlerResult>> = {}
-    let valid = true
     for (const action of manifest.actions) {
       const handler = (actions as Record<string, unknown>)[action.id]
-      if (typeof handler !== 'function') { valid = false; break }
+      if (typeof handler !== 'function') {
+        throw new CapabilityLoadError('handler-missing', dir, `capability "${dirent.name}" has no handler for action "${action.id}"`)
+      }
       table[action.id] = handler as (ctx: HandlerContext, args: Record<string, unknown>) => Promise<HandlerResult>
     }
-    if (!valid) continue
-    loaded.push({
+    const client = await readOptional(join(dir, 'client.mjs'), 'client-unreadable', dir)
+    ids.add(manifest.id)
+    capabilities.push({
       manifest,
       packageHash: packageHashOf(manifestText, serverText, client ?? ''),
       dir: dirent.name,
@@ -340,7 +443,7 @@ export async function loadCapabilities(root: string): Promise<LoadedCapability[]
       actions: table,
     })
   }
-  return loaded
+  return { capabilities, warnings }
 }
 
 /** 从路径取值；只用于 projection.params 的白名单映射。 */
@@ -402,7 +505,16 @@ export function validateActionArgs(input: ActionInputSchema, args: Record<string
  */
 export async function createCapabilityRuntime(options: CapabilityRuntimeOptions): Promise<CapabilityRuntime> {
   const loaded = await loadCapabilities(options.root)
-  const capabilities = [...(options.builtins ?? []), ...loaded]
+  const capabilities = [...(options.builtins ?? []), ...loaded.capabilities]
+  const owners = new Map<string, string>()
+  for (const capability of capabilities) {
+    const where = capability.sourceDir ?? capability.dir
+    const prior = owners.get(capability.manifest.id)
+    if (prior !== undefined) {
+      throw new CapabilityLoadError('duplicate-id', where, `capability id "${capability.manifest.id}" is declared by both "${prior}" and "${where}"`)
+    }
+    owners.set(capability.manifest.id, where)
+  }
   const store = options.state
   const pending = new Map<string, {
     readonly capability: LoadedCapability
@@ -518,6 +630,7 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
 
   return {
     catalog: capabilities,
+    warnings: loaded.warnings,
     invoke: async (actionId, args, principal, sessionId, expectedVersion, invokeOptions) => {
       const capability = capabilities.find((entry) => entry.manifest.actions.some((action) => action.id === actionId))
       const action = capability?.manifest.actions.find((entry) => entry.id === actionId)
