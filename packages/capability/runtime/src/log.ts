@@ -207,7 +207,8 @@ export class CapabilityRecordLog {
     const dir = join(options.home, 'records')
     await mkdir(dir, { recursive: true })
     const file = join(dir, 'capabilities.jsonl')
-    await acquireWriterLock(join(dir, 'capabilities.lock'))
+    const lockFile = join(dir, 'capabilities.lock')
+    await acquireWriterLock(lockFile)
     try {
       let text: string | undefined
       try {
@@ -272,7 +273,11 @@ export class CapabilityRecordLog {
       const record = store.restore(brandString<RecordId>(CAPABILITY_RECORD_ID), events, durability)
       return new CapabilityRecordLog(options.home, ctx, record)
     } catch (error) {
-      await unlink(join(dir, 'capabilities.lock')).catch(() => {})
+      try {
+        await unlink(lockFile)
+      } catch (unlockError) {
+        throw new AggregateError([error, unlockError], 'capability log open and lock release failed', { cause: error })
+      }
       throw error
     }
   }
@@ -316,12 +321,23 @@ export class CapabilityRecordLog {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
-    try {
-      await this.flush()
-    } finally {
-      await unlink(this.lockFile).catch(() => {})
-      this.record.detach()
-      await this.ctx.fiber.dispose()
+    // 各项资源都要释放，清理失败不能掩盖更早的错误。
+    const failures: unknown[] = []
+    for (const release of [
+      () => this.flush(),
+      () => unlink(this.lockFile),
+      () => this.record.detach(),
+      () => this.ctx.fiber.dispose(),
+    ]) {
+      try {
+        await release()
+      } catch (error) {
+        failures.push(error)
+      }
+    }
+    if (failures.length === 1) throw failures[0]
+    if (failures.length > 1) {
+      throw new AggregateError(failures, 'capability log close failed', { cause: failures[0] })
     }
   }
 }

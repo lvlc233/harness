@@ -790,7 +790,7 @@ function modelOfTurn(turn: HistoryTurn): string {
  * 该轮用户消息上的图片附件：取第一条 `user/message` 的 `blocks`。
  *
  * 历史事件里的图片块只带引用，页面用 `attachmentsFromBlocks` 还原成与实时
- * 发送相同的附件形状；老会话没有 `blocks` 时为空数组。
+ * 发送相同的附件形状；纯文本消息没有 `blocks` 时为空数组。
  * @param turn - 历史轮次。
  * @returns 图片附件；顺序与原块一致。
  */
@@ -998,10 +998,10 @@ export function judgeEventOf(payload: unknown): PageEvent {
  * present 的接受写一条记录行，拒绝写一条可见的失败。`mode/decided` 与实时
  * `judge` 帧走同一个解析，所以刷新前后那一行是同一条。
  * @param turn - 历史轮次。
- * @returns 页面事件；老会话没有 events 时是空数组。
+ * @returns 页面事件。
  */
 export function pageEventsFromTurn(turn: HistoryTurn): PageEvent[] {
-  const events = Array.isArray(turn.events) ? turn.events : []
+  const events = turn.events
   // 先扫一遍：哪些步在重试/fallback 后最终成功。失败 attempt 的错误通知按步抑制。
   const completedSteps = new Set<number>()
   for (const event of events) {

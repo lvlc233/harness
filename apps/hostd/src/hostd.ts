@@ -31,7 +31,7 @@ import type { ResolvedProfile } from '@new-harness/profile'
 import { SelfModifyTool } from '@new-harness/tool-self-modify'
 import { expandSlashText, listCommandSummaries } from '@new-harness/command'
 import { createApprovalBroker, createHarnessApi, isLoopbackBindHost, isLoopbackHostHeader, isSameOriginRequest, isStateChangingMethod, LlmConfigError } from '@new-harness/host-api'
-import { CapabilityHostError, argsHashOf, createCapabilityDaemon, createCapabilityRuntime, createGestureStore, foldCapabilityEvents, loadCapabilities, publishCapabilityDaemon, unpublishCapabilityDaemon, validateActionArgs } from '@new-harness/capability-runtime'
+import { CapabilityHostError, argsHashOf, createCapabilityDaemon, createCapabilityRuntime, createGestureStore, foldCapabilityEvents, loadBundledCapabilities, publishCapabilityDaemon, unpublishCapabilityDaemon, validateActionArgs } from '@new-harness/capability-runtime'
 import type { CapabilityRuntime, GestureStore } from '@new-harness/capability-runtime'
 import { LeaseError, openHomeLease } from './lease.ts'
 import type { HomeLease } from './lease.ts'
@@ -146,9 +146,6 @@ const MAX_FILE_BYTES = 1024 * 1024
 
 /** UI 插件包目录，位于 harness home 下。 */
 const UI_PLUGINS_DIRNAME = 'ui-plugins'
-
-/** 随仓库发布的第一方能力包目录。 */
-const BUNDLED_CAPABILITIES_DIR = new URL('../../../packages/capability/runtime/capabilities/', import.meta.url)
 
 /** 能力激活的 HTTP 前缀；语义在 capability-runtime 的 host 模块里，这里只做传输。 */
 const CAPABILITY_PREFIX = '/api/capability/'
@@ -1463,6 +1460,19 @@ async function judgeModeIntent(
   }
 }
 
+/** 按依赖顺序逐项释放，即使前一项失败也要让其余资源有机会关闭。 */
+async function releaseHostResources(steps: readonly (() => unknown)[]): Promise<unknown[]> {
+  const failures: unknown[] = []
+  for (const release of steps) {
+    try {
+      await release()
+    } catch (error) {
+      failures.push(error)
+    }
+  }
+  return failures
+}
+
 /**
  * 启动 Web host：组装 harness、挂载 API、服务单页。
  * @param options - 端口、目录、模型与会话选项。
@@ -1584,6 +1594,8 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
   // `<home>/writers/`。第二个 hostd 或 A 升级冻结都以这里为准。它先于能力加载：
   // 能力包是 home 里的代码，单写者检查必须在导入它们之前完成。
   const homeLease: HomeLease = await openHomeLease({ home: dataHome })
+  // 启动失败时按取得的逆序关闭写者，最后才允许另一个宿主接管 home。
+  const startupWriters: Array<() => Promise<unknown>> = [() => homeLease.close()]
   try {
   /**
    * 能力激活的 record-first 事实：一个 home 一个单写者 daemon，事实全部落在
@@ -1598,6 +1610,8 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     identity: (capabilityId) => capabilityRuntime?.catalog
       .find((capability) => capability.manifest.id === capabilityId)?.packageHash,
   })
+  startupWriters.unshift(() => capabilityDaemon.close())
+  const builtinCapabilities = await loadBundledCapabilities()
   const runtime = await createCapabilityRuntime({
     root: join(dataHome, 'capabilities'),
     state: capabilityDaemon.states,
@@ -1606,7 +1620,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       sessionId: sessionHost.active.sessionId,
       modelSelection: sessionHost.active.modelSelection,
     }),
-    builtins: await loadCapabilities(fileURLToPath(BUNDLED_CAPABILITIES_DIR)),
+    builtins: builtinCapabilities.capabilities,
   })
   capabilityRuntime = runtime
   const capabilityCatalog = runtime.catalog
@@ -2340,6 +2354,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       previews: state.previews.filter(visible),
       settlements: state.settlements.filter(visible),
       expired: state.expired.filter(visible),
+      warnings: [...builtinCapabilities.warnings, ...runtime.warnings],
       catalog: capabilityCatalog.map((capability) => ({
         id: capability.manifest.id,
         packageHash: capability.packageHash,
@@ -3185,24 +3200,33 @@ export default function apply(api) {
     url,
     sessionId: initial.sessionId,
     close: async (): Promise<void> => {
-      // 先停 profile 监听与 SSE 连接，否则 server.close() 会一直等长连接。
       closing = true
-      stopProfileWatch?.()
-      uiPluginEvents.close()
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve())
-        server.closeAllConnections()
-      })
-      // 宿主结束：进程里的 preview 租约不可能还有持有者，按 host-shutdown 结算。
-      await capabilityDaemon.close()
-      await unpublishCapabilityDaemon(dataHome)
-      await sessionHost.dispose()
-      await rm(isolatedRoot, { recursive: true, force: true })
-      await homeLease.close()
+      const failures = await releaseHostResources([
+        // 先停 profile 监听与 SSE 连接，否则 server.close() 会一直等长连接。
+        () => stopProfileWatch?.(),
+        () => uiPluginEvents.close(),
+        () => new Promise<void>((resolve, reject) => {
+          server.close((error) => error ? reject(error) : resolve())
+          server.closeAllConnections()
+        }),
+        // preview 租约按 host-shutdown 结算，最后才交还 home 的写权。
+        () => capabilityDaemon.close(),
+        () => unpublishCapabilityDaemon(dataHome),
+        () => sessionHost.dispose(),
+        () => rm(isolatedRoot, { recursive: true, force: true }),
+        () => homeLease.close(),
+      ])
+      if (failures.length === 1) throw failures[0]
+      if (failures.length > 1) {
+        throw new AggregateError(failures, 'hostd shutdown failed', { cause: failures[0] })
+      }
     },
   }
   } catch (error) {
-    await homeLease.close()
+    const failures = await releaseHostResources(startupWriters)
+    if (failures.length > 0) {
+      throw new AggregateError([error, ...failures], 'hostd startup and writer cleanup failed', { cause: error })
+    }
     throw error
   }
 }

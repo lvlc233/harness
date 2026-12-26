@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/session-trace",
-  "description": "Project a turn/step/model/tool span tree from session record events, tolerating unclosed spans and logs without lifecycle events",
+  "description": "Project a turn/step/model/tool span tree from session lifecycle record events; tolerate unclosed spans and missing callIds, but reject logs with missing lifecycle events by naming them",
   "version": "0.0.0",
   "private": true,
   "type": "module",

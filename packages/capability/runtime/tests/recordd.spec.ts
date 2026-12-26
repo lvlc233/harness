@@ -376,7 +376,7 @@ test('corrupt records fail loudly; a half-written tail is repaired on open', asy
 test('notes runs record-first: preview writes are isolated and state survives rebuild', async () => {
   const home = await makeHome()
   try {
-    const catalog = await loadCapabilities(CAPABILITIES_DIR)
+    const catalog = (await loadCapabilities(CAPABILITIES_DIR)).capabilities
     assert.equal(catalog.length, 1)
     const notes = catalog[0]!
     const daemon = await makeDaemon(home, { [notes.manifest.id]: notes.packageHash })
@@ -468,8 +468,8 @@ test('a second capability uses the same record protocol', async () => {
       },
     }), 'utf8')
     await writeFile(join(dir, 'server.mjs'), 'export const actions = { "acme.timer.start": async () => ({ receipt: "已开始", state: { running: true } }) }', 'utf8')
-    const timer = (await loadCapabilities(extra))[0]!
-    const notes = (await loadCapabilities(CAPABILITIES_DIR))[0]!
+    const timer = (await loadCapabilities(extra)).capabilities[0]!
+    const notes = (await loadCapabilities(CAPABILITIES_DIR)).capabilities[0]!
     assert.equal(timer.manifest.id, 'acme.timer')
     const daemon = await makeDaemon(home, {
       [notes.manifest.id]: notes.packageHash,

@@ -49,3 +49,38 @@ export class CapabilityHostError extends Error {
     this.code = code
   }
 }
+
+/** 加载能力目录时的失败分类。 */
+export type CapabilityLoadErrorCode =
+  | 'root-unreadable'
+  | 'manifest-unreadable'
+  | 'manifest-invalid'
+  | 'server-unreadable'
+  | 'server-import-failed'
+  | 'handler-missing'
+  | 'client-unreadable'
+  | 'duplicate-id'
+
+/**
+ * 一个能力目录不能加载：点名出问题的目录与失败分类，不做静默跳过。
+ */
+export class CapabilityLoadError extends Error {
+  /** 失败分类。 */
+  readonly code: CapabilityLoadErrorCode
+
+  /** 出问题的目录（根目录不可读时是根目录本身）。 */
+  readonly dir: string
+
+  /**
+   * @param code - 失败分类。
+   * @param dir - 出问题的目录。
+   * @param message - 给人读的说明。
+   * @param options - 底层原因。
+   */
+  constructor(code: CapabilityLoadErrorCode, dir: string, message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'CapabilityLoadError'
+    this.code = code
+    this.dir = dir
+  }
+}

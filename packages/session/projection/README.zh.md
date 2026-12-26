@@ -71,7 +71,7 @@ npm run chat -- turns <id>
 - **只有摘要。** 没有 request header、模型路由、usage 或逐步细节。
 - **事件切片是过滤过的。** `request/snapshot` 被刻意去掉；需要 loop 请求快照的消费方要直接读 record（`@new-harness/loop` 的 `replayRequests()`）。
 - **attempt 只计数，不展开。** 每条 `assistant/attempt`（完成、失败、取消）都把该轮的 `attempts` 加一；切片不暴露每次 attempt 的 code，也不按重试分组。
-- **老会话丢生命周期字段。** 步数与结果不可用。
+- **只认当前格式。** 没有生命周期事件的日志以点名错误拒绝。
 - **线性扫描。** 每次调用都重读全部事件。
 - **不缓存。** 宿主可以按最后 seq 自行 memo。
 

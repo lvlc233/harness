@@ -1,6 +1,6 @@
 /**
- * 历史回放的契约：`/api/history` 的轮次带 `events` 时，页面用与实时相同的
- * 归约器重建工具卡、错误与 usage；老轮次没有事件时仍按 input/reply 文本回放。
+ * 历史回放要求 `/api/history` 的每一轮都有非空的 `events`。页面用与实时相同的
+ * 归约器重建工具卡、错误与 usage，缺少事件时拒绝回放。
  *
  * 这里只测 `harness-session` 的纯函数（`pageEventsFromTurn` / `runsFromTurns`），
  * 真实渲染由 studio 的对话表面验收覆盖。

@@ -581,7 +581,7 @@ export class LlmRegistry extends Service {
         continue
       }
       // [new review] 没写 policy 就只跑一次：重试引擎存在但默认不生效，
-      // 建连超时又是 provider 里隐式的运行时默认值。见 docs/待决策.md 第 16 节。
+      // 建连超时又是 provider 里隐式的运行时默认值。见 docs/待决策.md 第 11 节。
       const retry = registration.config.policy?.retry
       const tries = retry?.attempts ?? 1
       for (let index = 1; index <= tries; index += 1) {
