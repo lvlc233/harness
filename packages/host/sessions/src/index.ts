@@ -75,6 +75,19 @@ export class SessionHost {
     }
   }
 
+  /**
+   * 全局重建门禁。检查已打开会话、子 Agent 与后台作业，不只检查当前页面。
+   * @returns 阻止重建的原因，空值表示当前未观察到运行中的工作。
+   */
+  profileReloadBlocker(): string | undefined {
+    for (const [id, harness] of this.sessions) {
+      if (harness.ctx.agents.list().some(agent => agent.phase !== 'idle')) return `Session ${id} has running agents`
+      const jobs = harness.ctx.get('jobs') as { list(owner?: string): readonly { status: string }[] } | undefined
+      if (jobs !== undefined && [...jobs.list(id), ...jobs.list()].some(job => ['running', 'stopping'].includes(job.status))) return `Session ${id} has running jobs`
+    }
+    return undefined
+  }
+
   /** 当前 harness；尚未打开时抛错。 */
   get active(): Harness {
     const harness = this.activeId === undefined ? undefined : this.sessions.get(this.activeId)

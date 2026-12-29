@@ -7,6 +7,7 @@ import { TraceSurface } from './trace'
 import { ExtensionsSurface } from './extensions'
 import { SubagentsSurface } from './subagents'
 import { SettingsSurface } from './settings'
+import { CompositionSurface } from './composition'
 import { ModeInfoSurface } from './mode-info'
 
 /**
@@ -77,6 +78,15 @@ export const contentSurfaceDefs: readonly SurfaceDef[] = [
     icon: 'extensions',
     keywords: ['扩展', '插件', '模式', 'plugin', 'plugins', 'mode', 'modes', '安装', '校验'],
     component: ExtensionsSurface,
+  },
+  {
+    id: 'composition',
+    title: '能力组装',
+    kind: 'sheet',
+    group: '系统',
+    icon: 'extensions',
+    keywords: ['能力', 'Profile', '组装', '配置', 'bundle', 'row', 'composition'],
+    component: CompositionSurface,
   },
   {
     id: 'settings',

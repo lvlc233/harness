@@ -35,6 +35,7 @@ import type { CapabilityRuntime, GestureStore } from '@new-harness/capability-ru
 import { LeaseError, openHomeLease } from './lease.ts'
 import type { HomeLease } from './lease.ts'
 import { addNote, readNotes } from './notes.ts'
+import { planProfileEdit, profileEditorSnapshot, readProfileSource } from './profile-editor.ts'
 import type { ContextPressurePayload, FilePayload, LlmConfigPayload, LlmConfigProvider, LlmConfigUpdate, ModeRouteResult, ModelsProviderModel, TreePayload, UsageModelRow, UsagePayload } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
@@ -1508,6 +1509,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     )
   }
   // profile 与派生的选项会被热重载替换，所以用 let；闭包在调用时读当前值。
+  const bootProfileRevision = (await readProfileSource(profileFile)).revision
   let resolvedProfile = await loadProfile(baseHome, profileName)
   for (const warning of resolvedProfile.warnings) process.stderr.write(`profile: ${warning}\n`)
   /**
@@ -1675,6 +1677,9 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
   }
   const initial: Harness = await build({}, baseOptions)
   let profileStatus: ProfileStatus = await readProfileStatus(resolvedProfile)
+  let activeProfileRevision = bootProfileRevision
+  let profileEditing = false
+  let mutationsInFlight = 0
   let sessionHost = new SessionHost({
     initial,
     create: async (target) => build(target),
@@ -1744,24 +1749,35 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
    *
    * @returns 本次重载完成后 resolve；失败只记 warning，不抛出。
    */
-  const reloadOnce = async (): Promise<void> => {
+  const reloadOnce = async (): Promise<boolean> => {
+    const blocker = sessionHost.profileReloadBlocker()
+    if (closing || mutationsInFlight > 0 || blocker !== undefined) {
+      noteReloadFailure('profile reload deferred', blocker ?? 'host is handling requests or closing')
+      return false
+    }
     let next: ResolvedProfile
+    let nextRevision: string
     try {
+      nextRevision = (await readProfileSource(profileFile)).revision
       next = await loadProfile(baseHome, profileName)
+      if ((await readProfileSource(profileFile)).revision !== nextRevision) throw new Error('Profile changed during reload')
     } catch (error) {
       noteReloadFailure('profile reload failed', error)
-      return
+      return false
     }
     let nextStatus: ProfileStatus
     try {
       nextStatus = await readProfileStatus(next)
     } catch (error) {
       noteReloadFailure('profile reload failed', error)
-      return
+      return false
     }
+    if (closing || sessionHost.profileReloadBlocker() !== undefined) {
+      noteReloadFailure('profile reload deferred', 'new work started while validating the Profile')
+      return false
+    }
+    const previousProfile = resolvedProfile
     applyProfile(next)
-    profileStatus = nextStatus
-    if (closing) return
     const previous = sessionHost
     const activeId = previous.sessionId
     // 重建要接同一个已打开的会话：写权由旧 harness 显式交接过来。两个写者各自从
@@ -1775,8 +1791,9 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
           : { sessionId: activeId, ...(previousHarness === undefined ? {} : { takeOverFrom: previousHarness }) },
       )
     } catch (error) {
+      applyProfile(previousProfile)
       noteReloadFailure('harness rebuild failed', error)
-      return
+      return false
     }
     if (closing) {
       // 关闭发生在重建之后：写权已经交出去，必须先交回，否则旧 harness 剩下的
@@ -1789,14 +1806,18 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         }
       }
       await rebuilt.dispose()
-      return
+      applyProfile(previousProfile)
+      return false
     }
     sessionHost = new SessionHost({ initial: rebuilt, create: async (target) => build(target) })
+    profileStatus = nextStatus
+    activeProfileRevision = nextRevision
     try {
       await previous.dispose()
     } catch (error) {
       noteReloadFailure('harness dispose failed', error)
     }
+    return true
   }
 
   /**
@@ -1804,7 +1825,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
    * @returns 本次重载（含补跑）完成后 resolve。
    */
   const reloadProfile = async (): Promise<void> => {
-    if (closing) return
+    if (closing || profileEditing) return
     if (reloading) {
       reloadPending = true
       return
@@ -1821,12 +1842,11 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
   }
 
   // 只有真的存在 profile.json 才监听；default 没有文件时行为与之前完全一致。
-  const profileFileExists = await stat(profileFile).then((info) => info.isFile()).catch(() => false)
-  const stopProfileWatch = profileFileExists
-    ? watchProfile(join(baseHome, 'profiles', profileName), () => {
-      void reloadProfile()
-    })
-    : undefined
+  const startProfileWatch = async (): Promise<(() => void) | undefined> => {
+    const exists = await stat(profileFile).then((info) => info.isFile()).catch(() => false)
+    return exists ? watchProfile(join(baseHome, 'profiles', profileName), () => { void reloadProfile() }) : undefined
+  }
+  let stopProfileWatch = await startProfileWatch()
   const authorized = (request: IncomingMessage): boolean => {
     // 跨站写请求由 host-api 在每条 /api/* 上判；这里只处理页面与 /api/profile，
     // 两者都是 GET，不再重复求值同一判据。
@@ -2730,6 +2750,62 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
   const uiPlugins = join(dataHome, UI_PLUGINS_DIRNAME)
   const uiPluginEvents = createUiPluginEvents(uiPlugins)
 
+  /** Real profile management endpoint, gated independently from GET profile diagnostics. */
+  const handleProfileEditor = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    if (!authorized(request)) { sendJson(response, 401, {error:'unauthorized'}); return }
+    if (isStateChangingMethod(request.method) && !isSameOriginRequest(request)) { sendJson(response, 403, {error:'cross-site request rejected'}); return }
+    const editorSnapshot = async () => ({
+      ...await profileEditorSnapshot(resolvedProfile, await readProfileSource(profileFile), activeProfileRevision),
+      warnings: profileStatus.warnings,
+    })
+    if (request.method === 'GET') {
+      sendJson(response, 200, await editorSnapshot()); return
+    }
+    if (request.method !== 'POST' && request.method !== 'PUT') { sendJson(response, 405, {error:'method not allowed'}); return }
+    const gate = homeLease.state()
+    if (gate.frozen || gate.freezing || closing) { sendJson(response, 409, {error:'host is frozen, draining, or closing'}); return }
+    if (profileEditing || reloading || mutationsInFlight > 0 || sessionHost.profileReloadBlocker() !== undefined) { sendJson(response, 409, {error:'Finish running work before editing this Profile'}); return }
+    // The write gate is taken before reading the body (avoids concurrent session/chat requests).
+    profileEditing = true
+    try {
+      const chunks: Buffer[] = []; let size = 0
+      for await (const chunk of request) {
+        const bytes = Buffer.from(chunk); size += bytes.byteLength
+        if (size > 64*1024) { sendJson(response,413,{error:'Profile edit body too large'}); return }
+        chunks.push(bytes)
+      }
+      let body: Record<string,unknown>
+      try { const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); if(!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('body must be an object'); body=parsed } catch (error) { sendJson(response,400,{error:describeError(error)}); return }
+      if (body.action === 'reload' && request.method === 'PUT') {
+        if (body.confirm !== true) { sendJson(response,400,{error:'Confirm rebuilding the runtime'}); return }
+        const ok=await reloadOnce()
+        if(!ok) {sendJson(response,409,{error:profileStatus.warnings.at(-1)??'Profile reload failed'});return}
+        sendJson(response,200,await editorSnapshot());return
+      }
+      const source=await readProfileSource(profileFile)
+      let plan: Awaited<ReturnType<typeof planProfileEdit>>
+      try { plan=await planProfileEdit(resolvedProfile,source,activeProfileRevision,body) } catch(error) {sendJson(response,400,{error:describeError(error)});return}
+      if(request.method==='POST') {sendJson(response,200,{revision:plan.revision,row:plan.row,before:plan.before,after:plan.after});return}
+      if(body.confirm!==true) {sendJson(response,400,{error:'Confirm the preview before applying'});return}
+      if(sessionHost.profileReloadBlocker()!==undefined || homeLease.state().frozen || homeLease.state().freezing || (await readProfileSource(profileFile)).revision!==plan.revision) {sendJson(response,409,{error:'Profile or runtime changed; reload and retry'});return}
+      stopProfileWatch?.();stopProfileWatch=undefined
+      try {
+        await writeFileAtomic(profileFile,plan.text,{permissions:0o600})
+        const writtenRevision=(await readProfileSource(profileFile)).revision
+        const ok=await reloadOnce()
+        if(!ok) {
+          const same=(await readProfileSource(profileFile)).revision===writtenRevision
+          if(same) {
+            if(plan.previous!==undefined) await writeFileAtomic(profileFile,plan.previous,{permissions:0o600})
+            else await unlink(profileFile)
+          }
+          sendJson(response,409,{error:(profileStatus.warnings.at(-1)??'Profile reload failed')+(same?'; previous file restored':'; external file changed, not overwritten')});return
+        }
+        sendJson(response,200,await editorSnapshot())
+      } finally { if (!closing) stopProfileWatch=await startProfileWatch() }
+    } finally {profileEditing=false}
+  }
+
   const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     try {
       // loopback 部署的 Host allowlist 覆盖宿主自己应答的路由（页面、静态、SSE、
@@ -2740,6 +2816,9 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         return
       }
       const url = request.url ?? '/'
+      const editorPath = url.split('?')[0] === '/api/profile/editor'
+      if (editorPath) { await handleProfileEditor(request,response); return }
+      if ((profileEditing || reloading) && url.startsWith('/api/') && isStateChangingMethod(request.method)) { sendJson(response,409,{error:'Profile is being rebuilt; retry when it is ready'}); return }
       // profile 诊断走自己的处理器：它读的是热重载快照，不经过 harness API。
       if (url === '/api/profile' || url.startsWith('/api/profile?')) {
         if (request.method !== 'GET') {
@@ -2924,7 +3003,10 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
   }
 
   const server = createServer((request, response) => {
-    void handler(request, response)
+    const path=(request.url??'/').split('?')[0]!
+    const mutation=path.startsWith('/api/')&&path!=='/api/profile/editor'&&isStateChangingMethod(request.method)
+    if(mutation) mutationsInFlight+=1
+    void handler(request,response).finally(()=>{if(mutation) mutationsInFlight-=1})
   })
   const port = options.port ?? 4173
   const host = bindHost
