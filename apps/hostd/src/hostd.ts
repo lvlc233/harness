@@ -2002,25 +2002,27 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     },
     deleteSessions: async (ids) => {
       const rows = await listSessions(dataHome)
-      const targets = ids
-      const selected = new Set(targets)
       const known = new Set(rows.map((row) => row.id))
       const deleted: string[] = []
       const failures: { id: string; error: string }[] = []
+      const targets = ids.filter((id) => {
+        const blocker = known.has(id) ? sessionHost.closeBlocker(id) : 'session not found'
+        if (blocker === undefined) return true
+        failures.push({ id, error: blocker })
+        return false
+      })
+      const selected = new Set(targets)
       // 保留未选中的运行时。若 active 被选中，先切到保留会话；全部删除才建空会话。
       if (sessionHost.sessionId !== undefined && selected.has(sessionHost.sessionId)) {
         const survivor = rows.find((row) => !selected.has(row.id) && row.error === undefined)
         await sessionHost.switch(survivor === undefined ? undefined : { sessionId: survivor.id })
       }
       for (const id of targets) {
-        if (!known.has(id)) {
-          failures.push({ id, error: 'session not found' })
-          continue
-        }
         try {
           await sessionHost.close(id)
-          await deleteSavedSession(dataHome, id)
+          const result = await deleteSavedSession(dataHome, id)
           deleted.push(id)
+          if (result.cleanupError !== undefined) failures.push({ id, error: result.cleanupError })
           await capabilityDaemon.retireRecord(id, 'record-deleted')
         } catch (error) {
           failures.push({ id, error: error instanceof Error ? error.message : String(error) })

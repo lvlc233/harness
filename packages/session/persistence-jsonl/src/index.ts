@@ -586,15 +586,28 @@ async function releaseLease(lease: string): Promise<void> {
  * 删除已经关闭的记录；持有租约时其他进程不能重新打开它。
  * @param home - harness home。
  * @param sessionId - 会话 id。
+ * @returns 文件已删除；若租约清理失败，返回该原因。
  */
-export async function deleteSavedSession(home: string, sessionId: string): Promise<void> {
+export async function deleteSavedSession(home: string, sessionId: string): Promise<{ cleanupError?: string }> {
   const file = sessionFile(home, assertSessionId(sessionId))
   const lease = leasePathOf(file)
   await acquireLease(sessionId, home, lease)
   try {
     await unlink(file)
-  } finally {
+  } catch (error) {
+    try {
+      await releaseLease(lease)
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], `session deletion and lease cleanup failed: ${String(error)}; ${String(cleanupError)}`)
+    }
+    throw error
+  }
+  // 文件删除已经发生，租约清理失败不能把实际删除折算成“未删除”。
+  try {
     await releaseLease(lease)
+    return {}
+  } catch (error) {
+    return { cleanupError: error instanceof Error ? error.message : String(error) }
   }
 }
 

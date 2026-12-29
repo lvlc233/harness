@@ -67,6 +67,22 @@ import type { RunView } from './harness-session'
 
 const STORAGE_KEY = 'harness.workspace.v1'
 
+/** 草稿只包含用户尚未提交的输入和已经上传的内容引用。 */
+export interface ComposerDraft {
+  readonly text: string
+  readonly attachments: Attachment[]
+  readonly mentions: Mention[]
+}
+/** 上传进度是瞬时状态，不会被持久化为已上传文件。 */
+export interface ComposerUpload {
+  readonly id: string
+  readonly name: string
+  readonly kind: 'image' | 'file'
+}
+const EMPTY_DRAFT: ComposerDraft = { text: '', attachments: [], mentions: [] }
+/** 稳定的空上传列表。 */
+export const EMPTY_COMPOSER_UPLOADS: readonly ComposerUpload[] = []
+
 interface Persisted {
   version: number
   theme: Appearance
@@ -75,6 +91,7 @@ interface Persisted {
   motion: boolean
   activeSessionId: string
   preferences: Preferences
+  draftsByKey?: Record<string, ComposerDraft>
 }
 
 interface UIState {
@@ -146,9 +163,9 @@ interface UIState {
   activeFile: string | null
   fileProjectId: string | null
   fileQuery: string
-  composerDraft: string
-  composerAttachments: Attachment[]
-  composerMentions: Mention[]
+  draftsByKey: Record<string, ComposerDraft>
+  uploadsByKey: Record<string, readonly ComposerUpload[]>
+  draftSaveError?: string
   /** Hero composer settings; a real session owns its own model/effort/approval policy. */
   draftModel: string
   /** 草稿选择的端点；模型名相同但端点不同的两个目标不能混。 */
@@ -183,11 +200,14 @@ interface UIState {
   setNotificationsOpen: (open: boolean) => void
   markAllRead: () => void
   markNotificationRead: (id: string) => void
-  setComposerDraft: (value: string) => void
-  addAttachment: (attachment: Attachment) => void
-  removeAttachment: (id: string) => void
-  addMention: (mention: Mention) => void
-  removeMention: (id: string) => void
+  setComposerDraft: (value: string, key?: string) => void
+  clearComposerText: (key: string, expected: ComposerDraft) => void
+  addAttachment: (attachment: Attachment, key?: string) => void
+  removeAttachment: (id: string, key?: string) => void
+  addMention: (mention: Mention, key?: string) => void
+  removeMention: (id: string, key?: string) => void
+  beginComposerUploads: (key: string, uploads: readonly ComposerUpload[]) => void
+  finishComposerUpload: (key: string, id: string) => void
   createSession: (projectId?: string, mode?: string) => void
   deleteSessions: (ids: readonly string[]) => Promise<SessionDeletionResult>
   renameSession: (sessionId: string, title: string) => Promise<void>
@@ -240,6 +260,34 @@ interface UIState {
   pushToast: (text: string, tone?: Toast['tone']) => void
   dismissToast: (id: string) => void
   clearLocalData: () => void
+}
+
+/**
+ * 草稿的唯一归属：已保存会话使用真实 id，空白页使用实际工作区路径。
+ * @param state - 当前工作台状态。
+ * @returns 稳定草稿键。
+ */
+export function composerKeyOf(state: Pick<UIState, 'activeSessionId' | 'activeProjectId' | 'projects'>): string {
+  if (state.activeSessionId !== '') return 'session:' + state.activeSessionId
+  const project = state.projects.find((entry) => entry.id === state.activeProjectId)
+  return 'workspace:' + (project?.path ?? '')
+}
+
+/**
+ * 读取指定或当前草稿，不复制一份可漂移的全局输入状态。
+ * @param state - 当前工作台状态。
+ * @param key - 草稿归属，默认当前会话/工作区。
+ * @returns 草稿。
+ */
+export function composerDraftOf(state: Pick<UIState, 'activeSessionId' | 'activeProjectId' | 'projects' | 'draftsByKey'>, key = composerKeyOf(state)): ComposerDraft {
+  return state.draftsByKey[key] ?? EMPTY_DRAFT
+}
+
+function changedDrafts(state: UIState, key: string, draft: ComposerDraft): Record<string, ComposerDraft> {
+  const next = { ...state.draftsByKey }
+  if (draft.text === '' && draft.attachments.length === 0 && draft.mentions.length === 0) delete next[key]
+  else next[key] = draft
+  return next
 }
 
 const notifiedRequests = new Set<string>()
@@ -1054,9 +1102,8 @@ export const useUIStore = create<UIState>()((set, get) => {
     activeFile: null,
     fileProjectId: null,
     fileQuery: '',
-    composerDraft: '',
-    composerAttachments: [],
-    composerMentions: [],
+    draftsByKey: saved?.draftsByKey ?? {},
+    uploadsByKey: {},
     draftModel: '',
     draftProvider: '',
     draftEffort: undefined,
@@ -1285,27 +1332,45 @@ export const useUIStore = create<UIState>()((set, get) => {
           notification.id === id ? { ...notification, read: true } : notification,
         ),
       })),
-    setComposerDraft: (value) => set({ composerDraft: value }),
-    addAttachment: (attachment) =>
-      set((state) => ({
-        composerAttachments: state.composerAttachments.some((entry) => entry.id === attachment.id)
-          ? state.composerAttachments
-          : [...state.composerAttachments, attachment],
-      })),
-    removeAttachment: (id) =>
-      set((state) => ({
-        composerAttachments: state.composerAttachments.filter((entry) => entry.id !== id),
-      })),
-    addMention: (mention) =>
-      set((state) => ({
-        composerMentions: state.composerMentions.some((entry) => entry.path === mention.path)
-          ? state.composerMentions
-          : [...state.composerMentions, mention],
-      })),
-    removeMention: (id) =>
-      set((state) => ({
-        composerMentions: state.composerMentions.filter((entry) => entry.id !== id),
-      })),
+    setComposerDraft: (value, key = composerKeyOf(get())) =>
+      set((state) => ({ draftsByKey: changedDrafts(state, key, { ...composerDraftOf(state, key), text: value }) })),
+    clearComposerText: (key, expected) => set((state) =>
+      composerDraftOf(state, key) !== expected ? state
+        : { draftsByKey: changedDrafts(state, key, { ...expected, text: '' }) }),
+    addAttachment: (attachment, key = composerKeyOf(get())) =>
+      set((state) => {
+        // 晚到的上传不能把已删除的会话重新塞进草稿目录。
+        if (key.startsWith('session:') && !state.sessions.some((entry) => key === 'session:' + entry.id)) return state
+        const draft = composerDraftOf(state, key)
+        return draft.attachments.some((entry) => entry.id === attachment.id) ? state
+          : { draftsByKey: changedDrafts(state, key, { ...draft, attachments: [...draft.attachments, attachment] }) }
+      }),
+    removeAttachment: (id, key = composerKeyOf(get())) =>
+      set((state) => {
+        const draft = composerDraftOf(state, key)
+        return { draftsByKey: changedDrafts(state, key, { ...draft, attachments: draft.attachments.filter((entry) => entry.id !== id) }) }
+      }),
+    addMention: (mention, key = composerKeyOf(get())) =>
+      set((state) => {
+        const draft = composerDraftOf(state, key)
+        return draft.mentions.some((entry) => entry.path === mention.path) ? state
+          : { draftsByKey: changedDrafts(state, key, { ...draft, mentions: [...draft.mentions, mention] }) }
+      }),
+    removeMention: (id, key = composerKeyOf(get())) =>
+      set((state) => {
+        const draft = composerDraftOf(state, key)
+        return { draftsByKey: changedDrafts(state, key, { ...draft, mentions: draft.mentions.filter((entry) => entry.id !== id) }) }
+      }),
+    beginComposerUploads: (key, uploads) => set((state) => ({
+      uploadsByKey: { ...state.uploadsByKey, [key]: [...(state.uploadsByKey[key] ?? []), ...uploads] },
+    })),
+    finishComposerUpload: (key, id) => set((state) => {
+      const uploadsByKey = { ...state.uploadsByKey }
+      const remaining = (uploadsByKey[key] ?? []).filter((entry) => entry.id !== id)
+      if (remaining.length === 0) delete uploadsByKey[key]
+      else uploadsByKey[key] = remaining
+      return { uploadsByKey }
+    }),
 
     createSession: (projectId, mode) => {
       selectionRequest += 1
@@ -1332,6 +1397,8 @@ export const useUIStore = create<UIState>()((set, get) => {
         sessions: state.sessions.filter((session) => !deleted.has(session.id)),
         activeSessionId: deleted.has(state.activeSessionId) ? '' : state.activeSessionId,
         activityBySession: Object.fromEntries(Object.entries(state.activityBySession).filter(([id]) => !deleted.has(id))),
+        draftsByKey: Object.fromEntries(Object.entries(state.draftsByKey).filter(([key]) => !key.startsWith('session:') || !deleted.has(key.slice(8)))),
+        uploadsByKey: Object.fromEntries(Object.entries(state.uploadsByKey).filter(([key]) => !key.startsWith('session:') || !deleted.has(key.slice(8)))),
       }))
       return result
     },
@@ -1412,6 +1479,16 @@ export const useUIStore = create<UIState>()((set, get) => {
     },
     sendMessage: (text) => {
       const state = get()
+      const submittedKey = composerKeyOf(state)
+      const submittedDraft = composerDraftOf(state, submittedKey)
+      const submittedSelection = selectionRequest
+      if ((state.uploadsByKey[submittedKey]?.length ?? 0) > 0) {
+        notify('附件还在上传，请稍候', 'warning')
+        return
+      }
+      const clearSubmitted = () => set((current) => composerDraftOf(current, submittedKey) === submittedDraft
+        ? { draftsByKey: changedDrafts(current, submittedKey, EMPTY_DRAFT) }
+        : current)
       if (state.service.status === 'offline') {
         notify('本地 Harness 服务未启动', 'warning')
         return
@@ -1425,7 +1502,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         if (session.status === 'running') {
           // 运行中不再拒绝：普通文本排队到当前轮之后，`/steer <text>` 注入当前轮
           // 下一步。两者都只发文本；附件不随排队/steering 发送。
-          const runningText = (text ?? state.composerDraft).trim()
+          const runningText = (text ?? submittedDraft.text).trim()
           if (runningText === '') return
           const sessionId = session.id
           if (runningText.startsWith('/steer ')) {
@@ -1437,6 +1514,7 @@ export const useUIStore = create<UIState>()((set, get) => {
             void (async () => {
               try {
                 await steerHarnessMessage(sessionId, content)
+                get().clearComposerText(submittedKey, submittedDraft)
                 notify('已注入当前轮，下一步请求会看到它', 'success')
               } catch (error) {
                 notify(
@@ -1445,7 +1523,6 @@ export const useUIStore = create<UIState>()((set, get) => {
                 )
               }
             })()
-            set({ composerDraft: '', composerAttachments: [], composerMentions: [] })
             return
           }
           const content = runningText.startsWith('/queue ')
@@ -1455,17 +1532,17 @@ export const useUIStore = create<UIState>()((set, get) => {
             notify('用法：/queue <text>', 'warning')
             return
           }
-          const hadAttachments = state.composerAttachments.length + state.composerMentions.length > 0
+          const hadAttachments = submittedDraft.attachments.length + submittedDraft.mentions.length > 0
           void (async () => {
             try {
               await queueHarnessMessage(sessionId, content)
+              get().clearComposerText(submittedKey, submittedDraft)
               notify('已排队，当前轮结束后按顺序执行', 'success')
             } catch (error) {
               notify(`排队失败：${error instanceof Error ? error.message : String(error)}`, 'error')
             }
           })()
-          set({ composerDraft: '', composerAttachments: [], composerMentions: [] })
-          if (hadAttachments) notify('排队只发送文本，附件已从输入框清掉', 'info')
+          if (hadAttachments) notify('排队只发送文本，附件仍在原会话的输入框', 'info')
           return
         }
         if (session.status === 'waiting') {
@@ -1474,19 +1551,19 @@ export const useUIStore = create<UIState>()((set, get) => {
               item.kind === 'question' && item.question.status === 'pending',
           )
           if (pendingQuestion) {
-            const answer = (text ?? state.composerDraft).trim()
+            const answer = (text ?? submittedDraft.text).trim()
             if (!answer) return
             get().answerQuestion(pendingQuestion.question.id, [answer])
-            set({ composerDraft: '', composerAttachments: [], composerMentions: [] })
+            get().clearComposerText(submittedKey, submittedDraft)
             return
           }
           notify('先处理待批准的请求，再继续', 'warning')
           return
         }
       }
-      const raw = (text ?? state.composerDraft).trim()
-      const attachments = state.composerAttachments
-      const mentions = state.composerMentions
+      const raw = (text ?? submittedDraft.text).trim()
+      const attachments = submittedDraft.attachments
+      const mentions = submittedDraft.mentions
       if (!raw && attachments.length === 0 && mentions.length === 0) return
       const body = raw || (attachments.length > 0
         ? `请查看附件：${attachments.map((attachment) => attachment.name).join('、')}。`
@@ -1549,7 +1626,7 @@ export const useUIStore = create<UIState>()((set, get) => {
             let sessionMode = draftMode
             if (sessionMode === '') {
               try {
-                const header = await readHarnessSessionHeader()
+                const header = await readHarnessSessionHeader(detail.id)
                 if (header.mode !== undefined) sessionMode = header.mode
               } catch {
                 // 会话头读不到：模式留空，界面显示“未记录”，不拿 react 顶替。
@@ -1594,14 +1671,15 @@ export const useUIStore = create<UIState>()((set, get) => {
               runStartedAt: Date.now(),
               runChain: [],
             }
-            set((current) => ({
-              sessions: [created, ...current.sessions.filter((entry) => entry.id !== created.id)],
-              activeSessionId: created.id,
-              activeProjectId: project.id,
-              composerDraft: '',
-              composerAttachments: [],
-              composerMentions: [],
-            }))
+            set((current) => {
+              const unchanged = composerDraftOf(current, submittedKey) === submittedDraft
+              const activate = unchanged && composerKeyOf(current) === submittedKey && submittedSelection === selectionRequest
+              return {
+                sessions: [created, ...current.sessions.filter((entry) => entry.id !== created.id)],
+                ...(activate ? { activeSessionId: created.id, activeProjectId: project.id } : {}),
+                ...(unchanged ? { draftsByKey: changedDrafts(current, submittedKey, EMPTY_DRAFT) } : {}),
+              }
+            })
             await launchRun(created.id, project, prompt, {
               baseMessages: [userItem],
               baseTokens: { input: 0, output: 0 },
@@ -1639,7 +1717,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         runStartedAt: Date.now(),
         lastEvent: '正在分析请求',
       }))
-      set({ composerDraft: '', composerAttachments: [], composerMentions: [] })
+      clearSubmitted()
 
       void launchRun(session.id, project, prompt, {
         baseMessages,
@@ -2066,7 +2144,7 @@ export const useUIStore = create<UIState>()((set, get) => {
 // an in-flight run does not cause a write on every token.
 let saveTimer: number | undefined
 
-// Persist only browser-owned preferences. Projects and notifications are not
+// Persist browser-owned preferences and unsent drafts. Projects and notifications are not
 // durable client facts: projects come from the host's `/api/status`, and
 // notifications only accrue from real run events in this tab, so keeping them
 // in localStorage would resurrect stale sample-era data after a reload.
@@ -2080,11 +2158,14 @@ function persistWorkspace() {
     motion: state.motion,
     activeSessionId: state.activeSessionId,
     preferences: state.preferences,
+    draftsByKey: state.draftsByKey,
   }
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot))
-  } catch {
-    // Quota errors are non-fatal for the workspace preferences.
+    if (state.draftSaveError !== undefined) useUIStore.setState({ draftSaveError: undefined })
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    if (state.draftSaveError !== detail) useUIStore.setState({ draftSaveError: detail })
   }
 }
 

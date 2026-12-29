@@ -17,7 +17,7 @@ import { PresentHost, PresentProvider } from './runtime/present'
 /**
  * 全局快捷键：⌘K 命令中心，⌘, 设置，⌘I 查看当前方式。
  *
- * 不设 ⌘N：新建会话会清空当前草稿，只从命令中心或会话条进入。
+ * 不截获浏览器的 ⌘N；新建草稿通过命令中心或会话入口，不提前创建服务端记录。
  */
 function useStudioShortcuts(): void {
   const surfaces = useSurfaces()

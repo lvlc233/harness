@@ -10,7 +10,7 @@ import {
   type HarnessSlashCommand,
 } from '@new-harness/client-ui-core/harness-runtime'
 import { modKey } from '@new-harness/client-ui-core/platform'
-import { useUIStore } from '@new-harness/client-ui-core/store'
+import { useUIStore, composerKeyOf, composerDraftOf, EMPTY_COMPOSER_UPLOADS, type ComposerUpload } from '@new-harness/client-ui-core/store'
 import { filterCommands, useStudioCommands } from '../runtime/commands'
 import { Icon } from '../ui/icons'
 import { ImageThumb } from './AttachmentView'
@@ -18,13 +18,6 @@ import { ModelPicker } from './ModelPicker'
 import { ServiceNotice } from './ServiceNotice'
 import { SlashMenu, type SlashMenuItem } from './SlashMenu'
 import { useQueue } from './useQueue'
-
-/** 一张正在上传的附件（还没有拿到服务端引用）。 */
-interface Uploading {
-  readonly id: string
-  readonly name: string
-  readonly kind: 'image' | 'file'
-}
 
 /** `/` 菜单的一行：展示信息，加选中之后做什么。 */
 interface SlashRow {
@@ -110,9 +103,10 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const docked = variant === 'docked'
 
   const connected = useUIStore((state) => state.service.status === 'connected')
-  const draft = useUIStore((state) => state.composerDraft)
-  const attachments = useUIStore((state) => state.composerAttachments)
-  const mentions = useUIStore((state) => state.composerMentions)
+  const draftKey = useUIStore(composerKeyOf)
+  const composerDraft = useUIStore(composerDraftOf)
+  const { text: draft, attachments, mentions } = composerDraft
+  const draftSaveError = useUIStore((state) => state.draftSaveError)
   const removeMention = useUIStore((state) => state.removeMention)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const hasSession = useUIStore((state) => state.sessions.some((entry) => entry.id === state.activeSessionId))
@@ -138,7 +132,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     status === 'running' || status === 'waiting',
   )
 
-  const [uploads, setUploads] = useState<readonly Uploading[]>([])
+  const uploads = useUIStore((state) => state.uploadsByKey[composerKeyOf(state)] ?? EMPTY_COMPOSER_UPLOADS)
   const [runningAction, setRunningAction] = useState<'queue' | 'steer'>()
   const runningActionRef = useRef(false)
   const [dragging, setDragging] = useState(false)
@@ -224,7 +218,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         apply: () => {
           const next = `/${command.name} `
           caretRef.current = next.length
-          setComposerDraft(next)
+          setComposerDraft(next, draftKey)
         },
       })
     }
@@ -239,15 +233,15 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         },
         apply: () => {
           dismissSlash()
+          // 先清除命令所属草稿，再执行可能切换会话的操作。
+          setComposerDraft('', draftKey)
           command.run()
-          // 命令不是消息：执行完草稿里不留下那个 `/`。
-          setComposerDraft('')
           if (command.opensSurface !== true) textareaRef.current?.focus({ preventScroll: true })
         },
       })
     }
     return rows
-  }, [slashOpen, slashQuery, slashTemplates, commands, setComposerDraft, dismissSlash])
+  }, [slashOpen, slashQuery, slashTemplates, commands, setComposerDraft, dismissSlash, draftKey])
 
   const activeRow = Math.min(slashActive, Math.max(0, slashRows.length - 1))
 
@@ -299,14 +293,16 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const handleFiles = useCallback(async (files: readonly File[]) => {
     const pending = files.map((file) => {
       const imageType = imageMediaTypeOf(file)
-      const entry: Uploading = {
+      const entry: ComposerUpload = {
         id: `up-${Math.random().toString(36).slice(2, 9)}`,
         name: file.name,
         kind: imageType === '' ? 'file' : 'image',
       }
       return { file, imageType, entry }
     })
-    setUploads((current) => [...current, ...pending.map(({ entry }) => entry)])
+    // 文件读取和上传可跨组件卸载、会话切换，必须钉在开始上传时的草稿键。
+    const owner = draftKey
+    useUIStore.getState().beginComposerUploads(owner, pending.map(({ entry }) => entry))
     for (const { file, imageType, entry } of pending) {
       try {
         const data = await readBase64(file)
@@ -318,7 +314,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
             kind: 'image',
             size: formatAttachmentBytes(ref.size),
             ref,
-          })
+          }, owner)
         } else {
           const ref = await uploadFileAttachment({
             mediaType: fileMediaTypeOf(file),
@@ -331,7 +327,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
             kind: 'file',
             size: formatAttachmentBytes(ref.size),
             fileRef: ref,
-          })
+          }, owner)
         }
       } catch (failure) {
         pushToast(
@@ -339,10 +335,10 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
           'error',
         )
       } finally {
-        setUploads((current) => current.filter((item) => item.id !== entry.id))
+        useUIStore.getState().finishComposerUpload(owner, entry.id)
       }
     }
-  }, [addAttachment, pushToast])
+  }, [addAttachment, pushToast, draftKey])
 
   const sendDuringRun = useCallback((action: 'queue' | 'steer') => {
     const text = draft.trim()
@@ -354,10 +350,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     void mutate(activeSessionId, text).then(
       () => {
         // 请求期间可以继续写或切会话，不删除后来写入的草稿。
-        const current = useUIStore.getState()
-        if (current.activeSessionId === activeSessionId && current.composerDraft === draft) {
-          setComposerDraft('')
-        }
+        useUIStore.getState().clearComposerText(draftKey, composerDraft)
         pushToast(action === 'queue' ? '已排到下一轮' : '已注入当前轮，下一步请求会看到它', 'success')
         if (hadAttachments) pushToast('只发送文本，附件留在输入框', 'info')
         if (action === 'queue') void queue.refresh()
@@ -369,7 +362,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
       runningActionRef.current = false
       setRunningAction(undefined)
     })
-  }, [draft, attachments.length, mentions.length, activeSessionId, setComposerDraft, pushToast, queue])
+  }, [draft, attachments.length, mentions.length, activeSessionId, draftKey, composerDraft, pushToast, queue])
 
   const queueCurrent = useCallback(() => sendDuringRun('queue'), [sendDuringRun])
   const steerCurrent = useCallback(() => sendDuringRun('steer'), [sendDuringRun])
@@ -488,6 +481,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   return (
     <div className="composer-shell" data-variant={variant}>
       {docked ? <ServiceNotice variant="strip" /> : null}
+      {draftSaveError === undefined ? null : <p role="alert" className="sf-note" data-tone="warning">草稿无法保存到浏览器，刷新前请复制输入内容：{draftSaveError}</p>}
 
       {modeNotice === undefined ? null : (
         <div className="capability-notice" data-tone="trial" role="status">
@@ -588,7 +582,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
                 <button
                   type="button"
                   className="chip-remove"
-                  onClick={() => removeAttachment(attachment.id)}
+                  onClick={() => removeAttachment(attachment.id, draftKey)}
                   aria-label={`移除 ${attachment.name}`}
                   title="移除"
                 >
@@ -601,7 +595,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
                 <Icon name="file" size={13} />
                 <span className="composer-attachment-name">{mention.label}</span>
                 <span className="composer-attachment-size">引用路径</span>
-                <button type="button" className="chip-remove" onClick={() => removeMention(mention.id)} aria-label={`移除引用 ${mention.label}`}>
+                <button type="button" className="chip-remove" onClick={() => removeMention(mention.id, draftKey)} aria-label={`移除引用 ${mention.label}`}>
                   <Icon name="close" size={11} />
                 </button>
               </span>
@@ -625,8 +619,8 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
             aria-label="消息"
             aria-placeholder={sendHint}
             spellCheck={false}
-            disabled={awaitingApproval}
-            onChange={(event) => setComposerDraft(event.target.value)}
+            disabled={awaitingApproval || !connected}
+            onChange={(event) => setComposerDraft(event.target.value, draftKey)}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
             onCompositionStart={() => {

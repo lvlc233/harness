@@ -217,11 +217,27 @@ export class SessionHost {
   }
 
   /**
+   * 检查会话运行时是否还有 Agent 或作业在执行。
+   * @param sessionId - 目标会话 id。
+   * @returns 阻止关闭的真实原因；空闲或未打开时无阻碍。
+   */
+  closeBlocker(sessionId: string): string | undefined {
+    const harness = this.sessions.get(sessionId)
+    if (harness === undefined) return undefined
+    if (harness.ctx.agents.list().some((agent) => agent.phase !== 'idle')) return 'session has an active agent'
+    const jobs = harness.ctx.get('jobs') as { list(owner?: string): readonly { status: string }[] } | undefined
+    if (jobs?.list(sessionId).some((job) => job.status === 'running' || job.status === 'stopping')) return 'session has an active background job'
+    return undefined
+  }
+
+  /**
    * 释放指定会话的运行时与写租约，不删除保存记录。
    * @param sessionId - 非 active 的会话 id。
    */
   async close(sessionId: string): Promise<void> {
     if (this.activeId === sessionId) throw new Error('cannot close active session')
+    const blocker = this.closeBlocker(sessionId)
+    if (blocker !== undefined) throw new Error(blocker)
     const harness = this.sessions.get(sessionId)
     if (harness === undefined) return
     this.sessions.delete(sessionId)

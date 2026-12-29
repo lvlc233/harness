@@ -44,7 +44,7 @@ export function SessionRail() {
       || session.status === 'waiting'
     ))
     .slice()
-    .sort((left, right) => right.updatedAt - left.updatedAt)
+    .sort((left, right) => Number(right.pinned) - Number(left.pinned) || right.updatedAt - left.updatedAt)
 
   return (
     <aside className="session-rail" aria-label="会话列表">
