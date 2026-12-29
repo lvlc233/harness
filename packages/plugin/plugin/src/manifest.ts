@@ -13,6 +13,8 @@
 
 import { readFile, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve } from 'node:path'
+import { validatePluginConfigSchema } from './configuration.ts'
+import type { PluginConfigSchema } from './configuration.ts'
 
 /** 插件清单里的权限声明。 */
 export interface PluginPermissions {
@@ -43,6 +45,8 @@ export interface PluginManifest {
   readonly dependencies: Readonly<Record<string, string>>
   /** 声明要注册的工具名。 */
   readonly permissions: PluginPermissions
+  /** Optional bounded non-secret parameters; absent means no configurable fields. */
+  readonly configSchema?: PluginConfigSchema
 }
 
 /** 解析后的版本号（忽略预发布后缀）。 */
@@ -181,7 +185,7 @@ export function validateManifest(raw: unknown, directoryName: string): PluginMan
   const record = raw as Record<string, unknown>
   // 未知顶层字段必须报错：把 `permisions` / `dependecies` 这类拼写错误静默忽略，
   // 会让插件带着默认（空）权限或依赖加载，比直接失败危险得多。
-  const knownKeys = new Set(['name', 'version', 'entry', 'description', 'dependencies', 'permissions'])
+  const knownKeys = new Set(['name', 'version', 'entry', 'description', 'dependencies', 'permissions', 'configSchema'])
   for (const key of Object.keys(record)) {
     if (!knownKeys.has(key)) {
       throw new Error(`plugin.json: unknown field "${key}"`)
@@ -245,6 +249,7 @@ export function validateManifest(raw: unknown, directoryName: string): PluginMan
     entry,
     ...(description === undefined ? {} : { description }),
     dependencies: Object.freeze(dependencies),
+    ...(record.configSchema === undefined ? {} : { configSchema: validatePluginConfigSchema(record.configSchema) }),
     permissions: Object.freeze({
       tools: Object.freeze(tools),
       services: Object.freeze(services),

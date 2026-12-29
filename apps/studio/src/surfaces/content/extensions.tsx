@@ -24,7 +24,7 @@ import {
 import { MODE_CAPABILITY_IDS } from '@new-harness/client-ui-core/types'
 import type { ModeContract, ModeDetail, ModeIssue, ModeSummary } from '@new-harness/client-ui-core/types'
 import { Icon } from '../../ui/icons'
-import type { SurfaceRenderProps } from '../../runtime/surfaces'
+import { useSurfaces, type SurfaceRenderProps } from '../../runtime/surfaces'
 import { Action, Chip, Empty, Failure, Loading, ReadOnly, Section, errorText, useAsync, useCopy } from './shared'
 
 /** 插件状态的中文标签与色调。 */
@@ -98,6 +98,7 @@ function contractSummary(mode: ModeContract): string {
  * 校验以服务端为准，未保存改动离开前要二次确认。
  */
 export function ExtensionsSurface({ close }: SurfaceRenderProps) {
+  const surfaces = useSurfaces()
   const plugins = useAsync<readonly PluginRow[]>((signal) => listPlugins(signal))
   const modes = useAsync<readonly ModeSummary[]>((signal) => listModes(signal))
   const { copied, copy } = useCopy()
@@ -448,6 +449,7 @@ export function ExtensionsSurface({ close }: SurfaceRenderProps) {
             ) : null}
           </span>
           <div className="sf-row-actions">
+            <Action label={`查看 ${plugin.name} 详情与参数`} onClick={() => requestLeave('查看插件详情', () => surfaces.open('plugin-configuration', { name: plugin.name }))}>详情</Action>
             <Action
               icon={plugin.status === 'disabled' ? 'play' : 'lock'}
               label={plugin.status === 'disabled' ? `启用 ${plugin.name}` : `停用 ${plugin.name}`}

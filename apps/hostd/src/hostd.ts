@@ -1749,7 +1749,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
    *
    * @returns 本次重载完成后 resolve；失败只记 warning，不抛出。
    */
-  const reloadOnce = async (): Promise<boolean> => {
+  const reloadOnce = async (validate?: (candidate: Harness) => void, expectedRevision?: string): Promise<boolean> => {
     const blocker = sessionHost.profileReloadBlocker()
     if (closing || mutationsInFlight > 0 || blocker !== undefined) {
       noteReloadFailure('profile reload deferred', blocker ?? 'host is handling requests or closing')
@@ -1759,6 +1759,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     let nextRevision: string
     try {
       nextRevision = (await readProfileSource(profileFile)).revision
+      if (expectedRevision !== undefined && nextRevision !== expectedRevision) throw new Error('Profile changed during configuration save')
       next = await loadProfile(baseHome, profileName)
       if ((await readProfileSource(profileFile)).revision !== nextRevision) throw new Error('Profile changed during reload')
     } catch (error) {
@@ -1795,7 +1796,9 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       noteReloadFailure('harness rebuild failed', error)
       return false
     }
-    if (closing) {
+    let validationError: unknown
+    try { validate?.(rebuilt) } catch (error) { validationError = error }
+    if (closing || validationError !== undefined) {
       // 关闭发生在重建之后：写权已经交出去，必须先交回，否则旧 harness 剩下的
       // record 再也写不进这个会话。
       if (previousHarness !== undefined) {
@@ -1807,6 +1810,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       }
       await rebuilt.dispose()
       applyProfile(previousProfile)
+      if (validationError !== undefined) noteReloadFailure('harness validation failed', validationError)
       return false
     }
     sessionHost = new SessionHost({ initial: rebuilt, create: async (target) => build(target) })
@@ -2790,9 +2794,13 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       if(sessionHost.profileReloadBlocker()!==undefined || homeLease.state().frozen || homeLease.state().freezing || (await readProfileSource(profileFile)).revision!==plan.revision) {sendJson(response,409,{error:'Profile or runtime changed; reload and retry'});return}
       stopProfileWatch?.();stopProfileWatch=undefined
       try {
+        const loadedPlugins = sessionHost.active.ctx.pluginHost?.list().filter(info=>info.status==='loaded').map(info=>info.name)??[]
         await writeFileAtomic(profileFile,plan.text,{permissions:0o600})
-        const writtenRevision=(await readProfileSource(profileFile)).revision
-        const ok=await reloadOnce()
+        const writtenRevision=createHash('sha256').update(plan.text).digest('hex')
+        const ok=await reloadOnce(candidate=>{
+          const broken=loadedPlugins.find(name=>candidate.ctx.pluginHost?.list().find(info=>info.name===name)?.status!=='loaded')
+          if (broken!==undefined) throw new Error(`Previously loaded plugin "${broken}" did not reload`)
+        },writtenRevision)
         if(!ok) {
           const same=(await readProfileSource(profileFile)).revision===writtenRevision
           if(same) {
@@ -2804,6 +2812,63 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         sendJson(response,200,await editorSnapshot())
       } finally { if (!closing) stopProfileWatch=await startProfileWatch() }
     } finally {profileEditing=false}
+  }
+
+  /** Schema-declared plugin configuration uses the same exclusive rebuild gate as Profile edits. */
+  const handlePluginConfiguration = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    if (!authorized(request)) { sendJson(response,401,{error:'unauthorized'});return }
+    if (isStateChangingMethod(request.method)&&!isSameOriginRequest(request)) {sendJson(response,403,{error:'cross-site request rejected'});return}
+    const configurationHarness = sessionHost.active
+    const pluginHost = configurationHarness.ctx.pluginHost
+    if (pluginHost === undefined) {sendJson(response,409,{error:'Plugin host is not assembled in this Profile'});return}
+    const snapshot = async () => {
+      const activeHost=sessionHost.active.ctx.pluginHost
+      return {plugins:await Promise.all(activeHost.list().map(async info=>{
+        try {return {name:info.name,description:info.description,status:info.status,configuration:await activeHost.configuration(info.name)??null}}
+        catch(error){return {name:info.name,description:info.description,status:info.status,configuration:null,error:describeError(error)}}
+      }))}
+    }
+    if(request.method==='GET'){sendJson(response,200,await snapshot());return}
+    if(request.method!=='POST'&&request.method!=='PUT'){sendJson(response,405,{error:'method not allowed'});return}
+    const gate=homeLease.state()
+    if(gate.frozen||gate.freezing||closing||profileEditing||reloading||mutationsInFlight>0||sessionHost.profileReloadBlocker()!==undefined){sendJson(response,409,{error:'Finish running work and wait for this host to be ready'});return}
+    if((await readProfileSource(profileFile)).revision!==activeProfileRevision){sendJson(response,409,{error:'Apply or reload the pending Profile before changing plugins'});return}
+    // Recheck after the asynchronous disk read, before taking the gate.
+    if(profileEditing||reloading||mutationsInFlight>0||sessionHost.active!==configurationHarness||sessionHost.profileReloadBlocker()!==undefined){sendJson(response,409,{error:'Host state changed; retry'});return}
+    profileEditing=true
+    try {
+      const chunks:Buffer[]=[];let size=0
+      for await(const chunk of request){const bytes=Buffer.from(chunk);size+=bytes.byteLength;if(size>64*1024){sendJson(response,413,{error:'Plugin configuration body too large'});return}chunks.push(bytes)}
+      let body:Record<string,unknown>
+      try{const parsed=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error('body must be an object');body=parsed}catch(error){sendJson(response,400,{error:describeError(error)});return}
+      const name=body.name
+      if(typeof name!=='string'){sendJson(response,400,{error:'Plugin name required'});return}
+      let plan:Awaited<ReturnType<typeof pluginHost.planConfiguration>>
+      try{plan=await pluginHost.planConfiguration(name,body)}catch(error){sendJson(response,400,{error:describeError(error)});return}
+      if(request.method==='POST'){sendJson(response,200,{name,revision:plan.revision,before:plan.before,after:plan.after});return}
+      if(body.confirm!==true){sendJson(response,400,{error:'Confirm the configuration preview before applying'});return}
+      const previousStatus=pluginHost.list().find(info=>info.name===name)?.status
+      const previouslyLoaded=pluginHost.list().filter(info=>info.status==='loaded').map(info=>info.name)
+      if(sessionHost.profileReloadBlocker()!==undefined||homeLease.state().frozen||homeLease.state().freezing||(await readProfileSource(profileFile)).revision!==activeProfileRevision||(await pluginHost.configuration(name))?.revision!==plan.revision){sendJson(response,409,{error:'Plugin or host state changed; refresh and retry'});return}
+      stopProfileWatch?.();stopProfileWatch=undefined
+      try{
+        await writeFileAtomic(plan.file,plan.text,{permissions:0o600})
+        const writtenRevision=plan.nextRevision
+        const ok=await reloadOnce(candidate=>{
+          const infos=candidate.ctx.pluginHost?.list()??[]
+          const target=infos.find(info=>info.name===name)
+          if(target?.status!==(previousStatus==='disabled'?'disabled':'loaded'))throw new Error(`Plugin "${name}" did not load: ${target?.error??target?.status??'missing'}`)
+          const broken=previouslyLoaded.find(plugin=>infos.find(info=>info.name===plugin)?.status!=='loaded')
+          if(broken!==undefined)throw new Error(`Previously loaded plugin "${broken}" did not reload`)
+        },activeProfileRevision)
+        if(!ok){
+          const same=(await pluginHost.configuration(name))?.revision===writtenRevision
+          if(same){if(plan.previous!==undefined)await writeFileAtomic(plan.file,plan.previous,{permissions:0o600});else await unlink(plan.file)}
+          sendJson(response,409,{error:(profileStatus.warnings.at(-1)??'Plugin configuration reload failed')+(same?'; previous configuration restored':' ; external configuration changed, not overwritten')});return
+        }
+        sendJson(response,200,await snapshot())
+      }finally{if(!closing)stopProfileWatch=await startProfileWatch()}
+    }finally{profileEditing=false}
   }
 
   const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
@@ -2818,6 +2883,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       const url = request.url ?? '/'
       const editorPath = url.split('?')[0] === '/api/profile/editor'
       if (editorPath) { await handleProfileEditor(request,response); return }
+      if(url.split('?')[0]==='/api/plugins/configuration'){await handlePluginConfiguration(request,response);return}
       if ((profileEditing || reloading) && url.startsWith('/api/') && isStateChangingMethod(request.method)) { sendJson(response,409,{error:'Profile is being rebuilt; retry when it is ready'}); return }
       // profile 诊断走自己的处理器：它读的是热重载快照，不经过 harness API。
       if (url === '/api/profile' || url.startsWith('/api/profile?')) {
@@ -3004,7 +3070,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
 
   const server = createServer((request, response) => {
     const path=(request.url??'/').split('?')[0]!
-    const mutation=path.startsWith('/api/')&&path!=='/api/profile/editor'&&isStateChangingMethod(request.method)
+    const mutation=path.startsWith('/api/')&&path!=='/api/profile/editor'&&path!=='/api/plugins/configuration'&&isStateChangingMethod(request.method)
     if(mutation) mutationsInFlight+=1
     void handler(request,response).finally(()=>{if(mutation) mutationsInFlight-=1})
   })

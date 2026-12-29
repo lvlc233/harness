@@ -8,6 +8,7 @@ import { ExtensionsSurface } from './extensions'
 import { SubagentsSurface } from './subagents'
 import { SettingsSurface } from './settings'
 import { CompositionSurface } from './composition'
+import { PluginConfigurationSurface } from './plugin-configuration'
 import { ModeInfoSurface } from './mode-info'
 
 /**
@@ -78,6 +79,15 @@ export const contentSurfaceDefs: readonly SurfaceDef[] = [
     icon: 'extensions',
     keywords: ['扩展', '插件', '模式', 'plugin', 'plugins', 'mode', 'modes', '安装', '校验'],
     component: ExtensionsSurface,
+  },
+  {
+    id: 'plugin-configuration',
+    title: '插件详情与参数',
+    kind: 'sheet',
+    group: '系统',
+    icon: 'extensions',
+    keywords: ['插件配置', '参数', '插件详情', 'plugin config', 'configuration'],
+    component: PluginConfigurationSurface,
   },
   {
     id: 'composition',

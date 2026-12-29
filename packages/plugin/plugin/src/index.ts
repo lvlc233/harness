@@ -20,6 +20,8 @@ import type { ToolDefinition } from '@new-harness/tools'
 import type { Agent } from '@new-harness/agent'
 import { computeContentHash, readArtifact } from './artifact.ts'
 import { readPackageManifest, satisfiesRange } from './manifest.ts'
+import { planPluginConfig, readPluginConfig } from './configuration.ts'
+import type { PluginConfigSnapshot, PluginConfigPlan, PluginConfigValues } from './configuration.ts'
 import type { PluginManifest, PluginPermissions } from './manifest.ts'
 import { mutateDisabledList, readDisabledList, readPluginLockFile } from './lockfile.ts'
 import type { LockedPlugin } from './lockfile.ts'
@@ -34,6 +36,7 @@ import {
 import type { InstallOptions, InstallPlan, RecoveryOutcome } from './transaction.ts'
 
 export * from './manifest.ts'
+export * from './configuration.ts'
 export * from './artifact.ts'
 export * from './lockfile.ts'
 export * from './transaction.ts'
@@ -62,6 +65,8 @@ const SCOPED_MEMBERS = [
 export interface PluginApi {
   /** harness home。 */
   readonly home: string
+  /** Validated immutable values from this plugin’s declared schema; empty if not declared. */
+  readonly config: PluginConfigValues
   /**
    * 在指定 agent 的域里声明一个工具。
    * @param agent - 目标 agent；工具落在它的域层，随 agent 域解析。
@@ -269,6 +274,8 @@ async function applyEntry(
   let fiber: Fiber | undefined
   let close: (() => void) | undefined
   try {
+    const configuration = manifest.configSchema === undefined ? undefined : await readPluginConfig(options.home, name, manifest.configSchema)
+    if (configuration?.error !== undefined) throw new Error(configuration.error)
     const module = await import(pathToFileURL(path).href + `?v=${Date.now()}`) as {
       apply?: unknown
       default?: unknown
@@ -288,6 +295,7 @@ async function applyEntry(
     cleanups = scope.toolRemovers
     const api: PluginApi = {
       home: options.home,
+      config: configuration?.values ?? Object.freeze({}),
       // 层是 agent 域，撤销仍由插件作用域决定：禁用/重载插件时声明随 cleanups 移除。
       declareTool: (agent, definition) => pluginCtx.tools.declare(definition, { scope: agent.scope }),
     }
@@ -644,6 +652,30 @@ export class PluginHost extends Service {
    */
   list(): readonly PluginInfo[] {
     return Object.freeze([...this.loaded.values()].map((entry) => entry.info))
+  }
+
+  /**
+   * Read only this known plugin's validated public settings. No declaration means no settings.
+   * @param name - Installed or discovered plugin name.
+   * @returns Snapshot, or undefined for a plugin which has no configuration schema.
+   */
+  async configuration(name: string): Promise<PluginConfigSnapshot | undefined> {
+    if (!this.loaded.has(name)) throw new Error(`plugin "${name}" is not known`)
+    const schema = this.manifests.get(name)?.configSchema
+    return schema === undefined ? undefined : await readPluginConfig(this.home, name, schema)
+  }
+
+  /**
+   * Create a validated configuration plan; the host owns serialization/apply/rollback.
+   * @param name - Installed or discovered plugin name.
+   * @param body - Optimistic revision and patch or explicit reset.
+   * @returns Validated persistence plan.
+   */
+  async planConfiguration(name: string, body: Readonly<Record<string, unknown>>): Promise<PluginConfigPlan> {
+    if (!this.loaded.has(name)) throw new Error(`plugin "${name}" is not known`)
+    const schema = this.manifests.get(name)?.configSchema
+    if (schema === undefined) throw new Error(`plugin "${name}" has no declared configuration`)
+    return await planPluginConfig(this.home, name, schema, body)
   }
 
   /**
