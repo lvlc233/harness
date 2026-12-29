@@ -98,8 +98,8 @@ function fileMediaTypeOf(file: File): string {
 /**
  * 对话输入区：一句话直接发出去，运行中排队/注入，附件与停止都在这里。
  *
- * 底行的控件是固定的三件，不随方式出现或消失：模型、计划、附件；右端只有发送
- * 或停止。计划在没有工具循环阶段的方式上禁用并写明原因，而不是把按钮藏起来。
+ * 草稿与会话态使用同一份模型和附件入口；右端是发送或停止。附件上传尚未完成时，
+ * 发送等待收到引用，避免材料遗漏。计划是模式，不是输入区开关。
  *
  * 发送只有一次 `POST /api/chat`：判定与换做法都在宿主那边、在开答之前完成，
  * 界面不预判方式、不重建会话、不设门禁。运行中 Enter 排队、⌘↵ 注入。能力动作
@@ -110,6 +110,7 @@ function fileMediaTypeOf(file: File): string {
 export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const docked = variant === 'docked'
 
+  const connected = useUIStore((state) => state.service.status === 'connected')
   const draft = useUIStore((state) => state.composerDraft)
   const attachments = useUIStore((state) => state.composerAttachments)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
@@ -166,7 +167,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const waiting = status === 'waiting'
   // 附件入口不随方式出现或消失：能不能把材料递进来是人这一侧的事，谁去读它是
   // 判定与方式的事。运行中只能排队文本，所以那时按钮禁用并写明原因。
-  const canAttach = docked && !running && !waiting
+  const canAttach = connected && !running && !waiting
   const canSend = draft.trim() !== '' || attachments.length > 0
 
   // `/` 只在开头触发，且只在还没写完命令名时：`价格/成本` 这类中间斜杠不是命令，
@@ -301,14 +302,17 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   }, [])
 
   const handleFiles = useCallback(async (files: readonly File[]) => {
-    for (const file of files) {
+    const pending = files.map((file) => {
       const imageType = imageMediaTypeOf(file)
       const entry: Uploading = {
         id: `up-${Math.random().toString(36).slice(2, 9)}`,
         name: file.name,
         kind: imageType === '' ? 'file' : 'image',
       }
-      setUploads((current) => [...current, entry])
+      return { file, imageType, entry }
+    })
+    setUploads((current) => [...current, ...pending.map(({ entry }) => entry)])
+    for (const { file, imageType, entry } of pending) {
       try {
         const data = await readBase64(file)
         if (imageType !== '') {
@@ -395,7 +399,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   }, [draft, onSend])
 
   const submit = useCallback(() => {
-    if (awaitingApproval) return
+    if (awaitingApproval || uploads.length > 0) return
     if (running) {
       queueCurrent()
       return
@@ -413,7 +417,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
       return
     }
     void sendDraft()
-  }, [awaitingApproval, running, waiting, draft, attachments.length, queueCurrent, sendMessage, onSend, sendDraft])
+  }, [awaitingApproval, uploads.length, running, waiting, draft, attachments.length, queueCurrent, sendMessage, onSend, sendDraft])
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // 输入法正在组合时按键属于候选词，既不是发送也不是菜单导航。
@@ -525,7 +529,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         </div>
       )}
 
-
       {docked && (queue.entries.length > 0 || queue.error !== undefined) ? (
         <div className="queue" aria-label="排队中的消息">
           {queue.entries.length > 0 ? (
@@ -573,21 +576,19 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         onDragLeave={onDragLeave}
         onDrop={onDrop}
       >
-        {docked ? (
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            className="composer-file-input"
-            onChange={(event) => {
-              const files = Array.from(event.target.files ?? [])
-              event.target.value = ''
-              void handleFiles(files)
-            }}
-          />
-        ) : null}
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="composer-file-input"
+          onChange={(event) => {
+            const files = Array.from(event.target.files ?? [])
+            event.target.value = ''
+            void handleFiles(files)
+          }}
+        />
 
-        {docked && (attachments.length > 0 || uploads.length > 0) ? (
+        {attachments.length > 0 || uploads.length > 0 ? (
           <div className="composer-attachments">
             {attachments.map((attachment) => (
               <span className="composer-attachment" key={attachment.id}>
@@ -656,26 +657,24 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         </div>
 
         <div className="composer-bar">
-          {docked ? (
-            <div className="composer-tools">
-              <ModelPicker variant="composer" />
-              <button
-                type="button"
-                className="icon-button quiet"
-                aria-label="添加附件"
-                title={canAttach
-                  ? '添加图片或文件：图片模型直接看到，文件只把文件名交给模型（也可以粘贴、拖入）'
-                  : '运行中只能发送文本'}
-                disabled={!canAttach}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Icon name="paperclip" size={16} />
-              </button>
-            </div>
-          ) : (
-            <span className="composer-bar-spacer" aria-hidden="true" />
-          )}
+          <div className="composer-tools">
+            <ModelPicker variant={docked ? 'composer' : 'hero'} />
+            <button
+              type="button"
+              className={docked ? 'icon-button quiet' : 'composer-attach-entry'}
+              aria-label="添加附件"
+              title={canAttach
+                ? '添加图片或文件（也可粘贴、拖入）'
+                : connected ? '运行中只能发送文本' : '宿主尚未连接'}
+              disabled={!canAttach}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Icon name="paperclip" size={16} />
+              {docked ? null : <span>添加材料</span>}
+            </button>
+          </div>
           <div className="composer-actions">
+            {docked ? null : <span className="composer-enter-hint">Enter 发送</span>}
             {running || waiting ? (
               <button
                 type="button"
@@ -692,7 +691,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
                 className="send-button"
                 aria-label="发送消息"
                 title="发送（Enter）"
-                disabled={!canSend || awaitingApproval}
+                disabled={!canSend || awaitingApproval || uploads.length > 0}
                 onClick={submit}
               >
                 <Icon name="send" size={15} />

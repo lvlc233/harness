@@ -1,6 +1,7 @@
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { useSurfaces } from '../runtime/surfaces'
 import { Icon } from './icons'
+import { modeDisplayName } from '../conversation/mode-name'
 
 export interface SessionBarProps {
   /**
@@ -49,16 +50,33 @@ export function SessionBar({ minimal = false }: SessionBarProps) {
             <span>{def.dock?.label ?? def.title}</span>
           </button>
         ))}
-        <button
-          type="button"
-          className="icon-button"
-          title="当前方式与切换（⌘I）"
-          aria-label="当前方式与切换"
-          onClick={() => surfaces.open('mode-info')}
-        >
-          <Icon name="info" size={17} />
-        </button>
-        {minimal ? null : (
+        {session === undefined ? null : (
+          <>
+            <button
+              type="button"
+              className="session-mode-chip"
+              title="当前方式与切换"
+              aria-label="当前方式与切换"
+              onClick={() => surfaces.open('mode-info')}
+            >
+              <Icon name="branch" size={15} />
+              <span>{session.mode === undefined ? '方式未记录' : modeDisplayName(session.mode)}</span>
+              <Icon name="chevron-down" size={13} />
+            </button>
+            {session.runId !== undefined || session.status === 'running' || session.status === 'waiting' || session.messages.length > 0 ? (
+              <button
+                type="button"
+                className="icon-button"
+                title="查看运行轨迹"
+                aria-label="查看运行轨迹"
+                onClick={() => surfaces.open('trace')}
+              >
+                <Icon name="trace" size={17} />
+              </button>
+            ) : null}
+          </>
+        )}
+        {minimal || session === undefined ? null : (
           <>
             <button
               type="button"

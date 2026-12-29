@@ -33,6 +33,7 @@ import {
  */
 const BEHAVIORS: Record<string, string> = {
   chat: '直接回答，不调用工具。',
+  plan: '理解需求并产出可执行计划，不替你执行计划。',
   react: '边做边用工具，直到任务完成。',
   debate: '先立正反方，再给出裁决。',
 }
@@ -153,14 +154,32 @@ export function ModeInfoSurface({ close }: SurfaceRenderProps) {
   if (!hasSession) {
     return (
       <div className="sf-root sf-mode-info">
-        <Empty
-          icon="info"
-          title="还没有开始"
-          detail="第一条消息会由系统选择方式。"
-        />
+        <header className="sf-mode-head">
+          <p className="sf-mode-name">按任务选择方式</p>
+          <p className="sf-mode-behavior">第一条消息发出前由宿主判定。开始工作后也可以切换或固定方式。</p>
+        </header>
+        <Section title="宿主已有的工作方式">
+          {modes.loading && modes.data === undefined ? <Loading rows={3} label="正在读取工作方式" /> : null}
+          {modes.error === undefined ? null : <Failure message={modes.error} onRetry={modes.reload} />}
+          {modes.error !== undefined || modes.data === undefined ? null : modes.data.length === 0 ? (
+            <p className="sf-note">宿主没有报告可用方式。</p>
+          ) : (
+            <ul className="sf-mode-catalog">
+              {modes.data.map((entry) => (
+                <li key={entry.id} className="sf-mode-catalog-row">
+                  <div>
+                    <strong>{modeDisplayName(entry.id)}</strong>
+                    <p>{entry.builtin ? BEHAVIORS[entry.id] ?? entry.description : entry.description ?? '自定义工作方式'}</p>
+                  </div>
+                  <span className="sf-meta-text">{entry.routable === true ? '可用' : entry.routable === false ? '不可路由' : '状态未知'}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Section>
         <div className="sf-mode-actions">
-          <Action icon="extensions" label="查看全部方式" onClick={() => surfaces.open('extensions')}>
-            查看全部方式
+          <Action icon="extensions" label="管理全部方式" onClick={() => surfaces.open('extensions')}>
+            管理全部方式
           </Action>
           <Action label="关闭当前方式" onClick={close}>关闭</Action>
         </div>

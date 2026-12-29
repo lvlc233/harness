@@ -1634,6 +1634,43 @@
   color: var(--text-2);
 }
 
+/* 草稿态查看真实模式目录，不临时制造一个会话。 */
+.sf-mode-catalog {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sf-mode-catalog-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 18px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.sf-mode-catalog-row strong {
+  font-size: var(--t-callout);
+  font-weight: 550;
+  color: var(--text);
+}
+
+.sf-mode-catalog-row p {
+  margin-top: 4px;
+  font-size: var(--t-sub);
+  color: var(--text-2);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.sf-mode-catalog-row .sf-meta-text {
+  flex: none;
+  padding-top: 3px;
+}
+
 .sf-mode-phases {
   display: flex;
   flex-direction: column;

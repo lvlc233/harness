@@ -83,6 +83,46 @@
   gap: 2px;
 }
 
+/* 当前方式直接可读；交互仍走原有核对和切换表面。 */
+.session-mode-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  min-width: 0;
+  max-width: 180px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--surface-raised) 70%, transparent);
+  color: var(--text-2);
+  font-size: var(--t-caption);
+  line-height: 1;
+  transition: color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out);
+}
+
+.session-mode-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-mode-chip > svg {
+  flex: none;
+}
+
+.session-mode-chip:hover {
+  color: var(--text);
+  background: var(--surface-solid);
+}
+
+@media (max-width: 640px) {
+  .session-mode-chip {
+    max-width: 110px;
+    padding-inline: 6px;
+  }
+}
+
 /* dock 插件的常驻入口：一个带标签的 chip，与图标按钮同高，点开对应表面。 */
 .dock-chip {
   display: inline-flex;

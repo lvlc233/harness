@@ -87,38 +87,301 @@
   to { opacity: 1; transform: translateX(-50%); }
 }
 
-/* ---- 空态：只有一个输入框 ---- */
+/* ---- 开始工作：目标、材料、真实工作入口 ---- */
 
 .hero {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 56px clamp(18px, 4vw, 44px) 40px;
+  container-type: inline-size;
 }
 
 .hero-inner {
-  width: min(620px, calc(100vw - 40px));
-  margin-bottom: 6vh;
+  width: min(720px, 100%);
+  margin: auto;
+  padding-bottom: 3vh;
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
 
-.hero-hint {
+.hero-masthead,
+.hero-brand,
+.hero-global-actions,
+.hero-workspace,
+.hero-workspace-button,
+.hero-workspace-status {
   display: flex;
-  justify-content: center;
-  min-height: 20px;
+  align-items: center;
 }
 
-.hero-hint-line {
-  display: inline-flex;
-  align-items: center;
+.hero-masthead {
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+  padding-bottom: 17px;
+  border-bottom: 1px solid var(--line);
+}
+
+.hero-brand {
+  flex: 0 1 auto;
   gap: 8px;
+  min-width: 0;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.hero-brand img {
+  flex: none;
+  display: block;
+  width: 30px;
+  height: 30px;
+}
+
+.hero-brand-name {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.035em;
+}
+
+.hero-brand-divider {
+  height: 13px;
+  border-left: 1px solid var(--line-strong);
+  margin: 0 2px;
+}
+
+.hero-brand-edition {
   color: var(--text-3);
   font-size: var(--t-caption);
+}
+
+.hero-global-actions {
+  flex: none;
+  gap: 4px;
+}
+
+.hero-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 13px;
+}
+
+.hero-intro h1 {
+  color: var(--text);
+  font-size: clamp(29px, 3.2vw, 42px);
+  font-weight: 620;
+  line-height: 1.25;
+  letter-spacing: -0.045em;
+}
+
+.hero-intro p {
+  color: var(--text-2);
+  font-size: var(--t-callout);
+  line-height: 1.6;
+}
+
+.hero-workspace {
+  justify-content: space-between;
+  min-width: 0;
+  gap: 12px;
+  padding: 0 2px;
+}
+
+.hero-workspace-button {
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--t-sub);
+  font-weight: 520;
+  letter-spacing: -0.01em;
+  transition: color var(--dur-1) var(--ease-out);
+}
+
+.hero-workspace-button > svg {
+  flex: none;
+  color: var(--text-3);
+}
+
+.hero-workspace-button:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.hero-workspace-button > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hero-workspace-status {
+  flex: none;
+  gap: 6px;
+  color: var(--text-3);
+  font-size: var(--t-caption);
+}
+
+.hero-workspace-status > span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.hero-start {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  padding-top: 16px;
+  margin-top: 7px;
+  border-top: 1px solid var(--line);
+}
+
+.hero-start-action {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 60px;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  text-align: left;
+  transition: background var(--dur-2) var(--ease-out);
+}
+
+.hero-start-action:hover {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.hero-start-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 37px;
+  height: 37px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  background: var(--surface-raised);
+}
+
+.hero-start-copy {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.hero-start-title {
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+.hero-start-detail {
+  color: var(--text-2);
+  font-size: var(--t-caption);
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hero-start-arrow {
+  flex: none;
+  color: var(--text-3);
+  transition: transform var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.hero-start-action:hover .hero-start-arrow {
+  color: var(--text);
+  transform: translateX(2px);
+}
+
+.hero-extension-area {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 15px 2px 0;
+  border-top: 1px solid var(--line);
+}
+
+.hero-extension-label {
+  color: var(--text-3);
+  font-size: var(--t-caption);
+  font-weight: 520;
+}
+
+.hero-extensions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hero-extension {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  font-size: var(--t-sub);
+}
+
+.hero-extension > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hero-extension:hover {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+@container (max-width: 610px) {
+  .hero-start {
+    grid-template-columns: 1fr;
+    gap: 1px;
+  }
+
+  .hero-start-action {
+    min-height: 48px;
+    padding: 6px 2px;
+  }
+
+  .hero-start-icon {
+    width: 32px;
+    height: 32px;
+  }
+
+  .hero-masthead {
+    margin-bottom: 14px;
+  }
+
+  .hero-global-actions kbd {
+    display: none;
+  }
+}
+
+@container (max-width: 330px) {
+  .hero-brand-divider,
+  .hero-brand-edition,
+  .hero-global-actions .hero-entry > span {
+    display: none;
+  }
 }
 
 .hero-status {
@@ -165,7 +428,7 @@
   color: var(--text-3);
 }
 
-/* 空态入口：输入框下一条安静的一行，不是导航栏。 */
+/* 开始工作前的模型状态与轻量控件。 */
 
 .hero-model-issue {
   display: flex;
@@ -198,14 +461,6 @@
 
 .hero-link:hover {
   text-decoration: underline;
-}
-
-.hero-entries {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  flex-wrap: wrap;
 }
 
 .hero-entry {
@@ -1085,33 +1340,70 @@
   flex: 0 0 auto;
 }
 
-/* 空态：发送键落在输入框右下角，输入区只有一段文字与一个按钮。 */
-.composer[data-variant='hero'] .composer-field {
-  padding-bottom: 4px;
+/* 首次输入仍用同一工具条。更充裕的文本空间允许先整理目标和材料。 */
+.composer[data-variant='hero'] {
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-control);
 }
 
 .composer[data-variant='hero'] .composer-input {
-  min-height: 60px;
-  padding: 17px 58px 12px 18px;
+  min-height: 94px;
+  padding: 18px 20px 12px;
 }
 
 .composer[data-variant='hero'] .composer-placeholder {
-  padding: 17px 58px 12px 18px;
+  padding: 18px 20px 12px;
 }
 
 .composer[data-variant='hero'] .composer-bar {
-  padding: 0;
+  padding: 8px 11px 10px 13px;
 }
 
-.composer[data-variant='hero'] .composer-actions {
-  position: absolute;
-  right: 12px;
-  bottom: 12px;
+.composer[data-variant='hero'] .composer-tools {
+  gap: 4px;
 }
 
-.composer[data-variant='hero'] .composer-tools,
-.composer[data-variant='hero'] .composer-bar-spacer {
-  display: none;
+.composer-attach-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  font-size: var(--t-caption);
+  white-space: nowrap;
+}
+
+.composer-attach-entry:hover:not(:disabled) {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.composer-attach-entry:disabled {
+  color: var(--text-3);
+  cursor: not-allowed;
+}
+
+.composer-enter-hint {
+  color: var(--text-3);
+  font-size: var(--t-caption);
+  white-space: nowrap;
+}
+
+@container (max-width: 420px) {
+  .composer-enter-hint {
+    display: none;
+  }
+
+  .composer[data-variant='hero'] .hero-entry {
+    max-width: 146px;
+  }
+}
+
+@container (max-width: 320px) {
+  .composer-attach-entry > span {
+    display: none;
+  }
 }
 
 .composer-drop {
@@ -1821,7 +2113,7 @@ button.att-thumb:active {
   }
 
   .hero-inner {
-    margin-bottom: 4vh;
+    padding-bottom: 1vh;
   }
 }
 

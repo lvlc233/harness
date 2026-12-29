@@ -6,7 +6,7 @@ This is the only web shell. In the supervised product `apps/web` serves the shel
 
 ## Layout
 
-- `src/conversation`: the persistent layer — bare empty state, timeline, markdown, tool activity, approvals, attachments, composer, run state.
+- `src/conversation`: the persistent layer — task-start view, timeline, markdown, tool activity, approvals, attachments, composer, run state.
 - `src/surfaces`: summoned surfaces. `frame.tsx` is the shared panel/sheet/stage/command shell; `content/` holds the built-in surfaces; `content/index.ts` exports the registry entries.
 - `src/runtime`: surface stack (`surfaces.tsx`), present projection (`present.tsx`: the inline record line, the focused takeover, the ambient strip, and state-end observation), mode routing helpers (`router.ts`), mode projection (`mode.ts`), Studio appearance (`appearance.ts`), command center, and the UI-plugin bridge (`plugin-surfaces.ts`).
 - `src/ui`: icons, session bar, toasts, error boundary.
@@ -70,7 +70,7 @@ Sheets, stages and the command center are exclusive overlays: opening one never 
 
 Dock panels open from the command center, shortcuts or plugin entry points; dynamic state is shown through `present`. Studio follows [Dynamic Interface Projection](../../docs/界面投影设计.md) for state catalogs, forms, closing and failures. Showing a page does not mean its operation has completed.
 
-The first screen is the composer, a weak Enter hint and one quiet entry row: the current `<provider> / <model>` (opens settings→模型), the command center (`⌘K`), and the settings gear. The model entry carries a state dot and, when the model catalog cannot be read or has no rows, a line under the composer shows the host's own reason plus 打开设置 — the same entry is not shown on a normal catalog. `⌘,` opens settings, `⌘I` opens 当前方式, `esc` closes the top overlay and otherwise the panel holding focus.
+The start view keeps the composer primary, identifies the active workspace and host connection, and uses the same model picker and attachment controls as conversation. The user can add material before the first message. A compact entry row opens the current mode catalog, extensions, and session history; installed UI/capability surfaces appear only when registered. The current mode is visible in the conversation header, where the user can inspect it or open the running trace. Model errors or missing credentials are shown under the composer with the existing model settings entry. `⌘,` opens settings, `⌘I` opens 当前方式, `esc` closes the top overlay and otherwise the panel holding focus.
 
 Model configuration in settings is split in two layers instead of mixed together: **endpoints** are connections (a baseURL, one credential, one protocol, plus the model catalog it reports), and **roles** are assignments (which route does the work, which one judges). The roles section has exactly two rows — work writes `llm.json`'s `default`, judging writes `judge`; leaving the judging row empty means the judge uses the same model as the work route. Endpoint cards carry chips naming the roles that endpoint serves, so the catalog and who is using it are visible in one place. Changing the judge needs no restart and does not touch the open session: the host re-reads that line on every send.
 
