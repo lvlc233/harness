@@ -29,7 +29,7 @@
 | ID | 用户新增功能缺口 | 验收标准 | 状态 |
 |---|---|---|---|
 | FUNC-12 | OpenCode Go 显示 41 模型同时报告 model discovery superseded | 相同配置并发的实际 /models 与 /llm 请求共享发现；旧代次不覆盖新配置，真正失败可见；过时取消不误标为端点故障；并发配置写安全 | 当前本机 HEAD 独立代码副本已红测：合成 OpenCode 41 模型，并发 GET /api/models 与 /api/llm 复现完全相同错误；慢探测+PUT 改配亦复现，本地 c07020e（最新本机隔离副本）：真实并发两GET共享1次探测、改配一致、真实401保留；62项通过、tsc/JSDoc通过 |
-| FUNC-13 | DeepSeek 明明有系统凭据却没模型；Anthropic 显示 Kimi URL | 显示实际协议适配器、有效端点、凭据来源和状态；区分未配置、宿主环境未继承、发现为空、真实错误；不读取/泄露私钥、不修改用户全局环境 | 已核实本机 env presence 与宿主截图不一致；系统 ANTHROPIC_BASE_URL 指向 Kimi。启动链继承 process.env，复用已有健康宿主，启动后环境变更不会自动注入；另外发现独立兼容端点无显式凭据时旧适配器可能误继承全局 key（仅源码风险，无实际泄漏证据），隔离修复并验收中 |
+| FUNC-13 | DeepSeek 明明有系统凭据却没模型；Anthropic 显示 Kimi URL | 显示实际协议适配器、有效端点、凭据来源和状态；区分未配置、宿主环境未继承、发现为空、真实错误；不读取/泄露私钥、不修改用户全局环境 | 已核实本机 env presence 与宿主截图不一致；系统 ANTHROPIC_BASE_URL 指向 Kimi。启动链继承 process.env，复用已有健康宿主，启动后环境变更不会自动注入；另外发现独立兼容端点无显式凭据时旧适配器可能误继承全局 key（仅源码风险，无实际泄漏证据），真实合成红绿：独立端点旧版会借测试全局 dummy key 进行 GET/POST，新版无显式凭据零HTTP、调用 MISSING_CREDENTIAL；显式自身 env 仅带自身 dummy key；/api/llm 凭据来源、环境地址、真实空目录、文件优先级、无明文均通过；待提交及 UI 验收 |
 | FUNC-14 | 设置中宿主 cwd/home/profile/bundles 全只读，不能管理实际工作区/实例/能力 | 区分工作区操作和诊断；Profile 能力名称、详情、有效参数、依赖、实际启停/保存/生效反馈；用真实 schema 与宿主契约，不伪造宿主切换 | 原生能力组装 sheet + 真实宿主预览/校验/原子写入/重建通过：停用 memory 后下一轮实际工具表无 memory_list，重启仍停用；独立远端 1a1c18e，真实 hostd、TS/JSDoc 和生产构建通过；Studio 像素级待验收；任意 workspace 切换尚无 supervisor 契约 |
 | FUNC-15 | 插件列表只有名称/声明/启停，缺少详情与参数配置 | 插件自己的配置契约/Schema、真实读取校验保存、明确生效范围与依赖，无参数不虚构；合成插件持久验证 | 源码确认 PluginManifest 严拒未知字段、PluginApi 无参数配置/传入契约；独立插件 schema 持久合同与合成插件实测正在推进 |
 
