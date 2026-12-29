@@ -46,12 +46,12 @@
 | FUNC-08 | 整会话可分叉，但任意历史消息分叉、真实 workspace 隔离、比较成果未形成闭环 | 从明确事件 seq 创建真实分支并保留来源，独立工作区副作用可控，对比真实结果 | 源码确认，待设计 |
 | FUNC-09 | 轨迹标注前三段中第三段失败会抛出，前两段合法结果丢失、重试三次；关闭重新打开场景未实测 | 三个合成来源，第三段故障；保存前两成功；重新打开不调用模型，重试仅第三，原始会话不变 | 真实 hostd 红绿对照：旧版第三段故障 HTTP 500；新版 200 完成/完成/失败；重启恢复调用仍 3 次，精准重试仅增第三段至 4 次，重复 POST 不增调用，原始投影不变；远端 911a01df：原生 React 组件 jsdom 实测卸载重挂、精准重试 3→4；生产构建通过；最新本机整合版已通过真实 Chromium：开始2/3，刷新重新打开仍2/3、零新调用；只重试第三后3/3，原projection完全一致，证据 trajectory-recovery-browser.png |
 
-| FUNC-16 | 联合任务重启测试主动发现：任务按设计标 interrupted，但收尾 job/end 持久化时 session 已 dispose，日志异常 | 真实宿主关闭/重启下先安全结算任务与 job 生命周期，再释放会话；可恢复状态与记录一致，不吞异常，不自动重复外部副作用 | 最新联合验收发现，专项未修 |
+| FUNC-16 | 联合任务重启测试主动发现：任务按设计标 interrupted，但收尾 job/end 持久化时 session 已 dispose，日志异常 | 真实宿主关闭/重启下先安全结算任务与 job 生命周期，再释放会话；可恢复状态与记录一致，不吞异常，不自动重复外部副作用 | 自主发现后真实红绿实测：旧关闭3 job 仅2 end且disposed；0c783db9修复后3/3唯一终态、interrupted不重跑、外部写一次、原文与权限/租约不变；112/112专项及check/build通过，待联合 |
 
 ## 原创探索与综合整合
 
 - **EXP-01 轨迹特征化相交**：最新本机隔离分支，以官方已保存标注的角色+行为标签做有序 LCS，对照另一真实会话；共同与差异显示双侧原文锚点，不额外模型调用、不宣称语义相同，未完成/空/版本不一致/过大明确限制。本机独立 52ff0e3，6/6 宿主/React/算法、TS/JSDoc/生产 build；真实 Chrome 2对/1/0未对应且额外调用0；第二提交 f7ecac77 原生宽 sheet，桌面双栏、390px单列，Esc回轨迹与焦点；Chrome真实聊天/标注及证据对照通过，5次初始分类、对照零新增；待联合。
-- **COMB-01 当前版本整合**：本机仅源码快照 314d521 为基线，独立分支 feat/studio-integrated-current checkpoint aeba479c，已包含会话管理/草稿、轨迹官方插件与恢复、日志、provider、profile及插件配置；实际生产 Studio Chromium 运行验收通过。保留用户 latest 外置 mode-router，不发布/覆盖其未公开源。UI 最新 feat/studio-ui-current 五提交 a526bd8e / 22200499 / 5efce13d / 3a7c208d / f55d8f88，独立 37/37、check/build、真实 Chrome 验收均通过；ModeInfo 真实中文选择行、首页重复 Enter 行已修，本机联合 c145b64d 已 check/build（660 模块）、91/91 定向测试通过；最终 Chromium 检查进行中。2026-12-30 00:54 Windows短暂断连，已落盘工作保持，不盲目重试或推送；恢复后逐项完成并综合验收。
+- **COMB-01 当前版本整合**：本机仅源码快照 314d521 为基线，独立分支 feat/studio-integrated-current checkpoint aeba479c，已包含会话管理/草稿、轨迹官方插件与恢复、日志、provider、profile及插件配置；实际生产 Studio Chromium 运行验收通过。保留用户 latest 外置 mode-router，不发布/覆盖其未公开源。UI 最新 feat/studio-ui-current 五提交 a526bd8e / 22200499 / 5efce13d / 3a7c208d / f55d8f88，独立 37/37、check/build、真实 Chrome 验收均通过；ModeInfo 真实中文选择行、首页重复 Enter 行已修，本机联合 c145b64d 已 check/build（660 模块）、91/91 定向测试通过；真实会话、轨迹恢复、跨context Activity、真实插件对照和模型/文件/移动等主要路径通过，继续联合关闭时序及最后复核。2026-12-30 00:54 Windows短暂断连，已落盘工作保持，不盲目重试或推送；恢复后逐项完成并综合验收。
 
 ## 验收约束
 
