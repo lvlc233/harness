@@ -49,7 +49,7 @@
 ## 原创探索与综合整合
 
 - **EXP-01 轨迹特征化相交**：最新本机隔离分支，以官方已保存标注的角色+行为标签做有序 LCS，对照另一真实会话；共同与差异显示双侧原文锚点，不额外模型调用、不宣称语义相同，未完成/空/版本不一致/过大明确限制。本机独立 52ff0e3，6/6 宿主/React/算法、TS/JSDoc/生产 build；真实 Chrome 2对/1/0未对应且额外调用0；第二提交 f7ecac77 原生宽 sheet，桌面双栏、390px单列，Esc回轨迹与焦点；Chrome真实聊天/标注及证据对照通过，5次初始分类、对照零新增；待联合。
-- **COMB-01 当前版本整合**：本机仅源码快照 314d521 为基线，独立分支 feat/studio-integrated-current checkpoint aeba479c，已包含会话管理/草稿、轨迹官方插件与恢复、日志、provider、profile及插件配置；实际生产 Studio Chromium 运行验收通过。保留用户 latest 外置 mode-router，不发布/覆盖其未公开源。UI 最新 feat/studio-ui-current 四提交 a526bd8e / 22200499 / 5efce13d / 3a7c208d，独立 37/37 及真实 Chrome 验收均通过，正联合；ModeInfo 小修进行中。2026-12-30 00:54 Windows短暂断连，已落盘工作保持，不盲目重试或推送；恢复后逐项完成并综合验收。
+- **COMB-01 当前版本整合**：本机仅源码快照 314d521 为基线，独立分支 feat/studio-integrated-current checkpoint aeba479c，已包含会话管理/草稿、轨迹官方插件与恢复、日志、provider、profile及插件配置；实际生产 Studio Chromium 运行验收通过。保留用户 latest 外置 mode-router，不发布/覆盖其未公开源。UI 最新 feat/studio-ui-current 五提交 a526bd8e / 22200499 / 5efce13d / 3a7c208d / f55d8f88，独立 37/37、check/build、真实 Chrome 验收均通过；ModeInfo 真实中文选择行、首页重复 Enter 行已修，正联合。2026-12-30 00:54 Windows短暂断连，已落盘工作保持，不盲目重试或推送；恢复后逐项完成并综合验收。
 
 ## 验收约束
 
