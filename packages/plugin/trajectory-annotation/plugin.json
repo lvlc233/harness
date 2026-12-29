@@ -1,0 +1,10 @@
+{
+  "name": "@new-harness/trajectory-annotation",
+  "version": "0.1.0",
+  "entry": "index.mjs",
+  "description": "Segment and semantically annotate the original messages in an agent trajectory.",
+  "permissions": {
+    "tools": ["trajectory_annotate"],
+    "services": []
+  }
+}
