@@ -14,7 +14,7 @@ import { PluginHost, RecordViews, RecordActions } from '../src/index.ts'
 const pluginDir = fileURLToPath(new URL('../../trajectory-annotation/', import.meta.url))
 const pluginName = '@new-harness/trajectory-annotation'
 
-test('official trajectory plugin installs, anchors exact text, annotates through LLM and fails on a coverage gap', async () => {
+test('official trajectory plugin anchors exact text, reuses a completed selection and reports invalid coverage', async () => {
   const home = await mkdtemp(join(tmpdir(), 'harness-trajectory-'))
   const ctx = new Context()
   await ctx.use(ToolRegistry)
@@ -26,7 +26,7 @@ test('official trajectory plugin installs, anchors exact text, annotates through
   try {
     const installed = await host.install(pluginDir)
     assert.equal(installed.status, 'loaded')
-    assert.deepEqual(ctx.recordViews.list(), ['trajectory-segments'])
+    assert.deepEqual(ctx.recordViews.list(), ['trajectory-annotations', 'trajectory-segments'])
     const record = ctx.records.create({ kind: 'memory' }, 'research-session' as RecordId)
     const input = 'Read the source. Then check it.\n再核对。'
     await record.append('user/message', { content: input })
@@ -59,10 +59,10 @@ test('official trajectory plugin installs, anchors exact text, annotates through
         yield { type: 'done', finishReason: 'tool-calls', usage: { inputTokens: 10, outputTokens: 2 } }
       },
     }))
-    const run = async (sessionId = record.id) => (await ctx.tools.execute([{
+    const run = async (sessionId = record.id, model = 'classifier') => (await ctx.tools.execute([{
       name: 'trajectory_annotate',
       callId: 'call-annotation',
-      arguments: JSON.stringify({ sessionId, fromSeq: 0, toSeq: 0, provider: 'test', model: 'classifier' }),
+      arguments: JSON.stringify({ sessionId, fromSeq: 0, toSeq: 0, provider: 'test', model }),
     }])).results[0]!
 
     const result = await run()
@@ -81,15 +81,23 @@ test('official trajectory plugin installs, anchors exact text, annotates through
       signal: new AbortController().signal,
     }) as typeof output
     assert.deepEqual(uiResult.sources[0].annotations, output.sources[0].annotations)
-    assert.equal(count, 2)
+    assert.equal(count, 1)
     assert.equal(JSON.stringify(record.events()), snapshot)
 
     fail = true
-    const bad = await run()
+    // 不同模型是不同标注范围身份；不能拿上一模型的结果假装重新标注。
+    const bad = await run(record.id, 'other-classifier')
     assert.equal(bad.isError, true)
-    assert.match(bad.content, /seq 0 content.*gap/)
+    assert.equal(JSON.parse(bad.content).sources[0].status, 'failed')
+    assert.match(JSON.parse(bad.content).sources[0].error, /seq 0 content.*gap/)
     assert.equal((await run('not-open' as RecordId)).isError, true)
-    assert.equal(count, 3)
+    assert.equal(count, 2)
+    const recovered = await ctx.recordViews.run('trajectory-annotations', record.events(), {
+      sessionId: record.id, args: {},
+    }) as { result: typeof output }
+    assert.equal(recovered.result.route.model, 'other-classifier')
+    assert.equal(recovered.result.sources[0].status, 'failed')
+    assert.equal(count, 2)
 
     await host.disable(pluginName)
     assert.deepEqual(ctx.recordViews.list(), [])

@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Trajectory annotation is a read-side representation of what an agent does, not a summary of its final answer. It segments original record messages, then lets a selected model assign a small, shared behavioral vocabulary to consecutive ranges of those segments. Each result retains the record event sequence, original message field, exact text and half-open offsets; the source is never rewritten. The plugin registers one read-only record view, an explicit record action, and an Agent tool.
+Trajectory annotation is a read-side representation of what an agent does, not a summary of its final answer. It segments original record messages, then lets a selected model assign a small, shared behavioral vocabulary to consecutive ranges of those segments. Each result retains the record event sequence, original message field, exact text and half-open offsets; the source is never rewritten. The plugin registers read-only segmentation and saved-result views, an explicit record action, and an Agent tool.
 
 ## Table of Contents
 
@@ -38,9 +38,9 @@ GET /api/record-views/trajectory-segments?sessionId=<id>&fromSeq=0&toSeq=25
 
 Omit the seq range to inspect all committed messages. The response includes original parts indexed within each message field. Seq bounds are inclusive.
 
-In Studio, open the target session and choose **Trace → Behavioral features (行为特征)**. Choose the inclusive event sequence range and a classification model, then start annotation. The sequence strip follows the original order; filter by label or select any segment to highlight its exact original field. Export the result as JSON. Closing the surface releases the current annotation instead of replaying it in the background. If the plugin is not enabled, the surface displays the read error and installation guidance.
+In Studio, open the target session and choose **Trace → Behavioral features (行为特征)**. Choose the inclusive event sequence range and a classification model, then start annotation. The sequence strip follows the original order; filter by label or select any segment to highlight its exact original field. Export the result as JSON. Each source is saved when its attempt completes. Failed sources retain their errors and completed segments remain available. Reopening the surface reads the saved result without calling the model; explicit retry processes only failed or unfinished sources. If the plugin is not enabled, the surface displays the read error and installation guidance.
 
-The Studio button explicitly calls `POST /api/record-actions/trajectory-annotate?sessionId=<id>` with `fromSeq`, `toSeq`, `provider` and `model`. The read-only GET never calls a model. The action supports open and saved sessions, forwards cancellation, and returns the same source-linked result without writing the record.
+The Studio button explicitly calls `POST /api/record-actions/trajectory-annotate?sessionId=<id>` with `fromSeq`, `toSeq`, `provider` and `model`. Read-only GET requests never call a model, including `GET /api/record-views/trajectory-annotations?sessionId=<id>` (the most recent matching saved result, or `result: null`). The action supports open and saved sessions, forwards cancellation, and returns the same source-linked result without writing the record.
 
 For Agent-driven analysis, resume the target session and ask its agent to invoke `trajectory_annotate` with a specific range and configured model:
 
@@ -54,14 +54,14 @@ For Agent-driven analysis, resume the target session and ask its agent to invoke
 }
 ```
 
-The result is JSON containing the session, inclusive range, requested route, label definitions, and ordered sources. Within each source, `annotations` contains `{start, end, label, text}`; offsets are UTF-16 code units into the original field, `end` exclusive. Model attempt reports accompany each source, including actual provider/model and usage when reported.
+The result is JSON containing the session, inclusive range, requested route, label definitions, and ordered sources. Within each source, `annotations` contains `{start, end, label, text}`; offsets are UTF-16 code units into the original field, `end` exclusive. Each source includes its status (`completed`, `failed`, or `pending`) and model attempt reports, including actual provider/model and usage when reported. Failed sources retain their errors and have no fabricated annotations.
 
 ## Understand the implementation
 
 - Read committed `user/message`, `assistant/message` and `tool/result` events. When available, use text/reasoning blocks instead of the redundant flattened content. Tool arguments are associated with their recorded tool name and call ID; tool results carry their original call ID and known error flag. Attachments are not read.
 - Break each nonempty source field into sentence-indexed parts using the platform segmenter. The classifier groups consecutive parts into behavioral units using one structured tool call. It returns indices rather than rewritten text, so the host constructs exact substrings.
 - The shared vocabulary is deliberately compact: request, clarify, plan, inspect, retrieve, infer, act, observe, verify, revise, report, other. Definitions are returned in the result; these are behavioral functions, not quality judgments.
-- Missing coverage, incorrect ranges, invalid labels, malformed model output, cancellation and provider failure are errors. No fabricated annotation or alternative response parser. The record is the source of truth, and neither the view nor the tool creates a second journal.
+- Missing coverage, incorrect ranges, invalid labels, malformed model output and provider failure are recorded as source failures. Cancellation stops additional calls. Completed sources are not re-run and no annotations are fabricated. Results are isolated by a fingerprint of the session, range, route, original fields and classification contract, and atomically saved under the home directory `plugin-data/trajectory-annotation`. Only derived spans and labels are stored, not duplicate message text; the displayed evidence is reconstructed from the fingerprint-matched record.
 
 ## Further Exploration
 
@@ -80,8 +80,8 @@ The model receives the fixed label definitions and one source field with indexed
 
 ## Known Limitations
 
-The Agent tool requires an open/resumed record. Studio actions and the segmentation view also support saved sessions. Both annotation paths require a configured model that supports forced tool calls. Each nonempty field is classified separately; cross-field relationships are not inferred. Boundaries cannot be inside one sentence part. Large fields are passed whole, and an over-context request fails rather than silently truncating. The selected provider receives the requested range's recorded text, reasoning and tool arguments/results when annotation is invoked explicitly. The plugin creates no annotation cache or separate persistence; Studio results can be exported; Agent tool results are recorded as usual. Attachments are not classified.
+The Agent tool requires an open/resumed record. Studio actions and the segmentation view also support saved sessions. Both annotation paths require a configured model that supports forced tool calls. Each nonempty field is classified separately; cross-field relationships are not inferred. Boundaries cannot be inside one sentence part. Large fields are passed whole, and an over-context request fails rather than silently truncating. The selected provider receives the requested range's recorded text, reasoning and tool arguments/results when annotation is invoked explicitly. Results are bound to the exact original selection and requested route; changing the range or model creates a separate annotation. Studio results can be exported; Agent tool results are recorded as usual. Attachments are not classified.
 
 ## Dev Note
 
-The plugin is a normal package artifact with `plugin.json`, an ESM entry, a single permissioned tool and scoped registrations on the `recordViews` and `recordActions` services. It imports no workspace package after installation. The contract test installs it in a fresh home, executes the record view and model call through native host services, verifies original offsets, checks invalid coverage, and disables the plugin to test cleanup.
+The plugin is a normal package artifact with `plugin.json`, an ESM entry, a single permissioned tool and scoped registrations on the `recordViews` and `recordActions` services. It imports no workspace package after installation. The contract test installs it in a fresh home, executes the record view and model call through native host services, verifies original offsets, checks invalid coverage, partial results and restart/retry call counts, and disables the plugin to test cleanup.

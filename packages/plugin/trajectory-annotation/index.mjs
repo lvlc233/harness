@@ -1,3 +1,7 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
 const LABELS = Object.freeze({
   request: 'State a goal, instruction, constraint, or acceptance criterion.',
   clarify: 'Ask for missing information or resolve ambiguity.',
@@ -126,7 +130,6 @@ function materialize(source, reply) {
       start: source.parts[first].start,
       end: source.parts[last].end,
       label,
-      text: source.parts.slice(first, next).map((part) => part.text).join(''),
     }
   })
   if (next !== source.parts.length) throw new Error('Annotation does not cover all source parts')
@@ -134,28 +137,133 @@ function materialize(source, reply) {
   return { ...anchor, annotations }
 }
 
-async function annotate(llm, projection, route, signal) {
-  const sources = []
-  for (const source of projection.sources) {
-    signal.throwIfAborted()
-    const attempts = []
-    try {
-      const reply = await llm.call({
-        route,
-        messages: [
-          { role: 'system', content: prompt },
-          { role: 'user', content: JSON.stringify(source) },
-        ],
-        tools: [annotationTool],
-        toolChoice: { name: annotationTool.name },
-      }, { signal, onAttempt: (report) => { attempts.push(report) } })
-      sources.push({ ...materialize(source, reply), attempts })
-    } catch (error) {
-      throw new Error(`Annotation failed at seq ${source.seq} ${source.field}: ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error })
-    }
+// 结果是插件的派生产物，不写原 record。指纹涵盖模型路由、选定范围、原字段与分类契约。
+const classifier = { schemaVersion: 1, prompt, tool: annotationTool }
+const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const identityOf = (sessionId, projection, route) => digest({ sessionId, projection, route, classifier })
+const directoryOf = (home, sessionId) => join(home, 'plugin-data', 'trajectory-annotation', digest(sessionId))
+const anchorOf = ({ parts, ...anchor }) => anchor
+
+// 落盘只保存分析结论和跨度，不复制消息正文；展示时从经过指纹核对的原文切片。
+function withEvidence(result, projection) {
+  return {
+    ...result,
+    sources: result.sources.map((source, index) => {
+      if (source.status !== 'completed') return source
+      const original = projection.sources[index].parts.map((part) => part.text).join('')
+      return { ...source, annotations: source.annotations.map((segment) => ({
+        ...segment, text: original.slice(segment.start, segment.end),
+      })) }
+    }),
   }
-  return { fromSeq: projection.fromSeq, toSeq: projection.toSeq, route, labels: LABELS, sources }
+}
+
+async function readSaved(path) {
+  let content
+  try {
+    content = await readFile(path, 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  }
+  const document = JSON.parse(content)
+  if (document.schemaVersion !== classifier.schemaVersion || typeof document.fingerprint !== 'string' ||
+      typeof document.sessionId !== 'string' || !Array.isArray(document.sources) ||
+      !Number.isSafeInteger(document.updatedAt)) {
+    throw new Error('Invalid persisted trajectory annotation')
+  }
+  return document
+}
+
+async function save(path, result) {
+  // 一次写入原子替换。即使请求中止或宿主退出，已经提交的来源不会消失。
+  const temporary = path + '.' + randomUUID() + '.tmp'
+  try {
+    await writeFile(temporary, JSON.stringify(result), { mode: 0o600, flag: 'wx', flush: true })
+    await rename(temporary, path)
+  } finally {
+    await rm(temporary, { force: true })
+  }
+}
+
+async function readLatest(home, sessionId, events) {
+  const directory = directoryOf(home, sessionId)
+  let files
+  try {
+    files = await readdir(directory)
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw error
+  }
+  let latest = null
+  for (const name of files) {
+    if (!/^[a-f0-9]{64}\.json$/.test(name)) continue
+    const result = await readSaved(join(directory, name))
+    if (result === undefined) continue
+    if (result.sessionId !== sessionId || name !== result.fingerprint + '.json') {
+      throw new Error('Persisted annotation identity does not match its record')
+    }
+    // 原 record 变化（例如分叉或截断）时，旧标注不再对应当前来源。
+    const head = events.at(-1)?.seq
+    if (head === undefined || result.toSeq > head) continue
+    const projection = project(events, result.fromSeq, result.toSeq)
+    if (identityOf(sessionId, projection, result.route) !== result.fingerprint) continue
+    if (latest === null || result.updatedAt > latest.updatedAt) latest = withEvidence(result, projection)
+  }
+  return latest
+}
+
+async function annotate(llm, projection, route, sessionId, home, active, signal) {
+  signal.throwIfAborted()
+  const fingerprint = identityOf(sessionId, projection, route)
+  const directory = directoryOf(home, sessionId)
+  const path = join(directory, fingerprint + '.json')
+  if (active.has(path)) throw new Error('This trajectory annotation is already running')
+  active.add(path)
+  try {
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    let result = await readSaved(path)
+    if (result !== undefined && (result.fingerprint !== fingerprint || result.sessionId !== sessionId)) {
+      throw new Error('Persisted annotation identity does not match the selected record')
+    }
+    if (result === undefined) {
+      result = {
+        schemaVersion: classifier.schemaVersion, fingerprint, sessionId,
+        fromSeq: projection.fromSeq, toSeq: projection.toSeq, route, labels: LABELS,
+        updatedAt: Date.now(),
+        sources: projection.sources.map((source) => ({ ...anchorOf(source), status: 'pending', attempts: [] })),
+      }
+      await save(path, result)
+    }
+    for (const [index, source] of projection.sources.entries()) {
+      if (result.sources[index].status === 'completed') continue
+      signal.throwIfAborted()
+      const attempts = [...result.sources[index].attempts]
+      let next
+      try {
+        const reply = await llm.call({
+          route,
+          messages: [
+            { role: 'system', content: prompt },
+            { role: 'user', content: JSON.stringify(source) },
+          ],
+          tools: [annotationTool],
+          toolChoice: { name: annotationTool.name },
+        }, { signal, onAttempt: (report) => { attempts.push(report) } })
+        next = { ...materialize(source, reply), status: 'completed', attempts }
+      } catch (error) {
+        next = { ...anchorOf(source), status: 'failed', attempts,
+          error: `Annotation failed at seq ${source.seq} ${source.field}: ${error instanceof Error ? error.message : String(error)}` }
+      }
+      result.sources[index] = next
+      result.updatedAt = Date.now()
+      await save(path, result)
+      signal.throwIfAborted()
+    }
+    return withEvidence(result, projection)
+  } finally {
+    active.delete(path)
+  }
 }
 
 function validateInput(input) {
@@ -168,24 +276,27 @@ function validateInput(input) {
   }
 }
 
-async function annotateRecord(llm, events, input, signal) {
+async function annotateRecord(llm, events, input, home, active, signal) {
   validateInput(input)
   const projection = project(events, input.fromSeq, input.toSeq)
-  const result = await annotate(llm, projection, { provider: input.provider, model: input.model }, signal)
-  return { sessionId: input.sessionId, ...result }
+  return annotate(llm, projection, { provider: input.provider, model: input.model }, input.sessionId, home, active, signal)
 }
 
 // 官方插件沿用宿主 record 读侧与 LLM 服务，不创建第二份会话历史。
-export function apply(ctx) {
+export function apply(ctx, api) {
+  const active = new Set()
   ctx.effect(() => ctx.recordViews.register('trajectory-segments', (events, request) => ({
     sessionId: request.sessionId,
     ...project(events, request.args.fromSeq, request.args.toSeq),
   })))
+  ctx.effect(() => ctx.recordViews.register('trajectory-annotations', async (events, request) => ({
+    result: await readLatest(api.home, request.sessionId, events),
+  })))
   ctx.effect(() => ctx.recordActions.register('trajectory-annotate', (events, request) =>
-    annotateRecord(ctx.llm, events, { ...request.args, sessionId: request.sessionId }, request.signal)))
+    annotateRecord(ctx.llm, events, { ...request.args, sessionId: request.sessionId }, api.home, active, request.signal)))
   ctx.tools.declare({
     name: 'trajectory_annotate',
-    description: 'On explicit request, analyze an active/resumed session seq range with the chosen configured LLM. Sends selected recorded text, reasoning and tool arguments/results to that LLM. Returns source-linked behavior labels; does not change the record.',
+    description: 'On explicit request, analyze an active/resumed session seq range with the chosen configured LLM. Sends selected recorded text, reasoning and tool arguments/results to that LLM. Returns persisted source-linked behavior labels and per-source errors; repeats only incomplete sources of the same selection and model. Does not change the record.',
     parameters: {
       type: 'object',
       properties: {
@@ -202,7 +313,8 @@ export function apply(ctx) {
       validateInput(input)
       const record = ctx.records.get(input.sessionId)
       if (record === undefined) throw new Error(`Session ${input.sessionId} is not open; resume it before annotating`)
-      return { content: JSON.stringify(await annotateRecord(ctx.llm, record.events(), input, signal)) }
+      const result = await annotateRecord(ctx.llm, record.events(), input, api.home, active, signal)
+      return { content: JSON.stringify(result), isError: result.sources.some((source) => source.status !== 'completed') }
     },
   })
 }

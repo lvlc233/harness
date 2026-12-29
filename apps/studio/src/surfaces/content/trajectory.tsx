@@ -16,7 +16,12 @@ type Part = { start: number; end: number; text: string }
 type Segment = Part & { label: string }
 type Projection = { sessionId: string; fromSeq: number; toSeq: number | null; sources: Array<Anchor & { parts: Part[] }> }
 type Attempt = { provider: string; model: string; outcome: string; usage?: { inputTokens?: number; outputTokens?: number } }
-type Annotation = { sessionId: string; fromSeq: number; toSeq: number; route: { provider: string; model: string }; labels: Record<string, string>; sources: Array<Anchor & { annotations: Segment[]; attempts: Attempt[] }> }
+type CompletedSource = Anchor & { status: 'completed'; annotations: Segment[]; attempts: Attempt[] }
+type IncompleteSource = Anchor & { status: 'pending' | 'failed'; error?: string; attempts: Attempt[] }
+type Annotation = {
+  sessionId: string; fromSeq: number; toSeq: number; route: { provider: string; model: string };
+  labels: Record<string, string>; sources: Array<CompletedSource | IncompleteSource>
+}
 
 const names: Record<string, string> = {
   request: '请求', clarify: '澄清', plan: '计划', inspect: '查看', retrieve: '检索',
@@ -26,7 +31,7 @@ const roleNames = { user: '用户', assistant: 'Agent', tool: '工具结果' }
 const identity = (source: Anchor) => `${source.seq}:${source.field}`
 const caption = (source: Anchor) => [roleNames[source.role], source.blockType === 'reasoning' ? '推理' : undefined, source.toolName].filter(Boolean).join(' · ')
 
-function SourceDetails({ source, selected }: { source: Anchor & { annotations: Segment[] }; selected: Segment }) {
+function SourceDetails({ source, selected }: { source: CompletedSource; selected: Segment }) {
   return <div className="sf-feature-evidence">
     <div className="sf-feature-evidence-head">
       <strong>{caption(source)} · #{source.seq}</strong>
@@ -45,6 +50,7 @@ function SourceDetails({ source, selected }: { source: Anchor & { annotations: S
 export function TrajectoryFeatures({ sessionId }: { sessionId: string }) {
   const path = `?sessionId=${encodeURIComponent(sessionId)}`
   const view = useAsync((signal) => request<Projection>(`/record-views/trajectory-segments${path}`, { signal }))
+  const saved = useAsync((signal) => request<{ result: Annotation | null }>(`/record-views/trajectory-annotations${path}`, { signal }))
   const models = useAsync((signal) => listHarnessModels(signal))
   const projection = view.data
   const [from, setFrom] = useState<string>()
@@ -60,6 +66,17 @@ export function TrajectoryFeatures({ sessionId }: { sessionId: string }) {
   const active = useRef<AbortController | undefined>(undefined)
   const evidence = useRef<HTMLDivElement>(null)
   useEffect(() => () => active.current?.abort(), [])
+  // 重新打开只读宿主已保存的结果，并恢复它真实的范围和模型，不默默重新发起标注。
+  useEffect(() => {
+    const result = saved.data?.result
+    if (result === undefined || result === null) return
+    setOutcome(result)
+    setFrom(String(result.fromSeq))
+    setTo(String(result.toSeq))
+    setProvider(result.route.provider)
+    setModel(result.route.model)
+    setSettingsOpen(false)
+  }, [saved.data])
   const first = from === undefined ? projection?.fromSeq : from === '' ? undefined : Number(from)
   const last = to === undefined ? projection?.toSeq : to === '' ? undefined : Number(to)
   const valid = Number.isSafeInteger(first) && Number.isSafeInteger(last) && first !== undefined && last != null
@@ -70,7 +87,11 @@ export function TrajectoryFeatures({ sessionId }: { sessionId: string }) {
   const chosenModel = model ?? (chosenProvider === route?.provider ? route.model : '')
   const providers = models.data?.providers?.filter((item) => item.configured) ?? []
   const providerModels = providers.find((item) => item.id === chosenProvider)?.models ?? []
-  const canRun = !view.loading && view.error === undefined && valid && selectedSources.length > 0
+  const sameSelection = outcome !== undefined && first === outcome.fromSeq && last === outcome.toSeq
+    && chosenProvider === outcome.route.provider && chosenModel === outcome.route.model
+  const incomplete = outcome?.sources.filter((source) => source.status !== 'completed') ?? []
+  const canRun = !running && !view.loading && view.error === undefined && !saved.loading && saved.error === undefined
+    && valid && selectedSources.length > 0 && !(sameSelection && incomplete.length === 0)
     && !models.loading && models.error === undefined && providers.some((entry) => entry.id === chosenProvider) && chosenModel.trim() !== ''
 
   async function start() {
@@ -79,7 +100,6 @@ export function TrajectoryFeatures({ sessionId }: { sessionId: string }) {
     active.current = controller
     setRunning(true)
     setProblem(undefined)
-    setOutcome(undefined)
     setFocus(undefined)
     setFilter(undefined)
     try {
@@ -91,10 +111,17 @@ export function TrajectoryFeatures({ sessionId }: { sessionId: string }) {
       })
       if (!controller.signal.aborted) {
         setOutcome(result)
+        setFrom(String(result.fromSeq))
+        setTo(String(result.toSeq))
+        setProvider(result.route.provider)
+        setModel(result.route.model)
         setSettingsOpen(false)
       }
     } catch (error) {
-      if (!controller.signal.aborted) setProblem(errorText(error))
+      if (!controller.signal.aborted) {
+        setProblem(errorText(error))
+        saved.reload()
+      }
     } finally {
       if (active.current === controller) {
         active.current = undefined
@@ -105,9 +132,11 @@ export function TrajectoryFeatures({ sessionId }: { sessionId: string }) {
 
   function cancel() {
     active.current?.abort()
-    setProblem('已取消标注请求。已发出的模型调用可能产生用量。')
+    setProblem('已取消标注请求。已完成来源保留；已发出的模型调用可能产生用量。')
+    saved.reload()
   }
-  const features = outcome?.sources.flatMap((source) => source.annotations.map((segment) => ({ source, segment }))) ?? []
+  const features = outcome?.sources.flatMap((source) => source.status === 'completed'
+    ? source.annotations.map((segment) => ({ source, segment })) : []) ?? []
   const attempts = outcome?.sources.flatMap((source) => source.attempts) ?? []
   const used = attempts.filter((attempt) => attempt.usage !== undefined)
   const counts = new Map<string, number>()
@@ -122,6 +151,8 @@ export function TrajectoryFeatures({ sessionId }: { sessionId: string }) {
     <Section title={outcome === undefined || settingsOpen ? "标注设置" : "标注信息"} actions={<Action icon="refresh" label="刷新原文范围" onClick={view.reload} disabled={running} busy={view.loading} />}>
       <p className="sf-feature-intro">把会话的原始消息按行为切分，查看 Agent 在何处计划、行动、验证和修正。标注由模型生成，点击片段即可回查原文。</p>
       {view.error === undefined ? null : <Failure message={view.error} onRetry={view.reload} retryLabel="重新读取原文" />}
+      {saved.loading ? <Loading rows={1} label="正在读取已保存的标注" /> : null}
+      {saved.error === undefined ? null : <Failure message={saved.error} onRetry={saved.reload} retryLabel="重新读取标注结果" />}
       {view.error === undefined && projection === undefined && view.loading ? <Loading rows={3} label="正在读取原始消息" /> : null}
       {view.error !== undefined && projection === undefined ? <p className="sf-note">若尚未安装，请在当前 Harness 安装并启用官方插件 <code>@new-harness/trajectory-annotation</code>，再刷新。</p> : null}
       {projection !== undefined && projection.sources.length === 0 ? <Empty icon="trace" title="还没有可标注的消息" detail="在该会话中发送一条消息，再刷新原文范围。读取本身不调用模型。" /> : null}
@@ -134,7 +165,7 @@ export function TrajectoryFeatures({ sessionId }: { sessionId: string }) {
             <label>到<input type="number" min={projection.fromSeq} max={projection.toSeq ?? undefined} value={to ?? String(projection.toSeq)} onChange={(event) => setTo(event.target.value)} disabled={running} /></label>
             <Action onClick={() => { setFrom(undefined); setTo(undefined) }} disabled={running}>全部</Action>
           </div>
-          <p className="sf-meta-text">{valid ? `${selectedSources.length} 个原文来源 · 每个来源独立调用模型` : '请输入记录中有效的事件区间。'}</p>
+          <p className="sf-meta-text">{valid ? `${selectedSources.length} 个原文来源 · 已完成的来源不会重复调用模型` : '请输入记录中有效的事件区间。'}</p>
           <div className="sf-feature-control-title"><strong>分类模型</strong><Action icon="refresh" label="刷新模型目录" onClick={models.reload} busy={models.loading} disabled={running} /></div>
           {models.error === undefined ? null : <Failure message={models.error} onRetry={models.reload} retryLabel="重新读取模型" />}
           <label className="sf-feature-field">Provider<select value={chosenProvider} disabled={running} onChange={(event) => { setProvider(event.target.value); setModel(undefined) }}>
@@ -146,11 +177,21 @@ export function TrajectoryFeatures({ sessionId }: { sessionId: string }) {
           </label>
           <p className="sf-note">开始后，选定范围的正文、推理、工具参数与结果会发送给所选模型，产生模型用量。不会修改原始会话。</p>
           <div className="sf-feature-submit">
-            <Action tone="primary" busy={running} disabled={!canRun} onClick={() => void start()}>{running ? '正在标注' : '开始标注'}</Action>
-            {running ? <Action onClick={cancel}>取消</Action> : outcome === undefined ? null : <Action onClick={() => setSettingsOpen(false)}>收起设置</Action>}
+            <Action tone="primary" busy={running} disabled={!canRun} onClick={() => void start()}>{running ? '正在标注' : sameSelection ? incomplete.length === 0 ? '标注已完成' : '重试未完成来源' : '开始标注'}</Action>
+            {running ? <Action onClick={cancel}>取消</Action> : outcome === undefined ? null : <Action onClick={() => {
+              setFrom(String(outcome.fromSeq))
+              setTo(String(outcome.toSeq))
+              setProvider(outcome.route.provider)
+              setModel(outcome.route.model)
+              setSettingsOpen(false)
+            }}>收起设置</Action>}
           </div>
         </div> : <div className="sf-feature-summary">
-          <span>{outcome.sources.length} 个原文来源 · #{outcome.fromSeq}–{outcome.toSeq}</span><Action onClick={() => setSettingsOpen(true)}>调整标注</Action>
+          <span>{outcome.sources.length - incomplete.length}/{outcome.sources.length} 个来源已完成 · #{outcome.fromSeq}–{outcome.toSeq}</span>
+          {incomplete.length > 0 ? <Action tone="primary" busy={running} disabled={!canRun} onClick={() => void start()}>重试未完成来源（{incomplete.length}）</Action> : null}
+          {running ? <Action onClick={cancel}>取消</Action> : null}
+          <Action onClick={() => setSettingsOpen(true)} disabled={running}>调整标注</Action>
+          <Action onClick={saved.reload} busy={saved.loading} disabled={running}>读取已保存结果</Action>
         </div>}
         {running ? <Loading rows={3} label="正在逐个来源进行语义标注" /> : null}
         {problem === undefined ? null : <Failure message={problem} />}
@@ -179,6 +220,12 @@ export function TrajectoryFeatures({ sessionId }: { sessionId: string }) {
       {focused === undefined ? null : <div ref={evidence}><SourceDetails source={focused.source} selected={focused.segment} /></div>}
       <div className="sf-feature-timeline">
         {outcome.sources.map((source) => {
+          if (source.status !== 'completed') {
+            return <article key={identity(source)} className="sf-feature-source">
+              <header><strong>{caption(source)}</strong><span>#{source.seq} · {source.field}</span></header>
+              {source.status === 'failed' ? <Failure message={source.error ?? '来源标注失败'} /> : <p className="sf-note">尚未标注</p>}
+            </article>
+          }
           const segments = source.annotations.filter((segment) => filter === undefined || segment.label === filter)
           if (segments.length === 0) return null
           return <article key={identity(source)} className="sf-feature-source">
