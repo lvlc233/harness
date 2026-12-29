@@ -154,7 +154,8 @@ export function useStudioCommands(): readonly StudioCommand[] {
         hint: def.group,
         icon: def.icon ?? 'expand',
         keywords: `surface open 打开 ${def.id} ${(def.keywords ?? []).join(' ')}`,
-        opensSurface: true,
+        // 面板加入 dock，不替换命令浮层；需要先关命令中心。
+        opensSurface: def.kind !== 'panel',
         run: () => {
           surfaces.open(def.id)
         },

@@ -1937,6 +1937,28 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       }
       return await registry.run(name, events, { sessionId, args })
     },
+    recordAction: async (name, sessionId, args, signal) => {
+      const open = sessionHost.get(sessionId)
+      const owner = open ?? sessionHost.active
+      const registry = (owner.ctx as unknown as {
+        recordActions?: {
+          has(action: string): boolean
+          run(action: string, events: readonly unknown[], request: { sessionId: string; args: unknown; signal: AbortSignal }): Promise<unknown>
+        }
+      }).recordActions
+      if (registry === undefined || !registry.has(name)) return undefined
+      let events: readonly unknown[]
+      if (open !== undefined) events = open.record.events()
+      else {
+        try {
+          events = await readSessionEvents(dataHome, sessionId)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+          throw error
+        }
+      }
+      return await registry.run(name, events, { sessionId, args, signal })
+    },
     searchSessions: async (query, options) => await searchSessions(dataHome, query, options),
     switchSession: async (target) => {
       const next = await sessionHost.switch(target)

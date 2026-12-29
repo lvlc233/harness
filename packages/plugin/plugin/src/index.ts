@@ -1033,3 +1033,5 @@ declare module 'cordis' {
     pluginHost: PluginHost
   }
 }
+
+export * from './record-actions.ts'

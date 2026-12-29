@@ -57,6 +57,10 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --port 4173
 
 判定失败不是发送失败：消息照常进入这一轮，回答照常流式到达，旁边一行写真实原因；不存在“重试判定”这个动作。运行中 `Enter` 仍然排队（`POST /api/session/queue`），「现在调整」或 `⌘↵`/`Ctrl ↵` 注入当前轮（`POST /api/session/steer`），停止按钮取消本轮。清空是破坏性操作：`DELETE /api/sessions` 删除当前 home 下全部已保存会话并启动一个全新会话；只在空闲时可用，且必须经过内联确认。
 
+## 轨迹与行为特征
+
+打开会话后，命令中心搜索「轨迹」。原有执行轨迹显示 turn、step 与模型/工具 span；「行为特征」展示官方 [轨迹标注插件](../../packages/plugin/trajectory-annotation/README.zh.md) 对原始消息的语义切块与分类。安装并启用插件后，选择记录事件范围与模型，显式开始标注；点击色带或片段能查看对应原文及区间，标签支持筛选，结果可导出。读取原文不调用模型；运行、取消和错误均展示真实状态。
+
 ## 表面
 
 除对话外，一切是 `SurfaceDef`：

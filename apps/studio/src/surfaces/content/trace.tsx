@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { readHarnessTrace, type HarnessTracePayload, type HarnessTraceSpan } from '@new-harness/client-ui-core/harness-runtime'
 import { clockTime, formatDurationMs } from '@new-harness/client-ui-core/format'
+import { useUIStore } from '@new-harness/client-ui-core/store'
+import { TrajectoryFeatures } from './trajectory'
 import { Icon } from '../../ui/icons'
 import type { SurfaceRenderProps } from '../../runtime/surfaces'
 import { Action, Chip, Dot, Empty, Failure, Loading, Section, SessionScopeNote, useAsync, type Tone } from './shared'
@@ -63,7 +65,14 @@ function SpanAttributes({ span }: { span: HarnessTraceSpan }) {
  * 耗时用服务端记录的 `durationMs`；未闭合 span 的耗时是参考值，不在这里重算。
  */
 export function TraceSurface(_props: SurfaceRenderProps) {
-  const state = useAsync<HarnessTracePayload>((signal) => readHarnessTrace(undefined, signal))
+  const selected = useUIStore((state) => state.activeSessionId)
+  return <SessionTrace key={selected} sessionId={selected || undefined} />
+}
+
+function SessionTrace({ sessionId }: { sessionId?: string }) {
+  const [tab, setTab] = useState<'execution' | 'features'>('execution')
+  const [visited, setVisited] = useState(false)
+  const state = useAsync<HarnessTracePayload>((signal) => readHarnessTrace(sessionId, signal))
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
 
   useEffect(() => {
@@ -89,6 +98,11 @@ export function TraceSurface(_props: SurfaceRenderProps) {
 
   return (
     <div className="sf-root">
+      <div className="sf-feature-tabs" role="group" aria-label="轨迹视图">
+        <button type="button" aria-pressed={tab === 'execution'} onClick={() => setTab('execution')}>执行轨迹</button>
+        <button type="button" aria-pressed={tab === 'features'} onClick={() => { setTab('features'); setVisited(true) }}>行为特征</button>
+      </div>
+      <div hidden={tab !== 'execution'} className="sf-root">
       <Section
         title="执行轨迹"
         hint={payload === undefined ? undefined : `${turns.length} 轮 · ${formatDurationMs(totalDuration)}`}
@@ -188,6 +202,11 @@ export function TraceSurface(_props: SurfaceRenderProps) {
       <p className="sf-footnote">
         轨迹来自服务端从落盘事件折叠出的 span 树；未闭合的 span 状态是进行中，耗时是服务端记录的参考值。
       </p>
+      </div>
+      {visited ? <div hidden={tab !== 'features'}>
+        {sessionId ?? payload?.sessionId ? <TrajectoryFeatures key={sessionId ?? payload?.sessionId} sessionId={(sessionId ?? payload?.sessionId)!} />
+          : <Empty icon="trace" title="先打开一个会话" detail="在会话中记录消息后，可以查看行为特征。" />}
+      </div> : null}
     </div>
   )
 }

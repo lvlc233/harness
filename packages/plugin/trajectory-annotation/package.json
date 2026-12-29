@@ -1,0 +1,8 @@
+{
+  "name": "@new-harness/trajectory-annotation",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Official installable trajectory annotation plugin",
+  "files": ["plugin.json", "index.mjs", "README.md", "README.zh.md"]
+}
