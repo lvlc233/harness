@@ -792,18 +792,21 @@ export async function listHarnessJobs(sessionId?: string, signal?: AbortSignal):
  * @param sessionId - 目标会话。
  * @param id - 任务 id。
  * @param offset - 起始绝对字节偏移。
+ * @param signal - 取消读取请求。
  * @returns 输出投影。
  */
 export async function readHarnessJobOutput(
   sessionId: string | undefined,
   id: string,
   offset = 0,
+  signal?: AbortSignal,
 ): Promise<HarnessJobOutput> {
   if (sessionId !== undefined) await ensureSession(sessionId)
+  signal?.throwIfAborted()
   const query = new URLSearchParams({ offset: String(offset) })
   const body = await request<Record<string, unknown>>(
     `/jobs/${encodeURIComponent(id)}/output?${query.toString()}`,
-    sessionId === undefined ? {} : { headers: { 'x-session-id': sessionId } },
+    { ...(sessionId === undefined ? {} : { headers: { 'x-session-id': sessionId } }), signal },
   )
   if (typeof body.output !== 'string' || typeof body.from !== 'number' || typeof body.nextOffset !== 'number') {
     throw new Error('本地 Harness 服务没有返回任务输出。')
@@ -1607,12 +1610,15 @@ function parseTaskRow(value: unknown): TaskRow {
 /**
  * 列出当前会话可见的持久任务：`GET /api/tasks`。
  * @param signal - 取消信号。
+ * @param sessionId - 目标会话；省略时使用宿主当前会话。
  * @returns 任务载荷；`available=false` 由 UI 显示“本 harness 没挂任务库”。
  */
-export async function listTasks(signal?: AbortSignal): Promise<TasksPayload> {
+export async function listTasks(signal?: AbortSignal, sessionId?: string): Promise<TasksPayload> {
+  if (sessionId !== undefined) await ensureSession(sessionId)
+  signal?.throwIfAborted()
   const body = await request<{ schemaVersion?: unknown; available?: unknown; tasks?: unknown }>(
     '/tasks',
-    { signal },
+    { ...(sessionId === undefined ? {} : { headers: { 'x-session-id': sessionId } }), signal },
   )
   if (body.schemaVersion !== 1 || typeof body.available !== 'boolean' || !Array.isArray(body.tasks)) {
     throw new Error('本地 Harness 服务没有返回任务列表。')
@@ -1629,28 +1635,31 @@ export async function listTasks(signal?: AbortSignal): Promise<TasksPayload> {
  * 404/409 由 {@link request} 原样抛出，调用方展示服务端消息。
  * @param action - 动作。
  * @param id - 任务 id。
+ * @param sessionId - 目标会话。
  * @returns 动作后的任务行。
  */
-async function taskAction(action: 'start' | 'retry' | 'cancel', id: string): Promise<TaskRow> {
+async function taskAction(action: 'start' | 'retry' | 'cancel', id: string, sessionId?: string): Promise<TaskRow> {
+  if (sessionId !== undefined) await ensureSession(sessionId)
   const body = await request<{ task?: unknown }>(`/tasks/${encodeURIComponent(id)}/${action}`, {
     method: 'POST',
+    ...(sessionId === undefined ? {} : { headers: { 'x-session-id': sessionId } }),
   })
   return parseTaskRow(body.task)
 }
 
 /** 启动一个 pending/failed 任务：`POST /api/tasks/<id>/start`。 */
-export async function startTask(id: string): Promise<TaskRow> {
-  return await taskAction('start', id)
+export async function startTask(id: string, sessionId?: string): Promise<TaskRow> {
+  return await taskAction('start', id, sessionId)
 }
 
 /** 重试一个已结束的任务：`POST /api/tasks/<id>/retry`。 */
-export async function retryTask(id: string): Promise<TaskRow> {
-  return await taskAction('retry', id)
+export async function retryTask(id: string, sessionId?: string): Promise<TaskRow> {
+  return await taskAction('retry', id, sessionId)
 }
 
 /** 取消一个 pending/running 任务：`POST /api/tasks/<id>/cancel`。 */
-export async function cancelTask(id: string): Promise<TaskRow> {
-  return await taskAction('cancel', id)
+export async function cancelTask(id: string, sessionId?: string): Promise<TaskRow> {
+  return await taskAction('cancel', id, sessionId)
 }
 
 /** 一个模型在会话里的用量与成本。 */

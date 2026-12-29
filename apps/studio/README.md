@@ -84,6 +84,8 @@ The Studio keeps its own appearance (`harness.studio.appearance`): paper-white b
 
 Surfaces only render what the host reports: sessions, modes, models, provider configuration, files, tasks, jobs, usage, trace, subagents, plugins and the profile rows. Model configuration is the one write surface: settings→模型 lists every provider's `configured` flag and `catalogError` verbatim (a provider that returned no models and no error says 该 provider 没有返回模型), and its 模型配置 section edits `baseURL`, `apiKey` and `apiKeyEnv` through `PUT /api/llm` into `<home>/llm.json` (POSIX mode 0600; on Windows the file has no POSIX mode — its privacy is exactly that of the `<home>` directory ACL, so a home outside the user profile may be readable by other local users). The host answers with the new snapshot; a rejected request — both `apiKey` and `apiKeyEnv`, an empty string, an unknown provider — is shown verbatim and no local state is written. Keys only ever appear as the host's mask. Operations the backend does not expose (terminal, single-session rename/delete, turn retry, free-text approval answers) have no UI; clearing every session is available through the inline confirmation. Errors show the server's own message; empty states say what is missing instead of inventing data.
 
+The task and job panel follows the selected conversation, not the host's last active conversation. Expanding a job log reads actual retained output every two seconds at its last byte offset. Collapsing a log stops reading; reopening resumes from the retained UI cursor. A terminal or unavailable output stops polling, and lost bytes and read errors are shown. Scrolling away from the end pauses automatic scrolling without pausing log reads.
+
 ## Checks
 
 ```sh

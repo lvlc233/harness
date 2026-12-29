@@ -97,7 +97,7 @@ function followsStateEnd(block: PresentBlock): boolean {
  */
 async function taskStateEnded(state: string, sessionId: string | undefined): Promise<boolean> {
   if (state === 'tasks') {
-    const [jobs, tasks] = await Promise.all([listHarnessJobs(sessionId), listTasks()])
+    const [jobs, tasks] = await Promise.all([listHarnessJobs(sessionId), listTasks(undefined, sessionId)])
     return jobs.length === 0 && tasks.tasks.length === 0
   }
   if (state === 'subagents') {

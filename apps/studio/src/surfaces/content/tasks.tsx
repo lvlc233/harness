@@ -1,4 +1,5 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useUIStore } from '@new-harness/client-ui-core/store'
 import {
   cancelTask,
   killHarnessJob,
@@ -8,7 +9,6 @@ import {
   retryTask,
   startTask,
   type HarnessJob,
-  type HarnessJobOutput,
   type TaskRow,
   type TasksPayload,
 } from '@new-harness/client-ui-core/harness-runtime'
@@ -65,7 +65,98 @@ interface OutputView {
   readonly unavailable?: boolean
   readonly reason?: string
   readonly loading: boolean
+  readonly status?: HarnessJob['status']
   readonly error?: string
+}
+
+/**
+ * 展开的日志独立读取自己的绝对字节游标；上一请求完成后再读下一次。
+ * 收起/换会话会取消未决请求，但在本会话中重新展开仍从已读位置继续。
+ */
+function JobOutput({ sessionId, jobId, open }: { sessionId?: string; jobId: string; open: boolean }) {
+  const [output, setOutput] = useState<OutputView>()
+  const [retry, setRetry] = useState(0)
+  const [follow, setFollow] = useState(true)
+  const cursor = useRef(0)
+  const log = useRef<HTMLPreElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const controller = new AbortController()
+    let timer: number | undefined
+    const read = async () => {
+      const offset = cursor.current
+      setOutput((previous) => ({ text: '', nextOffset: offset, outputBytes: 0, lostBytes: 0, ...previous,
+        loading: true, error: undefined }))
+      try {
+        const payload = await readHarnessJobOutput(sessionId, jobId, offset, controller.signal)
+        if (controller.signal.aborted) return
+        if (payload.id !== jobId || (payload.unavailable !== true &&
+            (payload.from < offset || payload.nextOffset < payload.from || payload.nextOffset > payload.outputBytes))) {
+          throw new Error('宿主返回了不匹配的作业输出或偏移。')
+        }
+        const nextOffset = payload.unavailable === true ? offset : payload.nextOffset
+        cursor.current = nextOffset
+        setOutput((previous) => ({
+          text: (previous?.text ?? '') + payload.output,
+          nextOffset,
+          outputBytes: payload.outputBytes,
+          lostBytes: (previous?.lostBytes ?? 0) + payload.lostBytes,
+          loading: false,
+          status: payload.status,
+          ...(payload.unavailable === true ? { unavailable: true } : {}),
+          ...(payload.reason === undefined ? {} : { reason: payload.reason }),
+        }))
+        // 这次输出读取自身给出结算状态与最终字节位置，不用可能过期的作业列表猜。
+        if (payload.unavailable !== true && (payload.status === 'running' || payload.status === 'stopping')) {
+          timer = window.setTimeout(() => void read(), 2000)
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return
+        setOutput((previous) => ({
+          text: '', nextOffset: offset, outputBytes: 0, lostBytes: 0, ...previous,
+          loading: false, error: errorText(error),
+        }))
+      }
+    }
+    void read()
+    return () => {
+      controller.abort()
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [sessionId, jobId, open, retry])
+
+  useEffect(() => {
+    if (open && follow && log.current !== null) log.current.scrollTop = log.current.scrollHeight
+  }, [open, follow, output?.text])
+
+  if (!open) return null
+  if (output === undefined) return <Loading rows={1} label="正在读取作业输出" />
+  return <div className="sf-output">
+    {output.unavailable === true ? (
+      <p className="sf-note" data-tone="warning">{output.reason ?? '这个作业没有可读的输出环（历史作业）。'}</p>
+    ) : null}
+    {output.error === undefined ? null : <Failure message={output.error} onRetry={() => setRetry((value) => value + 1)} />}
+    {output.lostBytes > 0 ? (
+      <p className="sf-note" data-tone="warning">输出环已经淘汰了 {formatBytes(output.lostBytes)} 未读字节；日志存在缺口。</p>
+    ) : null}
+    {output.text === '' ? (output.error === undefined && output.unavailable !== true
+      ? <p className="sf-meta-text">{output.loading ? '正在读取输出…' : '还没有输出。'}</p> : null) : (
+      <pre ref={log} className="sf-pre sf-pre-output" onScroll={(event) => {
+        const target = event.currentTarget
+        setFollow(target.scrollHeight - target.scrollTop - target.clientHeight < 8)
+      }}>{output.text}</pre>
+    )}
+    <div className="sf-output-foot">
+      <span className="sf-meta-text">{output.unavailable === true
+        ? `此前已读 ${formatBytes(output.nextOffset)}`
+        : `读到 ${formatBytes(output.nextOffset)} / 共 ${formatBytes(output.outputBytes)}`}</span>
+      {output.loading ? <span className="sf-spinner" aria-hidden="true" /> : null}
+      {output.error === undefined && output.unavailable !== true && (output.status === 'running' || output.status === 'stopping')
+        ? <span className="sf-meta-text">自动更新</span> : null}
+      {output.text === '' ? null : <Action onClick={() => setFollow((value) => !value)}>{follow ? '暂停跟随末尾' : '跟随末尾'}</Action>}
+    </div>
+  </div>
 }
 
 /**
@@ -75,6 +166,11 @@ interface OutputView {
  * 作业输出按绝对字节偏移读，历史作业读不到时显示原因，不伪造输出。
  */
 export function TasksSurface() {
+  const selected = useUIStore((state) => state.activeSessionId)
+  return <SessionTasks key={selected} sessionId={selected === '' ? undefined : selected} />
+}
+
+function SessionTasks({ sessionId }: { sessionId?: string }) {
   const [tasks, setTasks] = useState<TasksPayload>()
   const [tasksError, setTasksError] = useState<string>()
   const [tasksLoading, setTasksLoading] = useState(true)
@@ -83,12 +179,11 @@ export function TasksSurface() {
   const [jobsLoading, setJobsLoading] = useState(true)
   const [busy, setBusy] = useState<string>()
   const [rowError, setRowError] = useState<Record<string, string | undefined>>({})
-  const [outputs, setOutputs] = useState<Record<string, OutputView | undefined>>({})
   const [openJobs, setOpenJobs] = useState<ReadonlySet<string>>(() => new Set())
 
   const loadTasks = useCallback(async (): Promise<void> => {
     try {
-      const payload = await listTasks()
+      const payload = await listTasks(undefined, sessionId)
       setTasks(payload)
       setTasksError(undefined)
     } catch (error) {
@@ -96,11 +191,11 @@ export function TasksSurface() {
     } finally {
       setTasksLoading(false)
     }
-  }, [])
+  }, [sessionId])
 
   const loadJobs = useCallback(async (): Promise<void> => {
     try {
-      const rows = await listHarnessJobs()
+      const rows = await listHarnessJobs(sessionId)
       setJobs(rows)
       setJobsError(undefined)
     } catch (error) {
@@ -108,10 +203,11 @@ export function TasksSurface() {
     } finally {
       setJobsLoading(false)
     }
-  }, [])
+  }, [sessionId])
 
   const refresh = useCallback(async (): Promise<void> => {
-    await Promise.all([loadTasks(), loadJobs()])
+    await loadJobs()
+    await loadTasks()
   }, [loadTasks, loadJobs])
 
   usePoll(refresh, 2000)
@@ -125,7 +221,7 @@ export function TasksSurface() {
     setBusy(`${key}:${action}`)
     setError(key, undefined)
     try {
-      const next = action === 'start' ? await startTask(task.id) : action === 'retry' ? await retryTask(task.id) : await cancelTask(task.id)
+      const next = action === 'start' ? await startTask(task.id, sessionId) : action === 'retry' ? await retryTask(task.id, sessionId) : await cancelTask(task.id, sessionId)
       setTasks((previous) => previous === undefined
         ? previous
         : { ...previous, tasks: previous.tasks.map((row) => row.id === next.id ? next : row) })
@@ -142,7 +238,7 @@ export function TasksSurface() {
     setBusy(key)
     setError(key, undefined)
     try {
-      const result = await killHarnessJob(undefined, job.id)
+      const result = await killHarnessJob(sessionId, job.id)
       setJobs((previous) => previous?.map((row) => row.id === result.job.id ? result.job : row))
       if (result.outcome === 'already-finished') {
         setError(key, '任务已经结束，宿主没有发出停止请求。')
@@ -155,55 +251,6 @@ export function TasksSurface() {
     }
   }
 
-  const loadOutput = async (jobId: string, offset: number): Promise<void> => {
-    setOutputs((previous) => {
-      const current = previous[jobId]
-      return {
-        ...previous,
-        [jobId]: {
-          text: current?.text ?? '',
-          nextOffset: current?.nextOffset ?? 0,
-          outputBytes: current?.outputBytes ?? 0,
-          lostBytes: current?.lostBytes ?? 0,
-          ...(current?.unavailable === true ? { unavailable: true } : {}),
-          ...(current?.reason === undefined ? {} : { reason: current.reason }),
-          loading: true,
-        },
-      }
-    })
-    try {
-      const payload: HarnessJobOutput = await readHarnessJobOutput(undefined, jobId, offset)
-      setOutputs((previous) => {
-        const current = previous[jobId]
-        const base = offset === 0 ? '' : (current?.text ?? '')
-        return {
-          ...previous,
-          [jobId]: {
-            text: base + payload.output,
-            nextOffset: payload.nextOffset,
-            outputBytes: payload.outputBytes,
-            lostBytes: payload.lostBytes,
-            ...(payload.unavailable === true ? { unavailable: true } : {}),
-            ...(payload.reason === undefined ? {} : { reason: payload.reason }),
-            loading: false,
-          },
-        }
-      })
-    } catch (error) {
-      setOutputs((previous) => ({
-        ...previous,
-        [jobId]: {
-          text: previous[jobId]?.text ?? '',
-          nextOffset: previous[jobId]?.nextOffset ?? 0,
-          outputBytes: previous[jobId]?.outputBytes ?? 0,
-          lostBytes: previous[jobId]?.lostBytes ?? 0,
-          loading: false,
-          error: errorText(error),
-        },
-      }))
-    }
-  }
-
   const toggleOutput = (jobId: string): void => {
     setOpenJobs((previous) => {
       const next = new Set(previous)
@@ -211,8 +258,6 @@ export function TasksSurface() {
       else next.add(jobId)
       return next
     })
-    if (openJobs.has(jobId)) return
-    if (outputs[jobId] === undefined) void loadOutput(jobId, 0)
   }
 
   const taskRow = (task: TaskRow) => {
@@ -272,38 +317,6 @@ export function TasksSurface() {
     )
   }
 
-  const jobOutput = (job: HarnessJob) => {
-    const output = outputs[job.id]
-    if (output === undefined) return null
-    return (
-      <div className="sf-output">
-        {output.unavailable === true ? (
-          <p className="sf-note" data-tone="warning">
-            {output.reason ?? '这个作业没有可读的输出环（历史作业）。'}
-          </p>
-        ) : null}
-        {output.error === undefined ? null : <Failure message={output.error} onRetry={() => void loadOutput(job.id, 0)} />}
-        {output.lostBytes > 0 ? (
-          <p className="sf-note" data-tone="warning">输出环已经淘汰了 {formatBytes(output.lostBytes)} 旧输出。</p>
-        ) : null}
-        {output.text === '' && output.error === undefined && output.unavailable !== true ? (
-          <p className="sf-meta-text">还没有输出。</p>
-        ) : (
-          <pre className="sf-pre sf-pre-output">{output.text}</pre>
-        )}
-        <div className="sf-output-foot">
-          <span className="sf-meta-text">
-            读到 {formatBytes(output.nextOffset)} / 共 {formatBytes(output.outputBytes)}
-          </span>
-          {output.loading ? <span className="sf-spinner" aria-hidden="true" /> : null}
-          {output.nextOffset < output.outputBytes ? (
-            <Action icon="download" label="读取新输出" onClick={() => void loadOutput(job.id, output.nextOffset)} />
-          ) : null}
-        </div>
-      </div>
-    )
-  }
-
   const jobRow = (job: HarnessJob) => {
     const key = `job:${job.id}`
     const error = rowError[key]
@@ -343,7 +356,7 @@ export function TasksSurface() {
             ) : null}
           </div>
         </div>
-        {open ? jobOutput(job) : null}
+        <JobOutput sessionId={sessionId} jobId={job.id} open={open} />
         {error === undefined ? null : <p className="sf-row-error" role="alert">{error}</p>}
       </div>
     )
@@ -391,7 +404,7 @@ export function TasksSurface() {
         )}
       </Section>
 
-      <p className="sf-footnote">列表每 2 秒轮询一次；离开这个表面后停止。</p>
+      <p className="sf-footnote">列表和已展开的运行中日志每 2 秒更新；收起日志或结束作业后停止读取。</p>
     </div>
   )
 }
