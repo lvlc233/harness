@@ -202,8 +202,9 @@ test('5) 会话创建带 mode，会话列表读回 mode', async () => {
   const listed = intercept(() => ({
     body: {
       sessions: [
-        { id: 'session-1', title: '带模式', updatedAt: Date.now(), mode: 'staged' },
-        { id: 'session-2', title: '默认会话', updatedAt: Date.now() },
+        { id: 'session-1', title: '带模式', updatedAt: Date.now(), mode: 'staged', hasMessages: true },
+        { id: 'session-2', title: '默认会话', updatedAt: Date.now(), hasMessages: false },
+        { id: 'broken', updatedAt: Date.now(), error: 'record could not be read' },
       ],
     },
   }))
@@ -211,6 +212,10 @@ test('5) 会话创建带 mode，会话列表读回 mode', async () => {
     const sessions = await runtime.listHarnessSessions('workspace-1')
     assert.equal(sessions[0]?.mode, 'staged')
     assert.equal('mode' in (sessions[1] ?? {}), false)
+    assert.equal(sessions[0]?.hasMessages, true)
+    assert.equal(sessions[1]?.hasMessages, false)
+    assert.equal(sessions[2]?.loadError, 'record could not be read')
+    assert.equal('hasMessages' in (sessions[2] ?? {}), false)
   } finally {
     listed.restore()
   }

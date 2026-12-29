@@ -33,10 +33,13 @@ export function SessionRail() {
   const rows = sessions
     .filter((session) => session.projectId === activeProjectId)
     // 宿主每次启动都会建一个初始空会话；空会话不是历史，只有当前这一条或
-    // 正在跑的那条值得出现，否则重启几次就多出一排「新会话」。
+    // 正在跑的那条值得出现。摘要尚未加载消息，不能把 messages=[] 当成空会话。
+    // 旧宿主未返回 hasMessages 时宁可显示这条记录，也不藏起用户的历史。
     .filter((session) => (
       session.id === activeSessionId
       || session.messages.length > 0
+      || session.hasMessages !== false
+      || session.loadError !== undefined
       || session.status === 'running'
       || session.status === 'waiting'
     ))
@@ -57,6 +60,15 @@ export function SessionRail() {
         >
           <Icon name="plus" size={14} />
           <span>新会话</span>
+        </button>
+        <button
+          type="button"
+          className="icon-button quiet"
+          title="搜索全部会话"
+          aria-label="搜索全部会话"
+          onClick={() => surfaces.open('sessions')}
+        >
+          <Icon name="search" size={15} />
         </button>
         <button
           type="button"
@@ -89,7 +101,7 @@ export function SessionRail() {
                     className="session-rail-running"
                     data-waiting={session.status === 'waiting' ? 'true' : undefined}
                     role="status"
-                    aria-label="运行中"
+                    aria-label={session.status === 'waiting' ? '等待你处理' : '运行中'}
                   />
                 ) : null}
                 <span className="session-rail-time">{timeAgo(session.updatedAt)}</span>

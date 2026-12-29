@@ -20,10 +20,11 @@ export async function switchToMode(
     return
   }
   const pin = options.pin === true
+  const sessionId = state.activeSessionId
   // 显式钉住这次请求的会话：宿主的模式端点按 x-session-id 找会话，不看 active。
   const body = await request<{ mode?: unknown }>('/session/mode', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-session-id': state.activeSessionId },
+    headers: { 'content-type': 'application/json', 'x-session-id': sessionId },
     body: JSON.stringify({ mode, pin }),
   })
   if (typeof body.mode !== 'string' || body.mode === '') {
@@ -32,7 +33,7 @@ export async function switchToMode(
   const applied = body.mode
   useUIStore.setState((current) => ({
     sessions: current.sessions.map((session) =>
-      session.id === current.activeSessionId ? { ...session, mode: applied } : session,
+      session.id === sessionId ? { ...session, mode: applied } : session,
     ),
   }))
 }

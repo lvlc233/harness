@@ -609,6 +609,9 @@ export const useUIStore = create<UIState>()((set, get) => {
     }))
   }
 
+  // 最新一次会话选择的版本，用来拒绝迟到的历史读取。
+  let selectionRequest = 0
+
   /**
    * 把一条会话设为当前打开的会话（选中、切项目）。
    * @param session - 目标会话。
@@ -640,8 +643,9 @@ export const useUIStore = create<UIState>()((set, get) => {
    * 不把视图带到空页；用户还能再点一次（成功会清掉 `loadError`）。
    * @param session - 要打开的会话（store 里已存在的行）。
    * @param activate - 读成功后是否把视图切到这条会话。
+   * @param selection - 发起时的选择版本。
    */
-  const loadSessionHistory = async (session: Session, activate: boolean): Promise<void> => {
+  const loadSessionHistory = async (session: Session, activate: boolean, selection = selectionRequest): Promise<void> => {
     try {
       const detail = await readHarnessSession(session.id)
       const row = get().sessions.find((entry) => entry.id === session.id) ?? session
@@ -650,7 +654,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       delete base.loadError
       const loaded = await loadRunChain({ ...base, runChain: detail.runIds })
       if (loaded !== null) applyLoadedChain(loaded.session, loaded.activities)
-      if (!activate) return
+      if (!activate || selection !== selectionRequest) return
       const current = get().sessions.find((entry) => entry.id === session.id)
       if (current !== undefined) activateSession(current)
     } catch (error) {
@@ -744,7 +748,8 @@ export const useUIStore = create<UIState>()((set, get) => {
     }))
   }
 
-  const finalizeRun = async (sessionId: string, runId: string) => {    const session = get().sessions.find((entry) => entry.id === sessionId)
+  const finalizeRun = async (sessionId: string, runId: string) => {
+    const session = get().sessions.find((entry) => entry.id === sessionId)
     if (!session) return
     let record: RunView | undefined
     try {
@@ -752,19 +757,32 @@ export const useUIStore = create<UIState>()((set, get) => {
     } catch {
       record = undefined
     }
-    const refreshed = await loadRunChain(session)
-    if (refreshed) applyLoadedChain(refreshed.session, refreshed.activities)
-    if (!record) return
-    const status = sessionStatusOf(record.status)
-    updateSession(sessionId, (entry) => ({
-      ...entry,
-      status,
-      runStartedAt: status === 'running' ? entry.runStartedAt : undefined,
-      lastEvent: lastEventOf(record.status),
-    }))
-    // token 统计来自运行链（history 轮次带 usage）；这里不再覆盖成单轮数值。
+    // 同一个 HTTP chat 会被宿主继续排空 queue。只有最终 record/history 知道
+    // 这次请求究竟执行了几轮；不能拿客户端最初创建的 runChain 覆盖服务端历史。
+    let detail: SessionSummary & { runIds: string[] } | undefined
     try {
-      const detail = await readHarnessSession(sessionId)
+      detail = await readHarnessSession(sessionId)
+    } catch {
+      // 网络或宿主暂不可用时保留已收到的流式快照，下次打开时重读。
+    }
+    const current = get().sessions.find((entry) => entry.id === sessionId)
+    if (current === undefined || current.runId !== runId) return
+    const refreshed = await loadRunChain({
+      ...current,
+      ...(detail !== undefined && detail.runIds.length > 0 ? { runChain: detail.runIds } : {}),
+    })
+    if (refreshed) {
+      applyLoadedChain(refreshed.session, refreshed.activities)
+    } else if (record !== undefined) {
+      const status = sessionStatusOf(record.status)
+      updateSession(sessionId, (entry) => ({
+        ...entry,
+        status,
+        runStartedAt: status === 'running' ? entry.runStartedAt : undefined,
+        lastEvent: lastEventOf(record.status),
+      }))
+    }
+    if (detail !== undefined) {
       updateSession(sessionId, (entry) => ({
         ...entry,
         title: detail.title || entry.title,
@@ -772,8 +790,6 @@ export const useUIStore = create<UIState>()((set, get) => {
         archived: detail.archived,
         updatedAt: Math.max(entry.updatedAt, detail.updatedAt),
       }))
-    } catch {
-      // The local title stays; the next connect refreshes it from the service.
     }
   }
 
@@ -1145,8 +1161,10 @@ export const useUIStore = create<UIState>()((set, get) => {
             pinned: summary.pinned,
             archived: summary.archived,
             // `/api/sessions` 不报告运行状态：这里是“没有在运行”，不是猜出来的。
-            status: 'idle',
+            status: summary.loadError === undefined ? 'idle' : 'error',
             messages: [],
+            ...(summary.hasMessages === undefined ? {} : { hasMessages: summary.hasMessages }),
+            ...(summary.loadError === undefined ? {} : { loadError: summary.loadError }),
             changes: [],
             model: summary.selection?.model ?? fallbackModel?.id ?? '',
             ...(summary.selection?.provider === undefined ? {} : { provider: summary.selection.provider }),
@@ -1208,6 +1226,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     setPreference: (key, value) =>
       set((state) => ({ preferences: { ...state.preferences, [key]: value } })),
     setActiveProject: (projectId) => {
+      selectionRequest += 1
       if (get().activeProjectId !== projectId) {
         // 换工作区先清掉旧快照，避免把上一个项目的文件树当成新的。
         set({ activeProjectId: projectId, files: [], filesLoaded: false, filesTruncated: false, filesError: undefined })
@@ -1230,6 +1249,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       resetDraftSettings()
     },
     setActiveSession: (sessionId) => {
+      selectionRequest += 1
       if (!sessionId) {
         set({ activeSessionId: '', paletteOpen: false })
         resetDraftSettings()
@@ -1287,6 +1307,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       })),
 
     createSession: (projectId, mode) => {
+      selectionRequest += 1
       const state = get()
       const targetProject = projectId ?? state.activeProjectId
       const project = state.projects.find((entry) => entry.id === targetProject)
@@ -1489,10 +1510,10 @@ export const useUIStore = create<UIState>()((set, get) => {
       const raw = (text ?? state.composerDraft).trim()
       const attachments = state.composerAttachments
       const mentions = state.composerMentions
-      if (!raw && attachments.length === 0) return
-      const body =
-        raw ||
-        `请查看附件：${attachments.map((attachment) => attachment.name).join('、')}。`
+      if (!raw && attachments.length === 0 && mentions.length === 0) return
+      const body = raw || (attachments.length > 0
+        ? `请查看附件：${attachments.map((attachment) => attachment.name).join('、')}。`
+        : '请查看引用文件。')
       const prompt =
         mentions.length > 0
           ? `${body}\n[引用文件] ${mentions.map((mention) => mention.path).join('、')}`
@@ -1582,6 +1603,7 @@ export const useUIStore = create<UIState>()((set, get) => {
               pinned: detail.pinned,
               archived: false,
               status: 'running',
+              hasMessages: true,
               messages: [userItem],
               changes: [],
               model: draftModel,
@@ -1635,6 +1657,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         ...entry,
         title: entry.messages.length === 0 ? deriveTitle(prompt) : entry.title,
         messages: baseMessages,
+        hasMessages: true,
         status: 'running',
         runStartedAt: Date.now(),
         lastEvent: '正在分析请求',

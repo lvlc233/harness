@@ -302,6 +302,8 @@ export interface SessionSummary {
   readonly parent?: string
   /** 第一条 user 消息的单行预览；没有或读不出时省略。 */
   readonly preview?: string
+  /** 是否有过用户/Agent 消息；空启动会话为 false，读取失败时省略。 */
+  readonly hasMessages?: boolean
   /**
    * 读取或校验失败的原因。
    *
@@ -348,10 +350,12 @@ export async function listSessions(home: string): Promise<readonly SessionSummar
     const info = await stat(file)
     let meta: SessionMeta | undefined
     let preview: string | undefined
+    let hasMessages: boolean | undefined
     let error: string | undefined
     try {
       const loaded = await readSession(file)
       meta = loaded.header.session ?? {}
+      hasMessages = loaded.events.some((event) => event.type === 'user/message' || event.type === 'assistant/message')
       const first = loaded.events.find((event) => event.type === 'user/message')
       if (first !== undefined) {
         const content = (first.data as { content?: unknown }).content
@@ -370,6 +374,7 @@ export async function listSessions(home: string): Promise<readonly SessionSummar
       ...(meta?.parent === undefined ? {} : { parent: meta.parent }),
       ...(error === undefined ? {} : { error }),
       ...(preview === undefined ? {} : { preview }),
+      ...(hasMessages === undefined ? {} : { hasMessages }),
     })
   }
   return Object.freeze(summaries.sort((left, right) => right.updatedAt - left.updatedAt))

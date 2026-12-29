@@ -1094,6 +1094,10 @@ export type SessionSummary = {
   selection?: SessionModelSelection
   /** 会话创建/恢复时选择的模式 id；`/api/sessions` 不报告时省略。 */
   mode?: string
+  /** 宿主确认记录已有消息；旧宿主省略。 */
+  hasMessages?: boolean
+  /** 宿主读取记录失败的真实原因。 */
+  loadError?: string
 }
 
 export type SessionDetail = SessionSummary & { runIds: string[] }
@@ -1102,6 +1106,8 @@ type RawSession = {
   id?: unknown
   title?: unknown
   preview?: unknown
+  hasMessages?: unknown
+  error?: unknown
   updatedAt?: unknown
   provider?: unknown
   model?: unknown
@@ -1154,6 +1160,8 @@ export async function listHarnessSessions(
       pinned: false,
       ...selectionFieldsOf(session),
       ...(typeof session.mode === 'string' && session.mode !== '' ? { mode: session.mode } : {}),
+      ...(typeof session.hasMessages === 'boolean' ? { hasMessages: session.hasMessages } : {}),
+      ...(typeof session.error === 'string' && session.error !== '' ? { loadError: session.error } : {}),
       // `/api/sessions` 不报告运行状态。这里的 active 不能拿“当前会话”顶替：
       // store 把它当作“正在运行”，标错会禁掉该会话的发送。
       active: false,

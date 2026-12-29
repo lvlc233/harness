@@ -92,3 +92,5 @@ npm run build --workspace @new-harness/studio
 ```
 
 The visual contract is verified in the browser against a real host; `packages/client-ui/core`'s runtime contract tests and the plugin-host contract tests cover the shared pieces.
+
+While a turn is running, the composer exposes both existing actions directly: queue the next turn and steer the current one. An acknowledged request only clears the same unedited draft, not a later draft. The rail distinguishes an empty host-created record from an unloaded saved conversation using the host summary.

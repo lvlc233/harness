@@ -349,6 +349,8 @@ export interface Session {
   pinned: boolean
   status: SessionStatus
   messages: ChatItem[]
+  /** 摘要的持久消息事实；不同于尚未加载的 messages 数组。 */
+  hasMessages?: boolean
   plan?: Plan
   changes: FileChange[]
   model: string

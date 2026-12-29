@@ -130,6 +130,11 @@ test('5) listSessions 按时间倒序并带首条用户消息预览', async () =
   assert.deepEqual(sessions.map((session) => session.id), ['newer', 'older'])
   assert.equal(sessions[0]?.preview, 'newer question with newline')
   assert.equal(sessions[1]?.preview, 'older question')
+  assert.equal(sessions[0]?.hasMessages, true)
+  assert.equal(sessions[1]?.hasMessages, true)
+  await persistence.open('empty')
+  await persistence.flush()
+  assert.equal((await listSessions(home)).find((session) => session.id === 'empty')?.hasMessages, false)
   await ctx.fiber.dispose()
 })
 test('6) setTitle 写进会话 header，列表使用该标题', async () => {

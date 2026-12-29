@@ -3,6 +3,7 @@ import hljs, { languageDefs } from '@new-harness/client-ui-core/highlight'
 import { fileLanguage, languageLabel } from '@new-harness/client-ui-core/format'
 import { readHarnessDirectory, readHarnessFile } from '@new-harness/client-ui-core/harness-runtime'
 import { Icon } from '../../ui/icons'
+import { useUIStore } from '@new-harness/client-ui-core/store'
 import type { SurfaceRenderProps } from '../../runtime/surfaces'
 import { Action, Chip, Empty, Failure, Loading, ReadOnly, errorText, useCopy } from './shared'
 
@@ -92,6 +93,11 @@ export function FilesSurface({ params }: SurfaceRenderProps) {
   const [view, setView] = useState<'tree' | 'preview'>(initialPath === undefined ? 'tree' : 'preview')
   const controllerRef = useRef<AbortController | undefined>(undefined)
   const { copied, copy } = useCopy()
+  const canReference = useUIStore((state) => {
+    const active = state.sessions.find((entry) => entry.id === state.activeSessionId)
+    return state.service.status === 'connected' && active?.status !== 'running' && active?.status !== 'waiting'
+  })
+  const fileRequest = useRef(0)
 
   const loadDir = useCallback(async (path: string): Promise<void> => {
     const controller = controllerRef.current
@@ -113,13 +119,14 @@ export function FilesSurface({ params }: SurfaceRenderProps) {
   const loadFile = useCallback(async (path: string): Promise<void> => {
     const controller = controllerRef.current
     if (controller === undefined || controller.signal.aborted) return
+    const requestId = ++fileRequest.current
     setFile({ path, status: 'loading' })
     try {
       const content = await readHarnessFile('local', path, controller.signal)
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || requestId !== fileRequest.current) return
       setFile({ path, status: 'ready', text: content.text })
     } catch (error) {
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || requestId !== fileRequest.current) return
       setFile({ path, status: 'error', error: errorText(error) })
     }
   }, [])
@@ -331,6 +338,12 @@ export function FilesSurface({ params }: SurfaceRenderProps) {
                 <span className="sf-meta-text">{lines.length} 行</span>
                 <span className="sf-meta-text">{file.text?.length ?? 0} 字符</span>
                 <ReadOnly />
+                <Action icon="file" label="引用到消息" disabled={!canReference} title="引用路径，不复制或上传文件内容" onClick={() => {
+                  const store = useUIStore.getState()
+                  store.addMention({ id: `workspace:${file.path}`, label: file.path.split(/[\\/]/).pop() ?? file.path, path: file.path, kind: 'file' })
+                  window.dispatchEvent(new CustomEvent('studio:focus-composer'))
+                  store.pushToast('文件路径已加入输入框', 'success')
+                }}>引用到消息</Action>
                 {highlighted === undefined && (file.text?.length ?? 0) > HIGHLIGHT_LIMIT ? (
                   <span className="sf-meta-text">文件较大，已关闭语法高亮</span>
                 ) : null}

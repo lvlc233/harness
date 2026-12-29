@@ -113,6 +113,8 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const connected = useUIStore((state) => state.service.status === 'connected')
   const draft = useUIStore((state) => state.composerDraft)
   const attachments = useUIStore((state) => state.composerAttachments)
+  const mentions = useUIStore((state) => state.composerMentions)
+  const removeMention = useUIStore((state) => state.removeMention)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const hasSession = useUIStore((state) => state.sessions.some((entry) => entry.id === state.activeSessionId))
   const status = useUIStore(
@@ -138,6 +140,8 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   )
 
   const [uploads, setUploads] = useState<readonly Uploading[]>([])
+  const [runningAction, setRunningAction] = useState<'queue' | 'steer'>()
+  const runningActionRef = useRef(false)
   const [dragging, setDragging] = useState(false)
   const [composing, setComposing] = useState(false)
   const [modeNotice, setModeNotice] = useState<{ title: string; detail?: string }>()
@@ -168,7 +172,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   // 附件入口不随方式出现或消失：能不能把材料递进来是人这一侧的事，谁去读它是
   // 判定与方式的事。运行中只能排队文本，所以那时按钮禁用并写明原因。
   const canAttach = connected && !running && !waiting
-  const canSend = draft.trim() !== '' || attachments.length > 0
+  const canSend = draft.trim() !== '' || attachments.length > 0 || mentions.length > 0
 
   // `/` 只在开头触发，且只在还没写完命令名时：`价格/成本` 这类中间斜杠不是命令，
   // 空格之后是在写参数，菜单让位给正文。
@@ -349,41 +353,35 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     }
   }, [addAttachment, pushToast])
 
-  const queueCurrent = useCallback(() => {
+  const sendDuringRun = useCallback((action: 'queue' | 'steer') => {
     const text = draft.trim()
-    if (text === '') {
-      pushToast('排队需要一段文字', 'info')
-      return
-    }
-    const hadAttachments = attachments.length > 0
-    void queueHarnessMessage(activeSessionId, text).then(
+    if (text === '' || runningActionRef.current) return
+    runningActionRef.current = true
+    setRunningAction(action)
+    const hadAttachments = attachments.length > 0 || mentions.length > 0
+    const mutate = action === 'queue' ? queueHarnessMessage : steerHarnessMessage
+    void mutate(activeSessionId, text).then(
       () => {
-        setComposerDraft('')
-        if (hadAttachments) pushToast('排队只发送文本，附件留在输入框', 'info')
-        void queue.refresh()
+        // 请求期间可以继续写或切会话，不删除后来写入的草稿。
+        const current = useUIStore.getState()
+        if (current.activeSessionId === activeSessionId && current.composerDraft === draft) {
+          setComposerDraft('')
+        }
+        pushToast(action === 'queue' ? '已排到下一轮' : '已注入当前轮，下一步请求会看到它', 'success')
+        if (hadAttachments) pushToast('只发送文本，附件留在输入框', 'info')
+        if (action === 'queue') void queue.refresh()
       },
       (failure: unknown) => {
-        pushToast(`排队失败：${failure instanceof Error ? failure.message : String(failure)}`, 'error')
+        pushToast(`${action === 'queue' ? '排队' : '调整当前轮'}失败：${failure instanceof Error ? failure.message : String(failure)}`, 'error')
       },
-    )
-  }, [draft, attachments.length, activeSessionId, setComposerDraft, pushToast, queue])
+    ).finally(() => {
+      runningActionRef.current = false
+      setRunningAction(undefined)
+    })
+  }, [draft, attachments.length, mentions.length, activeSessionId, setComposerDraft, pushToast, queue])
 
-  const steerCurrent = useCallback(() => {
-    const text = draft.trim()
-    if (text === '') return
-    void steerHarnessMessage(activeSessionId, text).then(
-      () => {
-        setComposerDraft('')
-        pushToast('已注入当前轮，下一步请求会看到它', 'success')
-      },
-      (failure: unknown) => {
-        pushToast(
-          `注入失败：${failure instanceof Error ? failure.message : String(failure)}；可以改用 Enter 排队`,
-          'error',
-        )
-      },
-    )
-  }, [draft, activeSessionId, setComposerDraft, pushToast])
+  const queueCurrent = useCallback(() => sendDuringRun('queue'), [sendDuringRun])
+  const steerCurrent = useCallback(() => sendDuringRun('steer'), [sendDuringRun])
 
   /**
    * 送出一条消息。
@@ -410,14 +408,14 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     }
     if (draft.trim() === '') {
       // 只有附件：没有文字可送，附件照原样发出去。
-      if (attachments.length > 0) {
+      if (attachments.length > 0 || mentions.length > 0) {
         sendMessage()
         onSend?.()
       }
       return
     }
     void sendDraft()
-  }, [awaitingApproval, uploads.length, running, waiting, draft, attachments.length, queueCurrent, sendMessage, onSend, sendDraft])
+  }, [awaitingApproval, uploads.length, running, waiting, draft, attachments.length, mentions.length, queueCurrent, sendMessage, onSend, sendDraft])
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // 输入法正在组合时按键属于候选词，既不是发送也不是菜单导航。
@@ -588,7 +586,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
           }}
         />
 
-        {attachments.length > 0 || uploads.length > 0 ? (
+        {attachments.length > 0 || mentions.length > 0 || uploads.length > 0 ? (
           <div className="composer-attachments">
             {attachments.map((attachment) => (
               <span className="composer-attachment" key={attachment.id}>
@@ -612,6 +610,16 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
                   aria-label={`移除 ${attachment.name}`}
                   title="移除"
                 >
+                  <Icon name="close" size={11} />
+                </button>
+              </span>
+            ))}
+            {mentions.map((mention) => (
+              <span className="composer-attachment" key={mention.id} title={mention.path}>
+                <Icon name="file" size={13} />
+                <span className="composer-attachment-name">{mention.label}</span>
+                <span className="composer-attachment-size">引用路径</span>
+                <button type="button" className="chip-remove" onClick={() => removeMention(mention.id)} aria-label={`移除引用 ${mention.label}`}>
                   <Icon name="close" size={11} />
                 </button>
               </span>
@@ -675,6 +683,16 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
           </div>
           <div className="composer-actions">
             {docked ? null : <span className="composer-enter-hint">Enter 发送</span>}
+            {running ? (
+              <>
+                <button type="button" className="composer-attach-entry" onClick={queueCurrent} disabled={draft.trim() === '' || runningAction !== undefined} title="Enter：当前轮结束后执行">
+                  {runningAction === 'queue' ? '排队中…' : '下一轮'}
+                </button>
+                <button type="button" className="composer-attach-entry" onClick={steerCurrent} disabled={draft.trim() === '' || runningAction !== undefined} title={`${modKey('↵')}：立即调整当前轮`}>
+                  {runningAction === 'steer' ? '调整中…' : '现在调整'}
+                </button>
+              </>
+            ) : null}
             {running || waiting ? (
               <button
                 type="button"
