@@ -68,6 +68,8 @@ export function normalizeSessionBudget(value: unknown): SessionBudget {
 export interface SessionMeta {
   /** 显示标题。 */
   readonly title?: string
+  /** 是否在会话目录中置顶，与 pinnedMode 无关。 */
+  readonly pinned?: boolean
   /** 创建时间（epoch 毫秒）。 */
   readonly createdAt?: number
   /** 会话当前使用的 provider；创建时写入，切换模型选择时更新。 */

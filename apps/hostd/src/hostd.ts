@@ -25,6 +25,7 @@ import { assertModeCapabilities } from '@new-harness/loop'
 import { mountAction } from '@new-harness/action'
 import type { ActionHost } from '@new-harness/action'
 import { resolveHarnessHome, sessionFile } from '@new-harness/home-paths'
+import { deleteSavedSession, updateSavedSessionMeta } from '@new-harness/session-persistence-jsonl'
 import { DEFAULT_PROFILE_NAME, loadBundles, loadProfile, profileDataHome, profileOverrides, resolveComposeRows, watchProfile } from '@new-harness/profile'
 import type { ResolvedProfile } from '@new-harness/profile'
 import { SelfModifyTool } from '@new-harness/tool-self-modify'
@@ -1999,30 +2000,43 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       if (meta.pinnedMode !== undefined) return undefined
       return await judgeModeIntent(harness, dataHome, message, context)
     },
-    clearSessions: async () => {
-      // 先建好新的空会话，再释放旧 host 与删除旧记录；新会话不在待删列表里。
+    deleteSessions: async (ids) => {
       const rows = await listSessions(dataHome)
-      const fresh = await build({})
-      const previous = sessionHost
-      sessionHost = new SessionHost({ initial: fresh, create: async (target) => build(target) })
-      try {
-        await previous.dispose()
-      } catch {
-        // 旧 host 释放失败不阻止清理；文件仍在，下一次启动还能恢复。
+      const targets = ids
+      const selected = new Set(targets)
+      const known = new Set(rows.map((row) => row.id))
+      const deleted: string[] = []
+      const failures: { id: string; error: string }[] = []
+      // 保留未选中的运行时。若 active 被选中，先切到保留会话；全部删除才建空会话。
+      if (sessionHost.sessionId !== undefined && selected.has(sessionHost.sessionId)) {
+        const survivor = rows.find((row) => !selected.has(row.id) && row.error === undefined)
+        await sessionHost.switch(survivor === undefined ? undefined : { sessionId: survivor.id })
       }
-      let removed = 0
-      for (const row of rows) {
-        if (row.id === fresh.sessionId) continue
-        // record 被删掉，它上面的 conversation 激活必须跟着结算（retire 事件）。
-        await capabilityDaemon.retireRecord(row.id, 'record-deleted')
+      for (const id of targets) {
+        if (!known.has(id)) {
+          failures.push({ id, error: 'session not found' })
+          continue
+        }
         try {
-          await unlink(join(dataHome, 'sessions', `${row.id}.jsonl`))
-          removed += 1
+          await sessionHost.close(id)
+          await deleteSavedSession(dataHome, id)
+          deleted.push(id)
+          await capabilityDaemon.retireRecord(id, 'record-deleted')
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          failures.push({ id, error: error instanceof Error ? error.message : String(error) })
         }
       }
-      return { removed, sessionId: fresh.sessionId }
+      return { deleted, failures, sessionId: sessionHost.active.sessionId }
+    },
+    updateSessionMetadata: async (id, patch) => {
+      const open = sessionHost.get(id)
+      if (open !== undefined) await open.ctx.sessionPersistence.updateMeta(id, patch)
+      else await updateSavedSessionMeta(dataHome, id, patch)
+      const meta = await readSessionMeta(dataHome, id)
+      return {
+        ...(meta.title === undefined ? {} : { title: meta.title }),
+        ...(meta.pinned === undefined ? {} : { pinned: meta.pinned }),
+      }
     },
     forkSession: async (input) => {
       const forked = await forkSession(dataHome, input.sessionId, {

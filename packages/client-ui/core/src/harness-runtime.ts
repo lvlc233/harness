@@ -1105,6 +1105,7 @@ export type SessionDetail = SessionSummary & { runIds: string[] }
 type RawSession = {
   id?: unknown
   title?: unknown
+  pinned?: unknown
   preview?: unknown
   hasMessages?: unknown
   error?: unknown
@@ -1157,7 +1158,7 @@ export async function listHarnessSessions(
       title,
       updatedAt: session.updatedAt,
       archived: false,
-      pinned: false,
+      pinned: session.pinned === true,
       ...selectionFieldsOf(session),
       ...(typeof session.mode === 'string' && session.mode !== '' ? { mode: session.mode } : {}),
       ...(typeof session.hasMessages === 'boolean' ? { hasMessages: session.hasMessages } : {}),
@@ -2293,15 +2294,44 @@ export async function resumeRun(
   throw new Error('当前后端未接入：续跑运行。')
 }
 
-/** 重命名/固定会话当前后端未接入。 */
-export async function updateHarnessSession(
-  _id: string,
-  _patch: { title?: string; pinned?: boolean },
-): Promise<SessionDetail> {
-  throw new Error('当前后端未接入：修改会话。')
+/**
+ * 修改会话标题或置顶；服务端返回已持久化的字段。
+ * @param id - 会话 id。
+ * @param patch - 会话目录元数据。
+ * @returns 保存结果。
+ */
+export async function updateHarnessSession(id: string, patch: { title?: string; pinned?: boolean }): Promise<{ title?: string; pinned?: boolean }> {
+  const body = await request<{ title?: unknown; pinned?: unknown }>('/sessions/metadata', {
+    method: 'PATCH', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id, ...patch }),
+  })
+  if (patch.title !== undefined && body.title !== patch.title) throw new Error('宿主未确认标题更新')
+  if (patch.pinned !== undefined && body.pinned !== patch.pinned) throw new Error('宿主未确认置顶更新')
+  return { ...(typeof body.title === 'string' ? { title: body.title } : {}), ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}) }
 }
 
-/** 删除会话当前后端未接入。 */
-export async function deleteHarnessSession(_id: string): Promise<SessionDetail> {
-  throw new Error('当前后端未接入：删除会话。')
+/** 删除操作的逐项实际结果。 */
+export interface SessionDeletionResult {
+  readonly deleted: string[]
+  readonly failures: { id: string; error: string }[]
+  readonly sessionId: string
+}
+
+/**
+ * 删除确切的会话集合，调用前必须由用户确认。
+ * @param ids - 选中的会话 id。
+ * @returns 实际删除与失败的集合。
+ */
+export async function deleteHarnessSessions(ids: readonly string[]): Promise<SessionDeletionResult> {
+  const body = await request<SessionDeletionResult>('/sessions', {
+    method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids }),
+  })
+  if (!Array.isArray(body.deleted) || !Array.isArray(body.failures) || typeof body.sessionId !== 'string'
+    || body.deleted.some((id) => !ids.includes(id))
+    || body.failures.some((entry) => !ids.includes(entry.id) || typeof entry.error !== 'string')
+    || ids.some((id) => !body.deleted.includes(id) && !body.failures.some((entry) => entry.id === id))) {
+    throw new Error('宿主返回了无法验证的删除结果，请刷新会话目录确认')
+  }
+  currentSessionId = body.sessionId
+  return body
 }

@@ -120,14 +120,12 @@ export function useStudioCommands(): readonly StudioCommand[] {
     list.push({
       key: 'action:clear-sessions',
       group: '操作',
-      label: '清空全部会话',
-      hint: '需要确认',
+      label: '管理和删除会话',
+      hint: '会话管理',
       icon: 'trash',
       keywords: 'clear delete remove 清空 删除 全部 会话',
-      run: () => {
-        // 破坏性动作只发确认请求：输入区出确认条，确认后才真的删。
-        window.dispatchEvent(new CustomEvent('studio:clear-sessions'))
-      },
+      opensSurface: true,
+      run: () => surfaces.open('sessions'),
     })
 
     const current = sessions.find((session) => session.id === activeSessionId)

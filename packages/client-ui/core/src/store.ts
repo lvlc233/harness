@@ -28,7 +28,8 @@ import {
   bindHarnessWorkspace,
   cancelRun,
   createHarnessSession,
-  deleteHarnessSession,
+  deleteHarnessSessions,
+  type SessionDeletionResult,
   forkRun,
   killHarnessJob,
   listHarnessJobs,
@@ -188,9 +189,9 @@ interface UIState {
   addMention: (mention: Mention) => void
   removeMention: (id: string) => void
   createSession: (projectId?: string, mode?: string) => void
-  deleteSession: (sessionId: string) => void
-  renameSession: (sessionId: string, title: string) => void
-  togglePin: (sessionId: string) => void
+  deleteSessions: (ids: readonly string[]) => Promise<SessionDeletionResult>
+  renameSession: (sessionId: string, title: string) => Promise<void>
+  togglePin: (sessionId: string) => Promise<void>
   forkSession: (sessionId: string, prompt: string) => void
   forkAtMessage: (sessionId: string, itemId: string, prompt: string) => void
   exportSession: (sessionId: string) => void
@@ -1323,52 +1324,28 @@ export const useUIStore = create<UIState>()((set, get) => {
       resetDraftSettings()
       if (mode !== undefined && mode !== '') set({ draftMode: mode })
     },
-    deleteSession: (sessionId) => {
-      if (!get().sessions.some((session) => session.id === sessionId)) return
-      void deleteHarnessSession(sessionId).then(
-        () => {
-          removeSessionLocally(sessionId)
-          get().pushToast('会话已删除', 'info')
-        },
-        (error: unknown) => {
-          get().pushToast(
-            `无法删除会话：${error instanceof Error ? error.message : String(error)}`,
-            'error',
-          )
-        },
-      )
-    },
-    renameSession: (sessionId, title) => {
-      const clean = title.trim()
-      const session = get().sessions.find((entry) => entry.id === sessionId)
-      if (!clean || !session) return
-      patchSession(sessionId, { title: clean })
-      void updateHarnessSession(sessionId, { title: clean }).catch((error: unknown) => {
-        patchSession(sessionId, { title: session.title })
-        get().pushToast(
-          `无法重命名会话：${error instanceof Error ? error.message : String(error)}`,
-          'error',
-        )
-      })
-    },
-    togglePin: (sessionId) => {
-      const session = get().sessions.find((entry) => entry.id === sessionId)
-      if (!session) return
-      const pinned = !session.pinned
+    deleteSessions: async (ids) => {
+      const result = await deleteHarnessSessions(ids)
+      const deleted = new Set(result.deleted)
+      selectionRequest += 1
       set((state) => ({
-        sessions: state.sessions.map((entry) => (entry.id === sessionId ? { ...entry, pinned } : entry)),
+        sessions: state.sessions.filter((session) => !deleted.has(session.id)),
+        activeSessionId: deleted.has(state.activeSessionId) ? '' : state.activeSessionId,
+        activityBySession: Object.fromEntries(Object.entries(state.activityBySession).filter(([id]) => !deleted.has(id))),
       }))
-      void updateHarnessSession(sessionId, { pinned }).catch((error: unknown) => {
-        set((state) => ({
-          sessions: state.sessions.map((entry) =>
-            entry.id === sessionId ? { ...entry, pinned: session.pinned } : entry,
-          ),
-        }))
-        get().pushToast(
-          `无法固定会话：${error instanceof Error ? error.message : String(error)}`,
-          'error',
-        )
-      })
+      return result
+    },
+    renameSession: async (sessionId, title) => {
+      const clean = title.trim()
+      if (!clean) throw new Error('标题不能为空')
+      const saved = await updateHarnessSession(sessionId, { title: clean })
+      patchSession(sessionId, { title: saved.title! })
+    },
+    togglePin: async (sessionId) => {
+      const session = get().sessions.find((entry) => entry.id === sessionId)
+      if (!session) throw new Error('会话不存在')
+      const saved = await updateHarnessSession(sessionId, { pinned: !session.pinned })
+      patchSession(sessionId, { pinned: saved.pinned! })
     },
     forkSession: (sessionId, prompt) => {
       const session = get().sessions.find((entry) => entry.id === sessionId)

@@ -1050,6 +1050,7 @@ export interface ModeRouteResult {
   readonly listSessions?: () => Promise<readonly {
     id: string
     title?: string
+    pinned?: boolean
     updatedAt: number
     provider?: string
     model?: string
@@ -1131,12 +1132,17 @@ export interface ModeRouteResult {
     context?: string,
   ) => Promise<ModeRouteResult | undefined>
   /**
-   * 清空全部已保存会话；提供时启用 `DELETE /api/sessions`。
-   *
-   * 调用方保证当前没有在跑的一轮。实现负责释放旧 harness、删除会话文件并
-   * 启动一个全新的空会话；返回删除数量与新会话 id。
+   * 删除显式选择的会话；报告逐项结果。
+   * API 独占写入期间执行；宿主释放运行时及写租约。
    */
-  readonly clearSessions?: () => Promise<{ removed: number; sessionId: string }>
+  readonly deleteSessions?: (ids: readonly string[]) => Promise<{
+    deleted: readonly string[]
+    failures: readonly { id: string; error: string }[]
+    sessionId: string
+  }>
+  /** 修改会话目录的标题、置顶，结果以持久化记录为准。 */
+  readonly updateSessionMetadata?: (id: string, patch: { title?: string; pinned?: boolean }) =>
+    Promise<{ title?: string; pinned?: boolean }>
   /**
    * 列出 Agent 模式；提供时启用 `GET /api/modes`。
    *
@@ -1372,6 +1378,9 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
   const maxBodyBytes = options.maxBodyBytes ?? 1024 * 1024
   const authorize = options.authorize ?? (() => true)
   const busySessions = new Set<string>()
+  // 删除排斥所有其他写请求，包含还在解析正文或模型路由判定的请求。
+  let deletingSessions = false
+  let writesInFlight = 0
   // 会话级串行队列：busy 检查 + busy 置位 / 模式切换 / 路由判定必须原子。
   // 没有这把锁时两个请求都能先看到“空闲”再各自动作（TOCTOU），dispose 正在跑的轮。
   const sessionQueues = new Map<string, Promise<unknown>>()
@@ -1835,6 +1844,8 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
 
   return {
     async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+      let ownsDelete = false
+      let ownsWrite = false
       try {
         // loopback 部署的 Host allowlist 先拦：DNS rebinding 的请求 Origin 与 Host
         // 是同一个外来域名，同源比对拦不住，只有 Host 名本身能区分。
@@ -1854,6 +1865,21 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           return
         }
         const url = new URL(request.url ?? '/', 'http://localhost')
+        if (deletingSessions) {
+          json(response, 409, { error: 'session deletion in progress; retry after it finishes' })
+          return
+        }
+        if (request.method === 'DELETE' && url.pathname === '/api/sessions') {
+          if (busySessions.size > 0 || writesInFlight > 0 || sessionQueues.size > 0) {
+            json(response, 409, { error: 'session activity is in progress; wait or stop it before deleting sessions' })
+            return
+          }
+          deletingSessions = true
+          ownsDelete = true
+        } else if (isStateChangingMethod(request.method)) {
+          writesInFlight += 1
+          ownsWrite = true
+        }
         if (request.method === 'GET' && url.pathname === '/api/session') {
           const harness = harnessForRequest(request, url)
           if (harness === undefined) {
@@ -2649,17 +2675,45 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           json(response, 200, { sessions: await options.listSessions() })
           return
         }
-        if (request.method === 'DELETE' && url.pathname === '/api/sessions' && options.clearSessions !== undefined) {
-          // 清空是破坏性操作：有正在跑的一轮时拒绝，避免删掉正在写的记录。
-          if (busySessions.has(getHarness().sessionId)) {
-            json(response, 409, { error: 'agent is busy; stop the current turn before clearing sessions' })
+        if (request.method === 'DELETE' && url.pathname === '/api/sessions' && options.deleteSessions !== undefined) {
+          let ids: string[]
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { ids?: unknown }
+            if (!Array.isArray(parsed.ids) || parsed.ids.length === 0 || parsed.ids.some(
+              (id) => typeof id !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(id) || id.includes('..'),
+            ) || new Set(parsed.ids).size !== parsed.ids.length) {
+              throw new Error('ids must be a non-empty array of unique session ids')
+            }
+            ids = parsed.ids
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
             return
           }
+          const result = await options.deleteSessions(ids)
+          json(response, 200, { ...result, removed: result.deleted.length })
+          return
+        }
+        if (request.method === 'PATCH' && url.pathname === '/api/sessions/metadata' && options.updateSessionMetadata !== undefined) {
+          let input: { id: string; title?: string; pinned?: boolean }
           try {
-            json(response, 200, await options.clearSessions())
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { id?: unknown; title?: unknown; pinned?: unknown }
+            if (typeof parsed.id !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(parsed.id) || parsed.id.includes('..')
+              || (parsed.title !== undefined && (typeof parsed.title !== 'string' || parsed.title.trim() === ''))
+              || (parsed.pinned !== undefined && typeof parsed.pinned !== 'boolean')
+              || (parsed.title === undefined && parsed.pinned === undefined)) throw new Error('invalid session metadata')
+            input = { id: parsed.id, ...(typeof parsed.title === 'string' ? { title: parsed.title.trim() } : {}), ...(typeof parsed.pinned === 'boolean' ? { pinned: parsed.pinned } : {}) }
           } catch (error) {
-            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
           }
+          const { id, ...patch } = input
+          await withSessionLock(id, async () => {
+            if (busySessions.has(id)) {
+              json(response, 409, { error: 'session is running' })
+              return
+            }
+            json(response, 200, await options.updateSessionMetadata!(id, patch))
+          })
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/modes' && options.listModes !== undefined) {
@@ -2994,6 +3048,9 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         } else {
           response.end()
         }
+      } finally {
+        if (ownsDelete) deletingSessions = false
+        if (ownsWrite) writesInFlight -= 1
       }
     },
   }

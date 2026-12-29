@@ -287,6 +287,8 @@ export interface SessionSummary {
   readonly updatedAt: number
   /** 显式标题。 */
   readonly title?: string
+  /** 用户是否置顶该会话。 */
+  readonly pinned?: boolean
   /**
    * 会话当前的模型选择：provider / 模型 / 可选的推理力度。
    *
@@ -368,6 +370,7 @@ export async function listSessions(home: string): Promise<readonly SessionSummar
       id,
       updatedAt: info.mtimeMs,
       ...(meta?.title === undefined ? {} : { title: meta.title }),
+      ...(meta?.pinned === undefined ? {} : { pinned: meta.pinned }),
       ...(meta?.provider === undefined ? {} : { provider: meta.provider }),
       ...(meta?.model === undefined ? {} : { model: meta.model }),
       ...(meta?.reasoningEffort === undefined ? {} : { reasoningEffort: meta.reasoningEffort }),
@@ -576,6 +579,39 @@ async function releaseLease(lease: string): Promise<void> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
     throw new Error(`session writer lease release failed: ${lease}`, { cause: error })
+  }
+}
+
+/**
+ * 删除已经关闭的记录；持有租约时其他进程不能重新打开它。
+ * @param home - harness home。
+ * @param sessionId - 会话 id。
+ */
+export async function deleteSavedSession(home: string, sessionId: string): Promise<void> {
+  const file = sessionFile(home, assertSessionId(sessionId))
+  const lease = leasePathOf(file)
+  await acquireLease(sessionId, home, lease)
+  try {
+    await unlink(file)
+  } finally {
+    await releaseLease(lease)
+  }
+}
+
+/**
+ * 更新未打开会话的头，使用与会话运行时相同的写租约。
+ * @param home - harness home。
+ * @param sessionId - 会话 id。
+ * @param meta - 要合并的元数据。
+ */
+export async function updateSavedSessionMeta(home: string, sessionId: string, meta: Partial<SessionMeta>): Promise<void> {
+  const file = sessionFile(home, assertSessionId(sessionId))
+  const lease = leasePathOf(file)
+  await acquireLease(sessionId, home, lease)
+  try {
+    await rewriteHeader(file, meta)
+  } finally {
+    await releaseLease(lease)
   }
 }
 

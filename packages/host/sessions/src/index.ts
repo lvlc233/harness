@@ -216,6 +216,18 @@ export class SessionHost {
     return next
   }
 
+  /**
+   * 释放指定会话的运行时与写租约，不删除保存记录。
+   * @param sessionId - 非 active 的会话 id。
+   */
+  async close(sessionId: string): Promise<void> {
+    if (this.activeId === sessionId) throw new Error('cannot close active session')
+    const harness = this.sessions.get(sessionId)
+    if (harness === undefined) return
+    this.sessions.delete(sessionId)
+    await harness.dispose()
+  }
+
   /** 释放全部已打开的 harness。 */
   async dispose(): Promise<void> {
     const harnesses = [...this.sessions.values()]

@@ -14,7 +14,6 @@ import { useUIStore } from '@new-harness/client-ui-core/store'
 import { filterCommands, useStudioCommands } from '../runtime/commands'
 import { Icon } from '../ui/icons'
 import { ImageThumb } from './AttachmentView'
-import { ClearConfirmRow } from './ClearConfirmRow'
 import { ModelPicker } from './ModelPicker'
 import { ServiceNotice } from './ServiceNotice'
 import { SlashMenu, type SlashMenuItem } from './SlashMenu'
@@ -145,7 +144,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const [dragging, setDragging] = useState(false)
   const [composing, setComposing] = useState(false)
   const [modeNotice, setModeNotice] = useState<{ title: string; detail?: string }>()
-  const [clearPending, setClearPending] = useState(false)
   // `/` 菜单：模板命令来自宿主，界面动作来自命令清单；两者在同一个列表里选。
   const [slashTemplates, setSlashTemplates] = useState<readonly HarnessSlashCommand[]>()
   const [slashTemplatesError, setSlashTemplatesError] = useState<string>()
@@ -159,13 +157,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const fileInputRef = useRef<HTMLInputElement>(null)
   /** 待落的光标位置：模板命令插进草稿后要把插入点放到末尾。 */
   const caretRef = useRef<number | undefined>(undefined)
-
-  // 清空全部会话是人的入口：命令中心发起，输入区出确认条；确认前不删任何东西。
-  useEffect(() => {
-    const onRequestClear = () => setClearPending(true)
-    window.addEventListener('studio:clear-sessions', onRequestClear)
-    return () => window.removeEventListener('studio:clear-sessions', onRequestClear)
-  }, [])
 
   const running = status === 'running'
   const waiting = status === 'waiting'
@@ -497,15 +488,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   return (
     <div className="composer-shell" data-variant={variant}>
       {docked ? <ServiceNotice variant="strip" /> : null}
-
-      {clearPending ? (
-        <ClearConfirmRow
-          onKeep={() => {
-            setClearPending(false)
-            textareaRef.current?.focus({ preventScroll: true })
-          }}
-        />
-      ) : null}
 
       {modeNotice === undefined ? null : (
         <div className="capability-notice" data-tone="trial" role="status">

@@ -36,6 +36,7 @@ interface Row {
   readonly status?: SessionStatus
   readonly loadError?: string
   readonly current: boolean
+  readonly pinned: boolean
 }
 
 const MATCH_LABEL: Record<SearchMatch['type'], string> = {
@@ -94,6 +95,10 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
   const [listLoading, setListLoading] = useState(true)
   const [reloadToken, setReloadToken] = useState(0)
   const [query, setQuery] = useState('')
+  const [managing, setManaging] = useState(false)
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
+  const [confirm, setConfirm] = useState<readonly string[]>()
+  const [renaming, setRenaming] = useState<{ id: string; title: string }>()
   const [busy, setBusy] = useState<string>()
   const [notice, setNotice] = useState<{ tone: 'info' | 'warning' | 'error'; text: string }>()
 
@@ -172,6 +177,7 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
           status: session.status,
           ...(session.loadError === undefined ? {} : { loadError: session.loadError }),
           current: session.id === activeSessionId,
+          pinned: session.pinned,
         }))
         .filter((row) => needle === '' || row.title.toLowerCase().includes(needle) || row.id.toLowerCase().includes(needle))
     }
@@ -185,6 +191,7 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
           ...(local === undefined ? {} : { status: local.status }),
           ...(local?.loadError === undefined ? {} : { loadError: local.loadError }),
           current: summary.id === activeSessionId,
+          pinned: summary.pinned,
         }
       })
       .filter((row) => needle === '' || row.title.toLowerCase().includes(needle) || row.id.toLowerCase().includes(needle))
@@ -236,6 +243,49 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
     }
   }
 
+  const allIds = summaries?.map((row) => row.id) ?? []
+  const anyRunning = sessions.some((row) => row.status === 'running' || row.status === 'waiting')
+  const requestDelete = (ids: readonly string[]) => {
+    if (ids.length === 0 || anyRunning || busy !== undefined) return
+    setNotice(undefined)
+    setConfirm([...ids])
+  }
+  const performDelete = async () => {
+    if (confirm === undefined || busy !== undefined || anyRunning) return
+    setBusy('delete')
+    try {
+      const result = await useUIStore.getState().deleteSessions(confirm)
+      const deleted = new Set(result.deleted)
+      setSummaries((previous) => previous?.filter((row) => !deleted.has(row.id)))
+      setSelected((previous) => new Set([...previous].filter((id) => !deleted.has(id))))
+      setSearch({ status: 'idle', results: [] })
+      setConfirm(undefined)
+      setNotice({
+        tone: result.failures.length > 0 ? 'error' : 'info',
+        text: `已删除 ${result.deleted.length} 个会话。${result.failures.length === 0 ? '' : ' 未完成：' + result.failures.map((item) => item.id + '：' + item.error).join('；')}`,
+      })
+      setReloadToken((value) => value + 1)
+    } catch (error) {
+      setNotice({ tone: 'error', text: `删除请求失败：${errorText(error)}。刷新目录确认实际结果后再试。` })
+    } finally {
+      setBusy(undefined)
+    }
+  }
+  const changeMetadata = async (row: Row, title?: string) => {
+    setBusy('metadata:' + row.id)
+    setNotice(undefined)
+    try {
+      if (title !== undefined) await useUIStore.getState().renameSession(row.id, title)
+      else await useUIStore.getState().togglePin(row.id)
+      setRenaming(undefined)
+      setReloadToken((value) => value + 1)
+    } catch (error) {
+      setNotice({ tone: 'error', text: errorText(error) })
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
   const statusChip = (row: Row) => {
     if (row.loadError !== undefined) return <Chip tone="danger" title={row.loadError}>打不开</Chip>
     if (row.status === 'running') return <Chip tone="accent">运行中</Chip>
@@ -246,9 +296,25 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
 
   const rowList = (list: readonly Row[]) => (
     <div className="sf-card">
-      {list.map((row) => (
+      {[...list].sort((a, b) => Number(b.pinned) - Number(a.pinned)).map((row) => (
         <div className="sf-row" key={row.id} data-current={row.current}>
-          <button type="button" className="sf-row-hit" onClick={() => openSession(row.id)}>
+          {managing ? <input type="checkbox" aria-label={`选择 ${row.title}（${row.id}）`} checked={selected.has(row.id)}
+            disabled={busy !== undefined || confirm !== undefined}
+            onChange={(event) => setSelected((previous) => {
+              const next = new Set(previous)
+              if (event.target.checked) next.add(row.id)
+              else next.delete(row.id)
+              return next
+            })} /> : null}
+          <button type="button" className="sf-row-hit" disabled={busy !== undefined || confirm !== undefined} onClick={() => {
+            if (!managing) openSession(row.id)
+            else setSelected((previous) => {
+              const next = new Set(previous)
+              if (next.has(row.id)) next.delete(row.id)
+              else next.add(row.id)
+              return next
+            })
+          }}>
             <span className="sf-row-body">
               <span className="sf-row-title">{row.title === '' ? '未命名会话' : row.title}</span>
               <span className="sf-row-meta">
@@ -260,13 +326,18 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
           </button>
           <div className="sf-row-actions">
             {row.current ? <span className="sf-current" title="当前会话">当前</span> : null}
-            <Action
+            {row.pinned ? <Chip>置顶</Chip> : null}
+            {managing ? <>
+              <Action disabled={busy !== undefined || confirm !== undefined} label={`重命名 ${row.title}`} onClick={() => setRenaming({ id: row.id, title: row.title })}>改名</Action>
+              <Action disabled={busy !== undefined || confirm !== undefined} onClick={() => void changeMetadata(row)}>{row.pinned ? '取消置顶' : '置顶'}</Action>
+              <Action disabled={anyRunning || busy !== undefined || confirm !== undefined} tone="danger" label={`删除 ${row.title}`} onClick={() => requestDelete([row.id])}>删除</Action>
+            </> : <Action
               icon="branch"
               label={`分叉 ${row.title === '' ? row.id : row.title}`}
               title="整会话分叉（到最后一轮结束处）"
               busy={busy === `fork:${row.id}`}
               onClick={() => void forkSession(row)}
-            />
+            />}
           </div>
         </div>
       ))}
@@ -297,8 +368,38 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
 
       <div className="sf-create">
         <span className="sf-note">第一句话会决定怎么开始。</span>
-        <Action tone="primary" icon="plus" onClick={createSession}>新建会话</Action>
+        <Action tone="primary" icon="plus" disabled={busy !== undefined || confirm !== undefined} onClick={createSession}>新建会话</Action>
+        <Action disabled={busy !== undefined || confirm !== undefined} onClick={() => {
+          setManaging(!managing)
+          setSelected(new Set())
+          setRenaming(undefined)
+        }}>{managing ? '完成管理' : '管理会话'}</Action>
       </div>
+      {!managing ? null : <div className="sf-card sf-form" style={{ padding: 12 }}>
+        <div className="sf-toolbar" role="group" aria-label="批量管理">
+          <Action disabled={rows.length === 0 || confirm !== undefined || busy !== undefined} onClick={() => setSelected((previous) => new Set([...previous, ...rows.map((row) => row.id)]))}>选择筛选结果</Action>
+          <Action disabled={confirm !== undefined || busy !== undefined} onClick={() => setSelected(new Set())}>取消选择</Action>
+          <span className="sf-meta-text" aria-live="polite">已选 {selected.size} 个</span>
+          <Action tone="danger" disabled={selected.size === 0 || anyRunning || busy !== undefined || confirm !== undefined} onClick={() => requestDelete([...selected])}>删除所选</Action>
+          <Action tone="danger" disabled={allIds.length === 0 || listLoading || listError !== undefined || anyRunning || busy !== undefined || confirm !== undefined} onClick={() => requestDelete(allIds)}>清空全部（{allIds.length}）</Action>
+        </div>
+        {anyRunning ? <p className="sf-note" data-tone="warning">执行中的会话结束或停止后才能删除。</p> : null}
+        {confirm === undefined ? null : <div role="group" aria-label="删除会话确认">
+          <p className="sf-note" data-tone="warning">将永久删除以下 {confirm.length} 个会话，不可恢复：</p>
+          <ul>{confirm.map((id) => <li key={id}>{summaries?.find((row) => row.id === id)?.title ?? id}</li>)}</ul>
+          <Action disabled={busy !== undefined} onClick={() => setConfirm(undefined)}>保留会话</Action>
+          <Action tone="danger" busy={busy === 'delete'} disabled={anyRunning || busy !== undefined} onClick={() => void performDelete()}>确认删除 {confirm.length} 个会话</Action>
+        </div>}
+        {renaming === undefined ? null : <form onSubmit={(event) => {
+          event.preventDefault()
+          const row = rows.find((item) => item.id === renaming.id)
+          if (row !== undefined) void changeMetadata(row, renaming.title)
+        }}>
+          <label className="sf-field"><span>会话名称</span><input className="sf-input" autoFocus value={renaming.title} onChange={(event) => setRenaming({ ...renaming, title: event.target.value })} /></label>
+          <button type="submit" className="sf-action" disabled={!renaming.title.trim() || busy !== undefined}>保存</button>
+          <Action disabled={busy !== undefined} onClick={() => setRenaming(undefined)}>取消</Action>
+        </form>}
+      </div>}
 
       {notice === undefined ? null : (
         <p className="sf-note" data-tone={notice.tone} role="status">{notice.text}</p>
