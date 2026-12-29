@@ -57,7 +57,7 @@ export const contentSurfaceDefs: readonly SurfaceDef[] = [
     kind: 'panel',
     group: '查看',
     icon: 'trace',
-    keywords: ['轨迹', '耗时', 'span', 'trace', 'turn', 'step', 'tool'],
+    keywords: ['轨迹', '行为特征', '语义标注', '耗时', 'span', 'trace', 'turn', 'step', 'tool'],
     component: TraceSurface,
   },
   {

@@ -9,7 +9,7 @@ import ToolRegistry from '@new-harness/tools'
 import RecordStore from '@new-harness/record'
 import type { RecordId } from '@new-harness/record'
 import LlmRegistry from '@new-harness/llm'
-import { PluginHost, RecordViews } from '../src/index.ts'
+import { PluginHost, RecordViews, RecordActions } from '../src/index.ts'
 
 const pluginDir = fileURLToPath(new URL('../../trajectory-annotation/', import.meta.url))
 const pluginName = '@new-harness/trajectory-annotation'
@@ -21,6 +21,7 @@ test('official trajectory plugin installs, anchors exact text, annotates through
   await ctx.use(RecordStore)
   await ctx.use(LlmRegistry)
   new RecordViews(ctx)
+  new RecordActions(ctx)
   const host = new PluginHost(ctx, { home })
   try {
     const installed = await host.install(pluginDir)
@@ -75,15 +76,24 @@ test('official trajectory plugin installs, anchors exact text, annotates through
     assert.equal(count, 1)
     assert.equal(JSON.stringify(record.events()), snapshot)
 
+    const uiResult = await ctx.recordActions.run('trajectory-annotate', record.events(), {
+      sessionId: record.id, args: { fromSeq: 0, toSeq: 0, provider: 'test', model: 'classifier' },
+      signal: new AbortController().signal,
+    }) as typeof output
+    assert.deepEqual(uiResult.sources[0].annotations, output.sources[0].annotations)
+    assert.equal(count, 2)
+    assert.equal(JSON.stringify(record.events()), snapshot)
+
     fail = true
     const bad = await run()
     assert.equal(bad.isError, true)
     assert.match(bad.content, /seq 0 content.*gap/)
     assert.equal((await run('not-open' as RecordId)).isError, true)
-    assert.equal(count, 2)
+    assert.equal(count, 3)
 
     await host.disable(pluginName)
     assert.deepEqual(ctx.recordViews.list(), [])
+    assert.equal(ctx.recordActions.has('trajectory-annotate'), false)
     assert.ok(!ctx.tools.schemas().some((schema) => schema.name === 'trajectory_annotate'))
   } finally {
     await host.dispose()
@@ -98,6 +108,7 @@ test('segmentation preserves original block and tool-call anchors without duplic
   await ctx.use(ToolRegistry)
   await ctx.use(RecordStore)
   new RecordViews(ctx)
+  new RecordActions(ctx)
   const host = new PluginHost(ctx, { home })
   try {
     assert.equal((await host.install(pluginDir)).status, 'loaded')

@@ -1085,6 +1085,8 @@ export interface ModeRouteResult {
     sessionId: string,
     args: Readonly<Record<string, string>>,
   ) => Promise<unknown | undefined>
+  /** 显式调用插件登记的 record 动作；读取视图不执行动作。 */
+  readonly recordAction?: (name: string, sessionId: string, args: unknown, signal: AbortSignal) => Promise<unknown | undefined>
   /** 新建/切换会话；提供时启用 `POST /api/session`。 */
   readonly switchSession?: (target: { sessionId?: string; mode?: string }) => Promise<{ sessionId: string }>
   /**
@@ -2612,6 +2614,34 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             json(response, 200, result)
           } catch (error) {
             json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'POST' && url.pathname.startsWith('/api/record-actions/') && options.recordAction !== undefined) {
+          let name: string
+          let args: unknown
+          const sessionId = url.searchParams.get('sessionId')
+          try {
+            name = decodeURIComponent(url.pathname.slice('/api/record-actions/'.length))
+            if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) throw new Error('Invalid record action name')
+            if (sessionId === null || sessionId.trim() === '') throw new Error('sessionId is required')
+            args = JSON.parse(await bodyOf(request, maxBodyBytes))
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          const controller = new AbortController()
+          const onClose = () => controller.abort()
+          response.once('close', onClose)
+          try {
+            const result = await options.recordAction(name, sessionId, args, controller.signal)
+            if (controller.signal.aborted) return
+            if (result === undefined) json(response, 404, { error: `record action "${name}" or session "${sessionId}" not found` })
+            else json(response, 200, result)
+          } catch (error) {
+            if (!controller.signal.aborted) json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          } finally {
+            response.off('close', onClose)
           }
           return
         }

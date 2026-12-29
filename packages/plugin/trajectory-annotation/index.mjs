@@ -168,12 +168,21 @@ function validateInput(input) {
   }
 }
 
+async function annotateRecord(llm, events, input, signal) {
+  validateInput(input)
+  const projection = project(events, input.fromSeq, input.toSeq)
+  const result = await annotate(llm, projection, { provider: input.provider, model: input.model }, signal)
+  return { sessionId: input.sessionId, ...result }
+}
+
 // 官方插件沿用宿主 record 读侧与 LLM 服务，不创建第二份会话历史。
 export function apply(ctx) {
   ctx.effect(() => ctx.recordViews.register('trajectory-segments', (events, request) => ({
     sessionId: request.sessionId,
     ...project(events, request.args.fromSeq, request.args.toSeq),
   })))
+  ctx.effect(() => ctx.recordActions.register('trajectory-annotate', (events, request) =>
+    annotateRecord(ctx.llm, events, { ...request.args, sessionId: request.sessionId }, request.signal)))
   ctx.tools.declare({
     name: 'trajectory_annotate',
     description: 'On explicit request, analyze an active/resumed session seq range with the chosen configured LLM. Sends selected recorded text, reasoning and tool arguments/results to that LLM. Returns source-linked behavior labels; does not change the record.',
@@ -193,9 +202,7 @@ export function apply(ctx) {
       validateInput(input)
       const record = ctx.records.get(input.sessionId)
       if (record === undefined) throw new Error(`Session ${input.sessionId} is not open; resume it before annotating`)
-      const projection = project(record.events(), input.fromSeq, input.toSeq)
-      const result = await annotate(ctx.llm, projection, { provider: input.provider, model: input.model }, signal)
-      return { content: JSON.stringify({ sessionId: input.sessionId, ...result }) }
+      return { content: JSON.stringify(await annotateRecord(ctx.llm, record.events(), input, signal)) }
     },
   })
 }

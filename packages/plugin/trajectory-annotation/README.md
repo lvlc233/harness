@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Trajectory annotation is a read-side representation of what an agent does, not a summary of its final answer. It segments original record messages, then lets a selected model assign a small, shared behavioral vocabulary to consecutive ranges of those segments. Each result retains the record event sequence, original message field, exact text and half-open offsets; the source is never rewritten. The plugin registers one record view and one explicitly invoked tool.
+Trajectory annotation is a read-side representation of what an agent does, not a summary of its final answer. It segments original record messages, then lets a selected model assign a small, shared behavioral vocabulary to consecutive ranges of those segments. Each result retains the record event sequence, original message field, exact text and half-open offsets; the source is never rewritten. The plugin registers one read-only record view, an explicit record action, and an Agent tool.
 
 ## Table of Contents
 
@@ -38,7 +38,11 @@ GET /api/record-views/trajectory-segments?sessionId=<id>&fromSeq=0&toSeq=25
 
 Omit the seq range to inspect all committed messages. The response includes original parts indexed within each message field. Seq bounds are inclusive.
 
-To obtain semantic annotations, resume the target session and ask its agent to invoke `trajectory_annotate` with a specific range and configured model:
+In Studio, open the target session and choose **Trace → Behavioral features (行为特征)**. Choose the inclusive event sequence range and a classification model, then start annotation. The sequence strip follows the original order; filter by label or select any segment to highlight its exact original field. Export the result as JSON. Closing the surface releases the current annotation instead of replaying it in the background. If the plugin is not enabled, the surface displays the read error and installation guidance.
+
+The Studio button explicitly calls `POST /api/record-actions/trajectory-annotate?sessionId=<id>` with `fromSeq`, `toSeq`, `provider` and `model`. The read-only GET never calls a model. The action supports open and saved sessions, forwards cancellation, and returns the same source-linked result without writing the record.
+
+For Agent-driven analysis, resume the target session and ask its agent to invoke `trajectory_annotate` with a specific range and configured model:
 
 ```json
 {
@@ -72,12 +76,12 @@ A common label sequence permits label distribution, transition-frequency and seq
 
 ## Model Experience
 
-The model receives the fixed label definitions and one source field with indexed text parts and record metadata per request. The sole response tool accepts contiguous part intervals and their labels, with no execution tools exposed to the classifier. Because the classifier is invoked only through the annotation tool, installing the plugin or using the segmentation view makes no annotation requests. The annotation tool itself adds a tool schema to the agent context.
+The model receives the fixed label definitions and one source field with indexed text parts and record metadata per request. The sole response tool accepts contiguous part intervals and their labels, with no execution tools exposed to the classifier. Because the classifier is invoked only through the explicit record action or annotation tool, installing the plugin or using the segmentation view makes no annotation requests. The annotation tool itself adds a tool schema to the agent context.
 
 ## Known Limitations
 
-Annotation requires an open/resumed record and a configured model that supports forced tool calls. The segmentation view also supports saved sessions. Each nonempty field is classified separately; cross-field relationships are not inferred. Boundaries cannot be inside one sentence part. Large fields are passed whole, and an over-context request fails rather than silently truncating. The selected provider receives the requested range's recorded text, reasoning and tool arguments/results when the tool is invoked explicitly. The plugin creates no annotation cache or separate persistence; the normal harness tool result is recorded as usual. Attachments are not classified.
+The Agent tool requires an open/resumed record. Studio actions and the segmentation view also support saved sessions. Both annotation paths require a configured model that supports forced tool calls. Each nonempty field is classified separately; cross-field relationships are not inferred. Boundaries cannot be inside one sentence part. Large fields are passed whole, and an over-context request fails rather than silently truncating. The selected provider receives the requested range's recorded text, reasoning and tool arguments/results when annotation is invoked explicitly. The plugin creates no annotation cache or separate persistence; Studio results can be exported; Agent tool results are recorded as usual. Attachments are not classified.
 
 ## Dev Note
 
-The plugin is a normal package artifact with `plugin.json`, an ESM entry, a single permissioned tool and one scoped registration on the existing `recordViews` service. It imports no workspace package after installation. The contract test installs it in a fresh home, executes the record view and model call through native host services, verifies original offsets, checks invalid coverage, and disables the plugin to test cleanup.
+The plugin is a normal package artifact with `plugin.json`, an ESM entry, a single permissioned tool and scoped registrations on the `recordViews` and `recordActions` services. It imports no workspace package after installation. The contract test installs it in a fresh home, executes the record view and model call through native host services, verifies original offsets, checks invalid coverage, and disables the plugin to test cleanup.
