@@ -155,6 +155,13 @@
 
 - **RESEARCH-02 21:48 Workflow 补充真实机制（本机仍离线）**：对照 [Claude Code Dynamic Workflows 官方文档](https://code.claude.com/docs/en/workflows#manage-runs)，目前成熟的动态脚本不仅有 DSH 已有的 agent/parallel/pipeline/phase，而且可保存脚本为工作区/个人/插件命令，显示真实阶段与成员状态，启动须符合同一权限，脚本自身没有文件/shell/module loading 权限；具体执行由受控子 Agent 完成。其续跑并非任意指令点快照，而是重新解释确定性脚本，对已完成且对应的 agent 调用使用保存结果；调用序列在首个提示变化处失配后，后续可能重新执行；失败/中止的工作也可能再次运行，之前文件变更不自动撤销。无保存记录时明确失败而不是悄悄从头重做；关闭本地进程不意味着后台仍进行。官方还明确限制非确定性时间/随机调用、并发和总调用量，任务源需要明确用户许可。对标 [Codex 官方 subagent workflows](https://developers.openai.com/codex/concepts/subagents) 与公开请求 [#69046](https://github.com/openai/codex/issues/69046)，后者是未实现功能请求，不是 Codex 成品证据；本轮未找到 Codex 可保存通用JS工作流原生接口，不能声称已有。**NH 可验证设计决定**：引入 `WorkflowRun` 与脚本/结构化定义 revision（无真实安全沙箱时只跑结构化受控定义），实际 node invocation identity/输入hash/结果/状态/尝试/owner/权限快照；恢复时已完成、相同输入且副作用范围兼容的节点只回放实际保存结果；对未知或进行中副作用不自动重跑、提示显式恢复；改变输入/脚本版本不把旧缓存当新结果，依赖必须重新核对。工作区脚本或插件定义的展示、明确用户启动、真正暂停/取消、保存为可调用定义是后续能力阶段，禁止用 prompt 或静态 UI 假装运行。验收建议：实际A/B已完成、C收到取消，重启后同定义/输入明确恢复时A/B结果复用且调用数不增，C只有用户明确选择安全重试才进行；改变B输入或脚本revision后关联下游不得误用旧结果；删除日志/缺失证据拒绝重放、跨团队/工作区隔离；同一合成数据对比普通ReAct与该原生执行机制，统计真实请求和记录而非虚构性能。此为设计研究，尚未落地或测试最新本机。21:48 实际 playmaker list 仍 offline，先前69项候选及普通artifact修复保留待续，未再创建分支。
 
+- **EXP-08 21:55 原创模式组合契约与可证伪案例（设计，未实现）**：以 RESEARCH-01/02 的真实源码对照及已验收的 session receipt、model route、job/record、self-review 为约束，不把 Goal/Team/Workflow 互斥分类。提出分离三个组合轴：Goal 为「何时结束/下一轮是否继续」的跨轮控制器；Team 为「谁参与、归属和消息/任务依赖」的组织；Workflow 为「下一步从何种确定性脚本/声明得出」的调度策略。原有 ReAct、Chat、Plan/有界 self-review仍是单次 turn/agent 的执行组织，不替换。三轴共用可持久 owner(session/workspace)、run/turn/node identity、revision、实际记录边界、用户审批及合计的预算/取消信号；各层不能自行扩大权限或复制父会话上下文。
+  - **组合反例 A**：Goal + 普通 ReAct，在合成任务未满足时实际出现下一真实 turn，目标已达或用户暂停/权限等待则0后续请求；核验具体记录/请求次数，而非仅观察 UI 状态。旧 goal.json checklist 不触碰。
+  - **组合反例 B**：Team leader+2独立成员，A/B并行，各自真实记录；B只能在依赖A完成后领取受限下一任务，队友消息实际影响B上下文而非父代写；同一共享任务两成员竞争只准一个实际领取；一成员停不停止另一成员。团队任务不是现有shell job，权限请求仍需真实人/策略决定。
+  - **组合反例 C**：Workflow 中两个真实只读子调用 A/B→C 聚合；将 A/B实际输出保存，C在尚未确认执行时中断。明确恢复后匹配节点不再执行，并记录 C 新 attempt；任何未知副作用 node 不自动重放。定义或输入改变使依赖缓存失效。真实数据与调用计数可重查，不能把5节点模板/脚本当作已恢复执行。
+  - **组合反例 D（后续，不抢先声明支持）**：外层 Goal 驱动由 Workflow 产生的单轮汇总与归属正确的 Team 节点结果，子节点失败导致 goal仍active/blocked而非虚构completed；用户暂停阻止下次 goal dispatch，已开始的显式取消仅作用于该 owner 的相关 run；根总预算计入实际子消耗时才宣称团队总账。未具备共享 admission 和预算归属前，组合配置明确不支持，不悄悄降级成普通ReAct。
+这四个案例以合成provider真实数据/宿主为目标，定义可证伪标准，而非计划、静态UI、或性能宣传。先按 Goal 控制器 / Team 身份与共享task / Workflow 真实节点执行最小独立专题实现，验证层边界后逐步开放组合，并在原生模式编辑器提供清晰可选元素。当前本机21:54仍offline，没有重读最新未发布文件、没有开分支/实现/执行任何假测试。SVG渲染修复与前一批69项门槛优先恢复。
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
