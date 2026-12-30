@@ -55,6 +55,8 @@
 
 - **COMB-02 12/30早间自主维护**：保留第一轮 f4a50e6a 独立体验目录，第二轮独立本机 `feat/studio-integrated-next` HEAD `ba81ad76c4eceb7a3665c5b1f127e861e1fceea0`，clean/no remote。合入真实 Git 改动审阅 78c4c6f45 和材料队列 be4b935；根 check/build（662 modules）、48/48 定向 host/审批/会话/队列/关停/历史，实际生产 host+Chrome 两个永久验收脚本均通过。用户在独立 `harness-studio-integration-next` 执行 `npx --no-install tsx scripts/start-studio-review.ts 0`，shell 打印真实 loopback 地址；不保证常驻。默认隔离 workspace 不自动 init Git，审阅需真实 Git repo；用户自行配置端点。未推送用户未发布源码、未修改主仓或真实数据。
 
+- **COMB-03 12/30 10:49 首次体验与版本校验**：发现 COMB-02 的默认验收工作区并非独立 Git 仓，首次无法直接体验真实改动审阅。独立本机 `feat/studio-integrated-sample` / `harness-studio-integration-sample`，HEAD `75c3e0ac77c901449afd89219d8f82082f9adabf`（基 `ba81ad76`，原主仓及验收分支未修改）。`npx --no-install tsx scripts/start-studio-review.ts 0 --sample` 创建新隔离 Git 仓及真实 staged/unstaged/untracked 文件、无须模型审阅；默认入口保留独立 home。每次启动独立 TypeScript/Vite 生产构建，校验 host PID/nonce/home/cwd/commit 和实际 HTML/JS/CSS 内容；终端打印提交及 UI 摘要。`npm run check`、662 modules 构建、真实 Chrome 加载相同构建/宿主身份、暂存和未暂存 diff、行反馈保留现有草稿、0 自动 send、Git 状态和会话历史不变；同一 checkout 普通与 sample 两实例并行，PID/nonce/home/cwd 不同，两份资产 HTTP200，原分支 HEAD 未变。两验收进程已停止；无远端、无真实模型凭据、无付费调用。样例仅为真实 Studio 的初次体验入口，不代替正常开发和产品验收。
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
