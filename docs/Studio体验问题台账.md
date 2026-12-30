@@ -111,6 +111,9 @@
 - **DEPLOY-02 16:54**：用户明确选择“现在启动并安装插件”。重启后旧PID8180不存在、端口55101空闲；启动已验收4cfd9ff9，实际PID28796，原 review home、OpenCode、已授权 G:\work 范围仍在。实际官方插件 @new-harness/generative-ui 0.1.0 loaded，boot manifest 有生成式UI和原 context-audit，生成式模块200，轨迹标注/context-audit仍loaded，llm.json元数据不变，不使用真实模型测试；打开本机授权入口，用户已收到可用链接。后续合入不擅自更新其正在使用的实例。
 - **COMB-15 候选 16:54**：计划评审 de21d98d（版本与会话绑定，真实拒绝/修订/接受/刷新、原生390px、接受不自动执行）；原创路径转换证据 7f545efc（原有 LCS 保留；真实2比3回环、原文锚点和分叉继承排除、零新增模型调用/原始JSONL不变）；任务隔离5d1585d2（旧真实Chrome空白页泄漏上个任务、读失败陈旧按钮可操作；已修复真实红绿：空白零任务/job访问、失败禁用、重连、真实marker/job/log、取消/重试/刷新）。三条均独立提交clean；隔离 QA d4dee3060bd4fd6f1358268b965887de4dc08709 保留问答等待状态和计划审查，门槛扩展到45项，预算的实际外部 context-audit 插件原生链路仍覆盖缺口，未宣称最终通过；运行完整门槛，留稳定4cfd9ff9不变。
 
+- **COMB-16 12/30 17:02**：隔离 QA d4dee3060bd4fd6f1358268b965887de4dc08709 clean，完整45/45 PASS（生产685模块、真实宿主/浏览器及两项样例，报告 `tmp/studio-regression-gate-1798620907615.json`）。计划评审真实提案版本/会话边界、拒绝/修改/明确接受、不自动运行；轨迹转换2比3实际回环及原文锚点、分叉后只比较实续；任务面板真实空白隔离、断线陈旧操作禁用、恢复、真实任务/日志/失败重试及刷新，全部通过。快进唯一稳定整合分支，四个已吸收主题分支普通关闭；实际用户继续4cfd9ff9，不擅自重启。
+- **COMB-17 12/30 17:10**：外部 Context Audit 已确认真实功能，非历史消失项。独立测试提交fc0c42a1（实际插件工件路径参数、仅合成 home，测试A/B独立预算、非法值无请求、真实服务器拒绝、刷新回执、超限模型调用停止、放开继续、清除单会话、无实际模型调用及窄屏）。工件不复制进核心仓，默认45项门槛不假装包括外部插件，文档提供单独可执行验收。候选faaf83be82551ce3c15d78dc9d10c43367bed2e6 clean **完整45/45 PASS**（报告 `tmp/studio-regression-gate-1798621409376.json`），再运行 `npx tsx scripts/verify-studio-context-budget-journey.ts <authorized artifact>` 实际原生浏览器 PASS。快进稳定同一SHA，关闭两条测试分支；历史残余 feat/studio-integrated-next=ba81ad76 经 git merge-base 确认已是稳定祖先、无占用worktree、整合仓干净，按正常非强制方式关闭。此独立整合仓只剩 integration/studio，所有维护主题任务已收尾；原始仓与远端旧个人分支不盲删、不推源。实际预览4cfd9ff9/28796保持，只在用户批准后升级。
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
