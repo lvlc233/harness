@@ -63,6 +63,15 @@
 - **UX-11 输入框整体性**：用户 12:21 两张真实截图：首页正文输入与下方悬浮模型/强度/命令/主题分离；会话输入控件各自边框、分割线，用户感觉 UI 解体。独立分支 `fix/studio-ui-composer-cohesion`，Gemini CLI 自主设计两态完整组件，实际深浅色、窄屏、附件/模型/模式/强度/发送/Stop/键盘等回归，不能仅移动按钮或独立演示。与首次接入守卫分开并串行整合。
 - **FUNC-17 消息操作回归**：用户 12:21 截图当前助手消息仅复制，明确追问消息 fork 和常见操作。历史提交 `3ba940f1`（11/18）真实旧前端消息级复制、local vote、精确分叉、时间、用户长文本展开；Studio 新组件仅 CopyButton。宿主仍具真实 `POST /api/session/fork` 的 atSeq，当前整会话入口仍可用、旧 forkRun stub 不可用。独立分支 `fix/studio-message-actions` 已启动；验收必须证明用户/助手所选事件准确、原会话不变、后续消息未进入新分支、真实新会话可继续；保留已有复制、可访问性与真实操作，不伪造评价/重试/编辑等未接通能力。与更广泛原创 workspace 分叉研究区分。
 
+- **COMB-05 12/30 12:31**：独立扩展页 UI `fix/studio-ui-extension-navigation`（原 db6edc33，两轮真实 Gemini CLI 设计/独立复核）重基后 ff317d1d，根 check/664 modules、实际 Chromium 全扩展安装/错误/启停/重载/配置/模式编辑/移动/暗色 + 真实断线重接联合验收通过，快进 integration/studio，已正常收尾分支，保留实图。首次模型接入 `fix/studio-provider-onboarding`（79cdeccb）重基后 157816b1531eb999bae1278bc074e593deb735de，根 check/667 modules、真实 Chromium 401→模型获取→选模型→实际合成请求、草稿保留、已有无目录的手工兼容默认不误拦截均过，已快进 integration/studio、正常收尾。当前用户体验仍在旧 75c3e0ac，未强制重启；真实主仓未动。
+- **FUNC-18 Agent 原生会话动作**：用户 12:23 实图说“开一个新的对话”，chat mode 却解释无法创建及假装忽略旧上下文。专责成熟集成 `feat/studio-session-actions` 07622621：已独立真实模型 fixture 看到并执行受控原生动作、跳转新空白草稿而不产生空记录、原会话与草稿保留；重复、切会话/断线、停止、首条输入/无旧上下文均验证，26项回归；待串行整合。不把普通产品能力限制为 ReAct 专有，模式应描述运行组织方式，后续按真实使用价值审查 mode 设计。
+- **UX-12 模式选择器**：用户12:23实图长英文契约占据菜单，明确要求将“边做边用工具”改成 ReAct。独立 `fix/studio-ui-mode-picker` 1e3aea5a 已通过真实三行菜单/准确自动或手动切换/自定义同 ID/390px/键盘/深浅色测试，待串行整合，扩展页也应一致传递真实 builtin 来源。
+- **UX-13 会话导航**：用户12:24实图固定列表占大片空间、裸 ID、操作拥挤，明确希望抽离列表并按 Harness 特性设计召唤式交互；`fix/studio-ui-session-navigation` 已实机红测19条合成会话下永久240px rail、当前会话被排序推离可见区；Gemini独立实现，待真实验收。
+- **FUNC-19 Think块功能回归**：用户12:29 实图；历史8de7c897记录Think UX、旧MessageItem有展开组件；底层3083f394/实际 assistant-blocks SSE 提供已返回并持久化的 reasoning，当前 client 过滤，Timeline 直接忽略该类型。独立 `fix/studio-reasoning-block` 已启动，恢复实际可展示文本、历史/实时完成态一致及工具顺序，不展示签名、加密内容，不伪造未返回的推理/逐token数据。
+- **FUNC-20 用量与速度可见性**：用户12:31 实测。真实 `GET /api/usage`、attempt 首 Token 与调用耗时已存在，但普通 UI 没有相应入口。独立 `fix/studio-usage-visibility`；实际数据、上下文压力、明确口径的生成速度，未知不报0，不把产品内部技术字段当默认用户信息。
+- **FUNC-21 权限策略**：用户12:31 实测。当前逐次命令审批，宿主 `yes` 启动控制与前端审批策略字段未形成实际可设置的会话策略。独立 `feat/studio-session-permissions`；默认保留审批、仅用户显式设置并由宿主执行真实边界，不能假造切换或自动绕过沙箱/审批。
+- **AUDIT-01 12/30 主动八页走查**：真实生产 Chromium 核对活动、任务作业、轨迹、子代理、设置、改动审阅、文件和能力组装八项（扩展重基 ff317d1d，独立合成 workspace，无模型调用）。新增确证问题：①命令中心点任务/文件/轨迹/子代理 panel 后仍覆盖主区，焦点与主操作分离，截图 audit-tasks/audit-files；命令表实际重复“设置”和会话入口、Windows 仍显示 ⌘I/英文 Dark，源码确认 panel 只追加 panel 而 opensSurface 误标替换 overlay。②设置默认展示技术配置路径、重复3次进程环境说明、“用途/干活/work”、未知健康/计划状态、原始会话ID，截图 audit-settings；新用户引导已解决第一层，常规设置层级仍需单独优化；动态新增独立 provider ID 仍待真实宿主契约，不能用兼容槽位冒充。③文件列表默认显示 .git 内部目录、技术性只读上限，截图 audit-files，需明确隐藏文件/普通工作区视角。④活动默认重复显示“每3秒更新”技术实现空态；能力组装16条重复“宿主·继承默认”、首屏无选中能力+大空白，截图 audit-composition；改进用途/状态/默认选择等真实可操作信息。⑤历史 UI 对比确认旧 Reasoning、PlanCard、QuestionCard、ArtifactCard 曾经渲染，而当前 Timeline 移除；现存 plan/question/artifact 类型不代表当前真实 producer，继续审计运行契约，恢复有证据的能力，不造假。审阅及文件八页空态均无横向溢出；发现问题不是为了数量，逐项优先级与实际验收。证据保留本机独立 worktree harness-studio-ui-extension-navigation 的 tmp/audit-sweep.json、audit-*.png。
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
