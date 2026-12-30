@@ -72,6 +72,10 @@
 - **FUNC-21 权限策略**：用户12:31 实测。当前逐次命令审批，宿主 `yes` 启动控制与前端审批策略字段未形成实际可设置的会话策略。独立 `feat/studio-session-permissions`；默认保留审批、仅用户显式设置并由宿主执行真实边界，不能假造切换或自动绕过沙箱/审批。
 - **AUDIT-01 12/30 主动八页走查**：真实生产 Chromium 核对活动、任务作业、轨迹、子代理、设置、改动审阅、文件和能力组装八项（扩展重基 ff317d1d，独立合成 workspace，无模型调用）。新增确证问题：①命令中心点任务/文件/轨迹/子代理 panel 后仍覆盖主区，焦点与主操作分离，截图 audit-tasks/audit-files；命令表实际重复“设置”和会话入口、Windows 仍显示 ⌘I/英文 Dark，源码确认 panel 只追加 panel 而 opensSurface 误标替换 overlay。②设置默认展示技术配置路径、重复3次进程环境说明、“用途/干活/work”、未知健康/计划状态、原始会话ID，截图 audit-settings；新用户引导已解决第一层，常规设置层级仍需单独优化；动态新增独立 provider ID 仍待真实宿主契约，不能用兼容槽位冒充。③文件列表默认显示 .git 内部目录、技术性只读上限，截图 audit-files，需明确隐藏文件/普通工作区视角。④活动默认重复显示“每3秒更新”技术实现空态；能力组装16条重复“宿主·继承默认”、首屏无选中能力+大空白，截图 audit-composition；改进用途/状态/默认选择等真实可操作信息。⑤历史 UI 对比确认旧 Reasoning、PlanCard、QuestionCard、ArtifactCard 曾经渲染，而当前 Timeline 移除；现存 plan/question/artifact 类型不代表当前真实 producer，继续审计运行契约，恢复有证据的能力，不造假。审阅及文件八页空态均无横向溢出；发现问题不是为了数量，逐项优先级与实际验收。证据保留本机独立 worktree harness-studio-ui-extension-navigation 的 tmp/audit-sweep.json、audit-*.png。
 
+- **COMB-06 12/30 12:36**：模式菜单分支1e3aea5a 重基与扩展页一致命名修复后 c4e2e030，check/668 modules、真实 Chromium 3行240×218无滚动、键盘/深色/自动路由/自定义同ID/390px滚动验收通过，已快进 integration/studio 并正常收尾。原生会话动作分支07622621重基后2218f14f0abfe0e24d125d150f49cff6009109ca，根check/669 modules，实际模型动作→新草稿且原历史不动、重复/切走/断线/停止、首条消息以及旧断线回归全部通过，已合入并收尾。消息级分叉b0ce16c1、输入框整体性ae556a23分别真实验收完毕待串行整合；其他任务继续并行。当前用户实际体验服务仍不强制重启。
+- **FUNC-22 标注非阻塞任务**：用户12:36实图，78个来源长标注请求，UI只能显示骨架。源码确认 TrajectoryFeatures 卸载即 abort，宿主 record-actions 绑定响应取消，插件每源已原子保存但客户端等待全部返回。需要宿主生命周期拥有任务，开始立即确认，逐源真实进度/部分完成，关页/切会话/重开不取消或重复模型调用，明确主动取消、失败与重启后只重试未完成源；保护既有真实标注记录，不碰正在运行的用户付费请求。独立问题待优先分支 `fix/trajectory-annotation-background`；待执行真实合成测试，不宣称已完成。
+- **AUDIT-02 产品功能的真实可用性**：用户12:30 认为对话模式鸡肋，结合自然会话动作及工作区切换缺失，后续审视模式是否真的带来不同组织/行为价值，普通产品操作不应因模式被掐断；标准功能不应依赖用户切换到工具循环。用户截图中“怎么切换工作区”无法完成，已有独立 `feat/studio-workspace-switch` 正基于 hostd cwd 不变与 supervisor 真实边界开发。命令中心 panel 遮挡独立 `fix/studio-command-handoff` 已启动。
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
