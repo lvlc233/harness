@@ -89,6 +89,9 @@
 - **COMB-10 12/30 13:14**：能力组装 ad48c7ae、文件工作区 dbf1bf59 均经官方 Gemini CLI 独立设计与原生真实浏览器验收；共享 QA check/JSDoc/678 modules 生产 build，两个真实浏览器验收和宿主/Studio 两项真实配置回归全过；能力组装默认选实际配置、分组无重复默认状态、无变更不重载、预览不写盘、确认真实字段持久化与 revision 变化，窄屏无溢出；文件默认过滤 .git/node_modules，保留业务点文件、显式切换，防止较早请求晚到覆盖当前文件、刷新保留目录、键盘、空文件/目录及磁盘删除恢复，宽工作区/390px 联合验收通过。未增加编辑/搜索索引或未声明的新组件安装能力。稳定 `integration/studio` 0fe310059b6e266fd9bae50a7ddfa5a65cc98c23，已普通关闭两个合并分支；实际体验保持在用户刚批准运行的4cec616f，不擅自重启。
 - **BRANCH-AUDIT 13:15**：本机各独立仓库 19 个不同本地分支名、GitHub 7 个（重叠3个，合计23个不同名，非在开发的分支数量）；本轮后续13条独立开发分支全部正常收尾。整合仓只剩 integration/studio 和旧 feat/studio-integrated-next（后者已为祖先）。原始 G:\work\harness 的 main=db63b2a3，领先 origin/main 14，工作区有未提交变更；feat/official-product-layers 为 main 祖先，但对应 worktree 所有权不匹配，禁止绕过保护。历史 integrated-current/next/sample、local-source-snapshot 都为整合祖先；历史 changes-review/close-order/queued-materials/trace-exploration patch-equivalent；provider-maturity、activity、composition-current、ui-current 的部分 hash 因重新集成改写，已对应1b8810cb/f4ef37ad/6911af6b/0b0223bb/f3a3bda5等实际集成提交，不能把 hash 不同直接当作缺失功能；旧产品/两条Gemini实验及远端早期原型尚未逐项核实，不删。当前主线及遥远历史分支保持原样。
 
+- **UX-14 13:19 实际消息排版**：用户真实新版4cec616f截图，正文普通段落、列表前后留白明显过大，“比如：”到第一列表项约48px，列表末项到结尾约50px；阅读节奏松散。已开启 `fix/studio-message-spacing`，以真实中文 Markdown fixture 对段落、列表、标题、代码、引用、表格、Think、工具及消息操作统一节奏，桌面/深色/窄屏真实 Chromium 验收，不以单纯压缩空白充数。
+- **FUNC-25 / UX-15 13:19 实际权限菜单**：用户真实截图，权限选择为浏览器原生 select，展开位置与组件设计不协调；只提供逐次审批、可记住命令、禁止需审批命令，缺少常见的完全权限。独立 `fix/studio-permission-picker`，审计实际 session 命令审批、宿主配置上限及沙箱边界，提供真实用户显式选择会话权限档位与原生紧凑菜单。完全权限仅在产品实际授权能力内取消 Studio 逐次审批，不绕过系统、外部或宿主授权，不默认启用、不自动批准既有审批，不替用户变更权限。真实合成无害命令、scope、刷新、会话切换、权限限制与键盘/移动端验收。
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
