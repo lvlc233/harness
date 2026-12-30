@@ -101,6 +101,8 @@
 - **REG-07 核查并排除**：真实后台任务启动/重试/取消/kill、排队及 steering、附件 Lightbox、真实轨迹树仍在；旧 ArtifactCard 画假报告/页面骨架、旧 TerminalPanel 模拟 ls/git/npm，早期 TasksView 仅本地数组改动作，compactContext 简单乘0.42，不能冒充曾真实能力。新交互式 Artifacts 应走真实协议和原生插件。
 - **COMM-03 13:22–13:23 Generative UI 官方插件**：实际用户截图 Agent 只返回整段海报 HTML 而无法就地渲染；用户明确要求对标前沿生成式 UI 并做成可插入的交互式插件。参考 OpenAI MCP Apps、Vercel AI SDK Generative UI 和 A2UI；已开 `feat/generative-ui-plugin` 独立工作树。以真实 Agent 工具返回声明式结构→插件原生渲染→用户明确交互→正确会话接收反馈（含持久与重连），组件白名单、严格验证、无自动发送/任意执行。若现有插件inline契约不足，新增通用扩展 slot 而非核心硬编码特定插件。任意 HTML/SVG 需真正隔离，不直接在 Studio 同源执行，无工具/凭据/网络权限；不复制旧模拟 ArtifactCard 或独立 HTML demo。
 
+- **COMB-11 13:26**：消息排版分支61edc448经真实 Antigravity CLI 独立设计、中文混合 Markdown 及14条合成历史原生Chromium；列表前间距31→6px、列表后31→12px、段落15→12px、消息底部17→8px、Think→正文12→8px，长混合消息953→830px，390px暗色无横向溢出；保留标题/粗体/嵌套/代码/表格、复制/分叉/评价。根联合 check/JSDoc/678 modules，spacing、reasoning、message-actions 三条真实 Chromium 都通过，已快进7334c866b577be00cc3c942d275f8a71fc935a3e并关闭临时分支。当前体验4cec616f不擅自重启。REG-05 已从7334c866另开 `fix/studio-mode-visual-editor-regression`，优先恢复历史可视化能力和原始 YAML 保真。
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
