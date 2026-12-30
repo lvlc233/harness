@@ -119,6 +119,8 @@
 
 - **COMB-18 候选 18:02**：静态成果预览 30127d4793f0e537099388533ca581706bb7a896，真实官方独立 `@new-harness/artifact-preview` 的 `render_artifact` 工具，HTML/CSS/SVG 原生 inline 预览、源码查看/实际复制、持久刷新、生命周期、390px、实际 OOPIF 隔离；64KiB、1200节点、40深度，严格白名单与 sandbox/CSP、无脚本/网络/宿主权限，实际恶意链接/脚本/表单/iframe/foreignObject/外链恶意请求不发生。支持原生 details，不宣称任意脚本、完整 HTML/CSS 或 MCP Apps。正式安装待用户自己决定，不触碰当前实例。排队6cf78443e59b4a8bf71b8d9b4c8ba437f54b61fb，真实失回执后刷新重试由2次变1、运行中和消费后空闲重试均验证，取消/消费后 replay 不复排、同文新提交新ID、不同会话/内容/附件/steer 明确拒绝，host 进程内原子回执最多16384、不淘汰，满时拒绝新提交，重启边界不承诺。27/27 host/core、追加22/22、旧材料队列和新两条真实浏览器通过。原创2d4ebb1a2d7a4d084eabf186bfbf09341cc8a8e0，从真实轨迹差异显式选择1–8条，填写标题/输入/成功判据，原生预览与真实下载 `new-harness.manual-evaluation-case` v1 unexecuted；默认只锚点，选择才导出普通用户/助手文字，排除推理/工具/系统与未选、继承前缀；刷新及旧快照阻止错误导出、原始JSONL未改、零额外调用，明确非 CLI 可执行 replay fixture。8/8、真实 Chromium 双文件下载及出错路径、桌面390px均过。以上与两项 MCP 串行合入 QA 4fe5dd01f5e7e0808e5121c555f875d4e9c4ed64，manifest 冲突按ID保留50项，开始完整门槛，稳定仍 faaf83be，不称全部验收或部署。
 
+- **COMB-19 18:10 全量门槛与分支闭环**：隔离 QA clean commit 4fe5dd01f5e7e0808e5121c555f875d4e9c4ed64，10:01:48–10:09:40 UTC **50/50 required PASS**，检查/JSDoc、生产686模块、MCP17/17、真实原生浏览器含旧功能、原生静态预览、真实队列回执两路径、真正人工证据案例下载和过期拒绝；报告 `tmp/studio-regression-gate-1798624908884.json` scope full/dirty false/result pass。默认门槛外部 Context Audit 不假装包含，另用实际授权工件原生验收通过（两会话、无效值/服务拒绝、实际超限停止/恢复/清除、窄屏、刷新）。依据真实报告快进唯一 integration/studio 到上述 SHA；5条主题分支逐条核验干净及祖先关系、各自工作树 detach 后普通关闭，保留工作树、Git历史及验收截图。当前独立整合仓只剩 integration/studio，真实用户实例仍监听 55101 PID28796（4cfd9ff9），未擅自重启或安装新插件；未碰用户 G:\work\harness 原主线/真实凭据或推送本机未公开源。三个独立 Activity 对应成果均标记完成；已向用户汇报。
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
