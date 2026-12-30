@@ -60,6 +60,9 @@
 - **COMB-04 12/30 12:18 断线回归与分支收敛**：用户要求按问题独立 fix 分支、按能力独立 feat 分支，唯一整合分支 `integration/studio`（原本机独立仓 harness-studio-integration-sample 中 75c3e0ac 原地更名，未动用户 main）。`fix/studio-chat-reconnect` 已完成真实红绿验证：旧版 Chromium 首段输出→刷新，turn/end=cancelled；新版 host-owned 普通轮次继续，重新加载真实 document 后恢复运行状态、最终结果自动同步，无重复调用，明确 Stop 仅停止目标轮，待审批刷新仍可真实处理；stale/wrong/cross-session Stop 409，旧无 runId 客户端仍断开取消。独立 b84ef2ee70efe62eecacb4d6033d0803fa32c819，68/68 相关回归、额外历史投影测试、check/JSDoc、662 modules、真实 Chromium 接续及已有材料队列通过；根独立复测9/9。已快进合入唯一 integration/studio 至 b84ef2ee，工作树干净，已合并的 fix 分支用非强制方式收尾（历史提交保留），实际用户正在体验的 75c3e0ac 服务不重启，下一次启动加载新版本。限制：宿主进程崩溃/重启不续跑，重连为1.5s持久化历史同步，非逐token重放，队列轮无独立Stop。用户真实主仓及会话未动。
 - **UX-10 首次模型接入**：用户实测反馈空配置引导非常不方便；原配置实际存在，独立验收 home 不带既有供应商，不是代码回退。需要对无配置新用户从选择服务到配置、验证和开始对话形成原生简洁链路，既有配置用户不受干扰；`fix/studio-provider-onboarding` 已在独立 worktree 启动，测试只用合成配置。另有 `fix/studio-ui-extension-navigation` 正由 Gemini CLI 单独设计扩展页清晰信息层级，与其他修复分离。
 
+- **UX-11 输入框整体性**：用户 12:21 两张真实截图：首页正文输入与下方悬浮模型/强度/命令/主题分离；会话输入控件各自边框、分割线，用户感觉 UI 解体。独立分支 `fix/studio-ui-composer-cohesion`，Gemini CLI 自主设计两态完整组件，实际深浅色、窄屏、附件/模型/模式/强度/发送/Stop/键盘等回归，不能仅移动按钮或独立演示。与首次接入守卫分开并串行整合。
+- **FUNC-17 消息操作回归**：用户 12:21 截图当前助手消息仅复制，明确追问消息 fork 和常见操作。历史提交 `3ba940f1`（11/18）真实旧前端消息级复制、local vote、精确分叉、时间、用户长文本展开；Studio 新组件仅 CopyButton。宿主仍具真实 `POST /api/session/fork` 的 atSeq，当前整会话入口仍可用、旧 forkRun stub 不可用。独立分支 `fix/studio-message-actions` 已启动；验收必须证明用户/助手所选事件准确、原会话不变、后续消息未进入新分支、真实新会话可继续；保留已有复制、可访问性与真实操作，不伪造评价/重试/编辑等未接通能力。与更广泛原创 workspace 分叉研究区分。
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
