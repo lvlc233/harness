@@ -121,6 +121,9 @@
 
 - **COMB-19 18:10 全量门槛与分支闭环**：隔离 QA clean commit 4fe5dd01f5e7e0808e5121c555f875d4e9c4ed64，10:01:48–10:09:40 UTC **50/50 required PASS**，检查/JSDoc、生产686模块、MCP17/17、真实原生浏览器含旧功能、原生静态预览、真实队列回执两路径、真正人工证据案例下载和过期拒绝；报告 `tmp/studio-regression-gate-1798624908884.json` scope full/dirty false/result pass。默认门槛外部 Context Audit 不假装包含，另用实际授权工件原生验收通过（两会话、无效值/服务拒绝、实际超限停止/恢复/清除、窄屏、刷新）。依据真实报告快进唯一 integration/studio 到上述 SHA；5条主题分支逐条核验干净及祖先关系、各自工作树 detach 后普通关闭，保留工作树、Git历史及验收截图。当前独立整合仓只剩 integration/studio，真实用户实例仍监听 55101 PID28796（4cfd9ff9），未擅自重启或安装新插件；未碰用户 G:\work\harness 原主线/真实凭据或推送本机未公开源。三个独立 Activity 对应成果均标记完成；已向用户汇报。
 
+- **COMM-05 18:49–18:53 现代 MCP 兼容**：官方 [2026-07-28 stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio) 已改 server/discover 与每请求 _meta（旧生命周期 [2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)）；原客户端只发 2024-11-05 initialize 且忽略协商，真实 modern-only 合成服务拒绝、Agent 没有工具。独立 feat/mcp-dual-era-stdio 933cdd50055bcf1a07f467b94ba4c6bd6b8b2c4b、文档 47bdcc1be4ebe2874cac2608774f69174f11e399；真实 modern 逐请求协议数据并无 initialize，真实 Agent 实际调用/记录42，旧版兼容（非现代错误/3秒无响应，协商最新旧版及2024等旧版本），现代不兼容/识别错误明确失败不错误回退，只有资源能力的服务器不再误调 tools/list，未声明能力拒绝出线，input_required 不重发或伪装成功，_meta 不进入模型。4项新真实红绿，21/21 既有及新契约、check/JSDoc PASS，纳入现有 mcp-tool-contracts。仅支持 stdio 普通 tools/resources request/response，不宣称 MCP Apps、HTTP、任务、订阅、采样/elicitation。已串行快进隔离 QA，尚待最终完整门槛。另原生 MCP 服务诊断与已注册工具查看独立推进，参考 [VS Code 管理和排障](https://code.visualstudio.com/docs/agents/run/manage-mcp-servers)，不读取或暴露真正用户配置内容。
+- **AUDIT-04 18:52 模型选择与实际请求脱钩**：合成两个 OpenAI 协议本地模型真实 Chromium，首次选择 beta，CDP 将实际选择请求改为非法导致宿主400，界面仍提示但发送首条，真实旧 alpha 执行。既有会话切 beta 选模请求挂起，UI 先显示 beta，Enter 真实 alpha 执行。独立修复须在明确拒绝/未确认时保持草稿且绝不发旧模型请求、空会话重试复用、同会话/切会话与连续选择正确回执，不停止已经进行的工作。证据之外（首条 session create 回执丢失留空白会话）待独立实测，不混在模型修复。
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
