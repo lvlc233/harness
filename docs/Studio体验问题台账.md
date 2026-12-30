@@ -76,6 +76,10 @@
 - **FUNC-22 标注非阻塞任务**：用户12:36实图，78个来源长标注请求，UI只能显示骨架。源码确认 TrajectoryFeatures 卸载即 abort，宿主 record-actions 绑定响应取消，插件每源已原子保存但客户端等待全部返回。需要宿主生命周期拥有任务，开始立即确认，逐源真实进度/部分完成，关页/切会话/重开不取消或重复模型调用，明确主动取消、失败与重启后只重试未完成源；保护既有真实标注记录，不碰正在运行的用户付费请求。独立问题待优先分支 `fix/trajectory-annotation-background`；待执行真实合成测试，不宣称已完成。
 - **AUDIT-02 产品功能的真实可用性**：用户12:30 认为对话模式鸡肋，结合自然会话动作及工作区切换缺失，后续审视模式是否真的带来不同组织/行为价值，普通产品操作不应因模式被掐断；标准功能不应依赖用户切换到工具循环。用户截图中“怎么切换工作区”无法完成，已有独立 `feat/studio-workspace-switch` 正基于 hostd cwd 不变与 supervisor 真实边界开发。命令中心 panel 遮挡独立 `fix/studio-command-handoff` 已启动。
 
+- **COMB-07 12/30 12:42**：消息级操作分支b0ce16c1重基到 bc7b1ca6a536e886f789b26a089de4f52d9a0853；根check/671 modules及真实 Chromium 历史/实时用户与助手精确事件分叉、原 JSONL 不变、无自动调用、子会话继续、刷新/键盘/窄屏、本地评价，以及原生会话动作完整联合回归通过。已快进唯一 integration/studio，正常关闭已合并 fix 分支。Think 块修复 d9c3a6a8、输入框 ae556a23、会话导航 2d90d4ef、用量显示 279721dd、命令交接 a3debba5 独立真实验收通过，按功能冲突顺序串行重基与联合验证。
+- **FUNC-23 既有 Context Audit 插件恢复**：用户12:38追问上下文用量插件。历史 63aa18dc 明确将 context-audit 从主仓迁入独立 `new-harness-plugins`；本机原插件仓实际存在 host+ui，两端真实测试6/6。当前体验 home 仅安装轨迹插件、没有任何 UI 插件，是验收环境配置遗漏，不是源码功能删除。当前标注77/78完成（1失败，待处理0），仍有其他会话待审批，避免未获授权重载；用户已明确请求恢复插件，等待安全边界后在独立体验 home 仅安装 context-audit，验证 host 视图与 UI boot 实际可用，不复制密钥，无模型调用。
+- **FUNC-24 插件全量重载妨碍连续工作**：用户追问为何安装所有东西会重启。源码确证 `finalizeChange→load→unloadAll`；真实独立红测正在执行的 alpha 工具因安装不相关 beta 被 dispose，返回 disposed（非成功）。独立分支 `fix/plugin-incremental-reload` 正推进：仅目标及真正依赖受影响实例重新加载，保持无关运行与状态，真实依赖、失败回滚、受影响插件边界单独验证，禁止伪造全局无中断。轨迹后台标注 `fix/trajectory-annotation-background` 已另行实装推进。
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
