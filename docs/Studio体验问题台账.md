@@ -57,6 +57,9 @@
 
 - **COMB-03 12/30 10:49 首次体验与版本校验**：发现 COMB-02 的默认验收工作区并非独立 Git 仓，首次无法直接体验真实改动审阅。独立本机 `feat/studio-integrated-sample` / `harness-studio-integration-sample`，HEAD `75c3e0ac77c901449afd89219d8f82082f9adabf`（基 `ba81ad76`，原主仓及验收分支未修改）。`npx --no-install tsx scripts/start-studio-review.ts 0 --sample` 创建新隔离 Git 仓及真实 staged/unstaged/untracked 文件、无须模型审阅；默认入口保留独立 home。每次启动独立 TypeScript/Vite 生产构建，校验 host PID/nonce/home/cwd/commit 和实际 HTML/JS/CSS 内容；终端打印提交及 UI 摘要。`npm run check`、662 modules 构建、真实 Chrome 加载相同构建/宿主身份、暂存和未暂存 diff、行反馈保留现有草稿、0 自动 send、Git 状态和会话历史不变；同一 checkout 普通与 sample 两实例并行，PID/nonce/home/cwd 不同，两份资产 HTTP200，原分支 HEAD 未变。两验收进程已停止；无远端、无真实模型凭据、无付费调用。样例仅为真实 Studio 的初次体验入口，不代替正常开发和产品验收。
 
+- **COMB-04 12/30 12:18 断线回归与分支收敛**：用户要求按问题独立 fix 分支、按能力独立 feat 分支，唯一整合分支 `integration/studio`（原本机独立仓 harness-studio-integration-sample 中 75c3e0ac 原地更名，未动用户 main）。`fix/studio-chat-reconnect` 已完成真实红绿验证：旧版 Chromium 首段输出→刷新，turn/end=cancelled；新版 host-owned 普通轮次继续，重新加载真实 document 后恢复运行状态、最终结果自动同步，无重复调用，明确 Stop 仅停止目标轮，待审批刷新仍可真实处理；stale/wrong/cross-session Stop 409，旧无 runId 客户端仍断开取消。独立 b84ef2ee70efe62eecacb4d6033d0803fa32c819，68/68 相关回归、额外历史投影测试、check/JSDoc、662 modules、真实 Chromium 接续及已有材料队列通过；根独立复测9/9。已快进合入唯一 integration/studio 至 b84ef2ee，工作树干净，已合并的 fix 分支用非强制方式收尾（历史提交保留），实际用户正在体验的 75c3e0ac 服务不重启，下一次启动加载新版本。限制：宿主进程崩溃/重启不续跑，重连为1.5s持久化历史同步，非逐token重放，队列轮无独立Stop。用户真实主仓及会话未动。
+- **UX-10 首次模型接入**：用户实测反馈空配置引导非常不方便；原配置实际存在，独立验收 home 不带既有供应商，不是代码回退。需要对无配置新用户从选择服务到配置、验证和开始对话形成原生简洁链路，既有配置用户不受干扰；`fix/studio-provider-onboarding` 已在独立 worktree 启动，测试只用合成配置。另有 `fix/studio-ui-extension-navigation` 正由 Gemini CLI 单独设计扩展页清晰信息层级，与其他修复分离。
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
