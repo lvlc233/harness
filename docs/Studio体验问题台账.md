@@ -223,6 +223,9 @@
   这不是猜测 Bug：apps/web/src/workspaces.ts 的 launcher明确以 canonical cwd为键，为目录独立数据根；apps/web/src/server.ts 明确不继承 named profile、安全权限、插件等。产品语义应区分工作区（文件/路径）与 Harness 组成（能力/模式/界面配置）以及各自独立运行实例；同一个目录可运行不同 named Harness，切换已有实例保持所属组合，跨目录创建时应清晰选择独立默认组织或显式复用可安全派生的组装，不默默带入凭据、历史或权限。实际身份应表达 cwd、明确组装身份、独立 data home；当前 launcher 的 path-only 并不是全局组合切换器。保留现有 named CLI/Web、safe Profile派生+editor和现有 cookie/prepare/open 路径授权，先厘清用户选择的语义再改产品，不为实现技术偏好重写UI/launcher。仅合成Linux真实CLI/HTTP，未验证浏览器手势/Windows、不新增功能或发布。
 
 
+- **EXP-SHARED-WORK-OBJECT 12-31 20:55 产品任务验证（进行中）**：与上轮 Harness 组装实验不同，验证 docs/产品体验.md 中「人和 Agent 围绕同一份工作协作」这条日常产品主线。用户曾明确要求真正海报而非空目录/代码，现有SVG原生预览、区域反馈、成果保存均已有独立功能证据，不重做；本轮只在隔离 exact fbb132 合成真实 Host/Runtime 中以本地静态安全 SVG 文件作实际工作对象，实际读取/修改后确认确切文件和历史 inline artifact，再通过已存在的文件引用及后续指令继续修改同一个真实文件，核对新旧版本、原消息、文件API/present/产物保存的身份及边界。关键问题：工作区当前作品与历史消息内不可变作品分别是什么事实、用户如何知道更新了哪一个、如何继续对同一对象工作。现有证据足够即否证新增功能；确切缺口仅记录证据与产品对象关系，不凭想象做 artifact registry/统一固定布局/新编辑器。No browser/Windows evidence unless physically tested; zero external/real credentials，保持原稳定源、不新UI、不发布、不跑完整门槛。
+
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
