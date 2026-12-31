@@ -238,6 +238,10 @@
   **产品边界**：已有本地对照、轨迹修订导出、人工案例及真实 replay 足够各侧独立研究；跨组合研究若有实际需求，来源各自明确核验，用户自行选择必要锚点/最小摘要携出，目的侧须标记来源方主张/本侧未核验，不自动跨home读取、不以同cwd/名称/hash冒认证明，不为此重做标签/评测/卡片。若要求可靠跨侧来源证明，需明确授权范围或可验证凭据另行评估；当前没有这一产品承诺。独立实证ZIP18927B SHA2566ad2d406df599387a13ddab92292e5940c633f6b37f224507fca73d10d659997（12成员，二侧anchors-only文件、真实请求摘要/脚本、人工case/未签名主张、合成manifest），根核实文件与ZIP; 未复制raw记录/推理/工具内容，零外部请求/真实数据。实际 Host/HTTP/module入口非Windows/UI手势，未修改产品源码、不新布局/功能、不发布、不跑全117。
 
 
+- **FIX-POSIX-OWNED-PROCESS 12-31 21:42–21:45 联合回归真实故障（修复中）**：最新 exact1eae9a2/treea2107f52 的本轮68项 host-only 子集正在单独运行；activity-api 两子测试断言输出通过但原 gate 180s 行超时退出，不把内部断言成功当整行通过。另 job-output-history-api 实际 status=killed 断言过、exitCode undefined!==1（POSIX signal退出值可能不等于Windows，暂分离判定）、task-budget-api 最终67.99s PASS。独立 exact1eae9a2 红测实证两个用户入口（实际HTTP /api/tasks/:id/cancel 和 host.close）：仅停拥有直子shell，真实已确认孙进程 pid/starttime 对应变PPID1、同原组1，仍持续产生合成文件tick＞1.55s且 cancel/close pending；两个测试使用本次独享标记协作退出，测试exit0，不发送任何未核验PID/组信号、不碰其它gate任务。证明POSIX任务生命周期真实缺口，不假定所有gate红同源。
+  成熟参考：[Node v24 child_process](https://nodejs.org/download/release/latest-v24.x/docs/api/child_process.html) 明确 shell孙进程不会因父kill终止、PID重用风险、detached在POSIX创建独立session/group；[dumb-init](https://github.com/Yelp/dumb-init) 和 [Tini](https://github.com/krallin/tini/blob/master/README.md) 说明组隔离/转发与子退出、PID1/subreaper边界。仅借鉴不另加服务/外部依赖、不把Node supervisor声称为PID1/subreaper。独立修复保持真实原stdio/exit/close/错误，严格限制本服务新spawn的独立拥有组，正常终止→有界升级且不以外来/过期数字PID/PGID发信号，不杀其他fixture或用户任务，原Windows行为不动，不承诺有意setsid逃逸子会话；不能安全证明就保留真实RED停工。正在另短命fix实测，原68 gate继续不改断言、工作区互不争用。用户实际Windows离线，无UI/部署。
+
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
