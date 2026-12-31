@@ -234,6 +234,10 @@
 - **PRODUCT-MODEL-01 12-31 21:15 以实际任务约束产品形态（讨论候选）**：[Studio产品对象关系-候选.md](Studio产品对象关系-候选.md)，doc commit44e34bb/blobfbb169c。依据原项目定义与已真实验证的组合实验、持续作品协作、双 profile Web 隔离和 workspace→实际默认组合边界，明确 Harness组成、工作区、独立实例、record/turn、可变工作对象、不可变历史/运行证据关系、作用域和可达用户行为，Mermaid 对象关系图表达且不要求新增模块。参考 VS Code 配置/Agent sessions/文件历史，Blender按任务变换编辑器及 GitHub具体反馈；不复制页面或强行用一种工作台。列出控制实验与普通工作两条真实任务、当前完整支持及待确定语义、验证条件，明确“产品形态尚待讨论”，不是设计获认可、功能新增或用户部署。后续布局与交互候选必须回答真实任务中的对象/来源/权限、如何回到工作，不再用截图投票替代产品决定。 
 
 
+- **EXP-CROSS-PROFILE-REVIEW-EVIDENCE 12-31 21:25–21:30 跨组合轨迹研究权限边界（实际核验，非新功能）**：结合用户对轨迹对比和组合实验的关注，在 exact fbb132/tree629ca130 clean detached、两个实际 named Hostd 相同 cwd 独立 data home（源默认、派生仅加Workflow），实际官方 trajectory 插件、各两条真实合成 ReAct记录与真实read_file，每侧4 scripted chat/10 scripted分类。来源第2条实际模型原判verify→人工显式observe；派生本地verify→report，同分类器指纹/schema。源显式选择5个不同精确锚点（可见回复/推理块/工具参数/工具结果/另一记录输入），默认anchors-only，无消息原文、原始思维、参数、结果、绝对路径或敏感哨兵。当前各自真实来源 verify PASS、核验零模型新增、四记录原字节与材料保持。将源导出JSON带到派生：纯parse成功0请求，但明确 verify 仅1次 GET /api/status，即拒绝‘不属于当前真实工作区’，无任何目录/record读取；伪造目标scope负例实际仅/status+/sessions拒绝，无record读；独立foreign endpoint探测404。既有规则按真实(home,cwd)核对，不得为便利放松。实际手写case的显式输入/判据能携出，剥来源证明；同cwd未签名人工结果主张可结构parse但实际原来源无该会话，reviewCandidate不能核验。四CLI replay各5/5、真实工具和schema53/55可核对，replay无人工修订来源revision；不能把两种报告混作跨侧认证。
+  **产品边界**：已有本地对照、轨迹修订导出、人工案例及真实 replay 足够各侧独立研究；跨组合研究若有实际需求，来源各自明确核验，用户自行选择必要锚点/最小摘要携出，目的侧须标记来源方主张/本侧未核验，不自动跨home读取、不以同cwd/名称/hash冒认证明，不为此重做标签/评测/卡片。若要求可靠跨侧来源证明，需明确授权范围或可验证凭据另行评估；当前没有这一产品承诺。独立实证ZIP18927B SHA2566ad2d406df599387a13ddab92292e5940c633f6b37f224507fca73d10d659997（12成员，二侧anchors-only文件、真实请求摘要/脚本、人工case/未签名主张、合成manifest），根核实文件与ZIP; 未复制raw记录/推理/工具内容，零外部请求/真实数据。实际 Host/HTTP/module入口非Windows/UI手势，未修改产品源码、不新布局/功能、不发布、不跑全117。
+
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
