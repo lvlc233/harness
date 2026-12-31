@@ -209,6 +209,9 @@
   20:10 功能解耦完成；原949底座相对52c包含16个实际功能提交和1个 fixture 提交（17总）。独立 clean detached **54c0098fbfb4fbf3966172a056fd65313452e1ba**, tree **40ca9b18351ca6a9785194dac216b12daf5d4d8b**，1210 tracked fingerprint6b22ae085f35dc15aeb602b0e581713ff8338238a1726c77615874ded81a753b，完全从949旧功能底座安全重放：Goal EPERM、SVG指针连续性、队列收据真实删除定位、mode-contract证据和独立新 gate。根复核仅16路径差异、apps/studio/src 与 CSS 无改动，旧114检查逐项按顺序完全一致、所有 gaps 一致、唯一追加模式版本证据，共115。排除 A/B、Composer/Header/整体色板/新轨迹工作面/Goal注意力/设置视觉改动及其新增布局专属断言，保留原有所有 gates/行为断言。实际定向92/92、gate runner7/7、根与Studio TS/JSDoc及物理fixture语法通过；当前组合未运行完整115或真实Windows Chromium（本机离线），不能称联合全通过或交付。独立源码补丁62316B SHA256 01be5258d740800f20e418fe5303dc9e17620259d416ed151eb9399819c8e13a；含6步原始精确树、功能清单、日志与补丁的私有证据包118548B SHA256 f569ea05ff82aac80a281ad3f6eb2ec33a691a379e1932b0765cf95741e87d15。保留已验证功能作为下一产品形态基础，非第二集成分支、不改变真实f807和稳定52c、不发布。
 
 
+- **COMM-PROFILE-FORK 12-31 20:15 成熟配置派生模式验证（进行中）**：[VS Code Profiles](https://code.visualstudio.com/docs/configure/profiles) 支持从现有配置独立派生以尝试不同扩展和设置；借鉴其独立试验语义而非固定UI。稳定源52cfa5be 显示 New Harness 已有命名 profile 数据隔离（packages/boot/profile/src/shared.ts）、实际装配和当前配置编辑器，现有 CLI profile list 只列选定 profile 的 bundle，其他动作 install/remove/sync；未见安全从现有组合创建另一个独立命名 profile 的入口。实际任务假设：开发者改变组合试用前，希望从现有已知官方配置派生、分别启动并保持原历史与配置不变；不应强制手工复制目录或者覆盖当前运行环境。不重做用户的 PackHub 跨 Harness 打包/分发、不重写当前编辑器、不改被拒绝布局。先用独立合成 CLI 确认已有能力与真正缺口。若安全可实现，仅派生可完整核对的官方组装配置、明确声明的安全标量；无法安全忠实派生的第三方/敏感/任意配置或路径拒绝而非删字段伪称成功，不复制 API 凭据、提示词、会话/插件数据、包，不覆盖现有目标、不访问网络。实际合成目标可启动且源字节不变；已有等价能力或价值不足则明确否证停止。当前现有 Dot worker 正在独立证伪/验收，本机离线、未发布。 
+
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
