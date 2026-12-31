@@ -242,6 +242,9 @@
   成熟参考：[Node v24 child_process](https://nodejs.org/download/release/latest-v24.x/docs/api/child_process.html) 明确 shell孙进程不会因父kill终止、PID重用风险、detached在POSIX创建独立session/group；[dumb-init](https://github.com/Yelp/dumb-init) 和 [Tini](https://github.com/krallin/tini/blob/master/README.md) 说明组隔离/转发与子退出、PID1/subreaper边界。仅借鉴不另加服务/外部依赖、不把Node supervisor声称为PID1/subreaper。独立修复保持真实原stdio/exit/close/错误，严格限制本服务新spawn的独立拥有组，正常终止→有界升级且不以外来/过期数字PID/PGID发信号，不杀其他fixture或用户任务，原Windows行为不动，不承诺有意setsid逃逸子会话；不能安全证明就保留真实RED停工。正在另短命fix实测，原68 gate继续不改断言、工作区互不争用。用户实际Windows离线，无UI/部署。
 
 
+- **QA-HOST-SUBSET-117 12-31 21:35–21:46 功能保留全host联合验收（未通过完整子集）**：在私有云独立 clean detached exact1eae9a2eb50ee5207bf367e9594f94cbf9427d54/treea2107f52c097bd493c63832b820a98146bb4c16a，以真实现有 gate exported validateFiles/bounded/runRows 默认串行、原 manifest 完整顺序只筛 kind=host 的68项执行，合成隔离HOME/loopback guard。preflight5/5（gate自检、根TS/JSDoc、StudioTS、fresh Vite production）全过。实际总632.478秒，68逐项全部执行完，**66 pass / 2 fail / 0 host 未执行**，exit1。activity-api 180100ms 真实超时，子断言过不当整行通过；job-output-history-api 27826ms exit1，真实 status=killed通过，POSIX exitCode undefined 不满足原 L340==1 断言，另列平台合同问题。task-budget-api 67.99秒实际PASS，其余真实 queued-history-conditional-refresh、profile-fork-local、artifact、Goal/Team/Workflow、saved-results等过。未修改/削弱任一原断言；原结束精确 clean不变，旧116+1、gap原样。47 browser+2 sample（49项）未跑，BUDGET外部Context Audit仍须真实单独验收；不等于完整117、不称Windows/视觉或用户发布。私有原始完整报告日志+wrapper/guard/provenance ZIP38757B SHA256 cd807f8369fa62dcf37b852a55e73c9f8341d07e54c6763781c9ba9171a73a5d。实际POSIX owned descendant bug另有独立实证与修复中，原联合失败证据保留，不自动再跑整组或发布。 
+
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
