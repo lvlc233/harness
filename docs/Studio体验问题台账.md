@@ -248,6 +248,10 @@
 - **QA-JOB-KILLED-EXIT-CONTRACT 12-31 21:52–21:54 第二条 host 失败（独立实际核验通过）**：以实际 POSIX owned-process 修复 f05f4b364f1ce5478aa5a17e14e61afe42df6165 为基线，在原测试红测确认已实际启动 shell、HTTP kill 后真实 live job status=killed、exitCode 为自身字段 null、detail 含 SIGTERM，实际原 owner 记录恰一条 job/end 与上述完全一致；原跨平台硬编码 exitCode==1 失败（null!==1，早一版未落字段的 undefined 不当最终合同）。独立真实 LocalSubprocessProvider 也在输出就绪后返回 code:null, signal:'SIGTERM'。依据 Node child_process 真实信号退出合同，仅修测试的 Windows 分支仍精确期望1，POSIX 严格 null（不接受 undefined）、own field 和 SIGTERM；实际等待命令输出、保留原取消/审批/owner/重复 kill 断言，并检查原持久记录一致，不伪造生产退出码。候选 **9eda12a720a1a1c55306b45d4eeea4d47175b0b9** parent f05f4b3 tree fb62338ac8e26a0c495385cc16b1236f390933a8，仅 apps/web/tests/jobs-acceptance.spec.ts +38/-3，无生产代码变化，原117 manifest不变。原 job-output-history-api 四文件整行实际31/31 PASS、exit0、6.697s；Node syntax check PASS。补丁4615B SHA256 bb5eef2fc9bd7619d6a7403b8bae2d496d14aa1245d8f8c149b452d8b07a1ed1。先前66/68结果保留，此后两失败各自在精确后继实测解决，不能合并计为新版本68/68。Windows/物理浏览器/全量联合未测，用户体验实例不更新。
 
 
+
+- **QA-HOST-SUBSET-117 2027-01-01 16:38–16:42 联合验收通过（仅 Linux host 子集）**：私有云机重新启动后实际磁盘停留在早期13106900镜像、此前最新候选Git对象不可用。利用先前归档的已验收 f8079849 追踪源码与独立功能补丁重建于隔离目录，逐一核验22个变更节点的准确结果树：最终恢复的合成提交 `4c10f9b4c0d9065c335429faf4e5832e6d3cef79` 与历史功能候选9eda12a的**相同Git tree fb62338ac8e26a0c495385cc16b1236f390933a8**，1214 tracked；没有采用被否决设计、没有修改原主线/旧镜像/用户体验实例。源归档与复原映射、SHA256均另存用户私有文件，确保再次恢复无需重做。离线缓存缺失，实际复用隔离复制的已安装依赖，核对209个外部锁定版本与106个工作区链接，未联网安装。原117 manifest下同一干净源码真实执行完整68个host行，预检5/5通过（gate自检7/7、根TS、JSDoc、Studio TS、生产build），**68/68 PASS，0失败/0 host未运行**，实际耗时235.420秒，activity-api 3868ms、job-output-history-api 3512ms 两项已在同一版本联合通过；start/end commit/tree 相同且clean。实际现有 gate 选择/验证/串行执行、隔离合成HOME及loopback guard。47 browser + 2 sample 未跑，外部 Context Audit 未跑，未验证Windows实机/视觉，仍不能称完整117或发布。完整原始报告/日志/执行器与来源映射证据包34923B，SHA256 deaef3344b091f422d52bbdcc1e6757a9df5d4db9c9a71798ee5312ade66e124。以本次同树联合结果补足上一轮66/68的两个失败，原始红测保留。后续以实际Windows整合分支经核验、完整门槛与明确发布决定为准；不反复生成新分支或重跑已通过的相同host子集。
+
+
 ## 验收约束
 
 - 应用真实 Studio 与真实宿主；使用现有 scripted provider 夹具，数据必须标注为测试，不读实际会话、不消耗真实模型额度。
