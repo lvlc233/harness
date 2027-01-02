@@ -265,6 +265,8 @@
 
 - **SYNC-ACCEPTED-SOURCE 2027-01-02 20:06 私有云精确同步完成**：本机已验收 01fb95612e06bcb1d1dafc5758420fdf4b911304 的 source-only ZIP 4291084B，同一 SHA256 ccc07640f6f0a0cb7c7db66138088b24b2a7b06ea885325a695a1e8256222927 在用户私有云实际接收；安全解包1216普通 tracked 文件，按 Git mode 校验写树 bf08f61e1ddc52186cc7a0f468684fad2ebb9be6，与 Windows 已验收完全相同。原旧镜像 c292a450 clean，在同一镜像历史内创建合成同步提交并普通 fast-forward 至 **a3b95182f19751311bf424e3c34860eb7d1377af**，clean；原独立工作树保留，临时解包仓验证后正常清理。未同步真实配置/会话/本机 Git 历史。云端8条历史任务分支初步内容审计均存在后来变更或独有差异（未证实内容全部吸收，且非当前祖先），不强制清理，后续按实际功能契约与补丁归属逐条处理。已通过实机119+外部插件的原有项目不重复测试或重开，无部署及视觉批准。
 
+- **BRANCH-HYGIENE 2027-01-02 20:18 历史工作树真实审计**：本机独立仓实际只有 integration/studio 一个命名分支（01fb9561/tree bf08f61e），原73个 detached 工作树中67个提交是当前真实历史祖先、6个不是。对67个逐一检查 tracked/untracked/ignored；64个保留了忽略的旧依赖或工作产物，3个完全无额外文件且无对应活动进程，已用普通 `git worktree remove` 安全关闭（dev-worker-pool Windows lifecycle eeed8da4、Windows fixture stage 781029bb、早期 stage1 b509441f），提交都保留，现70个 detached + 唯一整合工作树，源码树不变。6个非祖先均干净但有 ignored 内容：e53df670 的现代文本布局实际已保留（当前 sanitizer 与原修复差异仅后续安全预览/区域批注，测试内容完全相同，永久 artifact-text-layout 已在119项验收），非新缺陷；21d1c0e1 是单独 peer-review 实验证据而非缺失产品模块；0d98c123 是 WebRTC 安全阻塞的 MCP Apps 研究，不启用；c705a31a、535344ce、af0dcaef 均属于已否决视觉方向或包含其后续变化，不合并。因为其余工作树有未明确归档的 ignored 内容，未强删。用户主仓与正在运行的游戏未干预，无部署。
+
 
 ## 验收约束
 
