@@ -263,6 +263,8 @@
 
 - **INTEGRATION-FUNCTIONAL 2027-01-02 19:58 原真实历史内已完成功能源码合入**：对照恢复映射，原 Windows eb762883fee214e88c482803e2d18e19f4406da3 是旧 f8079849 的真实后续16提交；每个树与恢复清单一致，最终0368bc29。其后复核41路径纯功能/测试差异，未引入被否决的视觉布局；受控 `git apply --index` 后确认恢复 fb62338a 精确树，合成一条明确恢复提交12eed7c5（54c0098、fbb132、1eae9a2、f05f4b3、9eda12a 的已核验树来源保留），然后按原始提交 cherry-pick 44cfe7a、60c83b9、e4057a0，逐次全部精确树一致。确认用户体验端口与对应宿主未运行，原 integration/studio 干净，执行普通 fast-forward；当前实际唯一分支 **01fb95612e06bcb1d1dafc5758420fdf4b911304 / bf08f61e1ddc52186cc7a0f468684fad2ebb9be6 clean**，和 119/119 与外部 Context Audit 真实验收的源码树完全一致，非重复全量测试。短期 chore/functional-recovery-acceptance 已用普通 worktree remove 和 branch -d 安全结束，保留提交；用户主线 db63b2a3 未变；拒绝布局 af0dcaef 不是当前历史祖先。仅打包1216 tracked source，确认无真实配置、私密会话、Git 历史、已知密钥；私有归档4291084B SHA256 ccc07640f6f0a0cb7c7db66138088b24b2a7b06ea885325a695a1e8256222927。无远端源码推送、无启动安装部署；产品形态仍未确认。
 
+- **SYNC-ACCEPTED-SOURCE 2027-01-02 20:06 私有云精确同步完成**：本机已验收 01fb95612e06bcb1d1dafc5758420fdf4b911304 的 source-only ZIP 4291084B，同一 SHA256 ccc07640f6f0a0cb7c7db66138088b24b2a7b06ea885325a695a1e8256222927 在用户私有云实际接收；安全解包1216普通 tracked 文件，按 Git mode 校验写树 bf08f61e1ddc52186cc7a0f468684fad2ebb9be6，与 Windows 已验收完全相同。原旧镜像 c292a450 clean，在同一镜像历史内创建合成同步提交并普通 fast-forward 至 **a3b95182f19751311bf424e3c34860eb7d1377af**，clean；原独立工作树保留，临时解包仓验证后正常清理。未同步真实配置/会话/本机 Git 历史。云端8条历史任务分支初步内容审计均存在后来变更或独有差异（未证实内容全部吸收，且非当前祖先），不强制清理，后续按实际功能契约与补丁归属逐条处理。已通过实机119+外部插件的原有项目不重复测试或重开，无部署及视觉批准。
+
 
 ## 验收约束
 
