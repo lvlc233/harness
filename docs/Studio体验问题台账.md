@@ -267,6 +267,8 @@
 
 - **BRANCH-HYGIENE 2027-01-02 20:18 历史工作树真实审计**：本机独立仓实际只有 integration/studio 一个命名分支（01fb9561/tree bf08f61e），原73个 detached 工作树中67个提交是当前真实历史祖先、6个不是。对67个逐一检查 tracked/untracked/ignored；64个保留了忽略的旧依赖或工作产物，3个完全无额外文件且无对应活动进程，已用普通 `git worktree remove` 安全关闭（dev-worker-pool Windows lifecycle eeed8da4、Windows fixture stage 781029bb、早期 stage1 b509441f），提交都保留，现70个 detached + 唯一整合工作树，源码树不变。6个非祖先均干净但有 ignored 内容：e53df670 的现代文本布局实际已保留（当前 sanitizer 与原修复差异仅后续安全预览/区域批注，测试内容完全相同，永久 artifact-text-layout 已在119项验收），非新缺陷；21d1c0e1 是单独 peer-review 实验证据而非缺失产品模块；0d98c123 是 WebRTC 安全阻塞的 MCP Apps 研究，不启用；c705a31a、535344ce、af0dcaef 均属于已否决视觉方向或包含其后续变化，不合并。因为其余工作树有未明确归档的 ignored 内容，未强删。用户主仓与正在运行的游戏未干预，无部署。
 
+- **FIX-PERMISSION-AUTHORITY-ORDER 2027-01-02 20:35–20:39 权限状态真实竞态（独立修复已通过，待实机）**：真实 isolated Hostd + native React PermissionPicker，用 JSDOM 延迟已从宿主返回的第二个真实 GET（旧 ask），正常用户选 deny，真实 PUT 回执与宿主均 deny；旧 GET 返回后原界面错误重新显示 ask，宿主始终 deny，0模型、1 PUT、3 GET，真实 RED exit1；不是权限提升或宿主授予错误。修复在会话 generation 外增加读取序列和修改 revision，已确认写入令旧读失效、较新已应用读取不被较旧成功/失败覆盖；读取失败未知显示且可重试，写入回执丢失不能伪称未修改。真实 GREEN 同一顺序界面 deny=宿主 deny；第二次真实 PUT 已生效 ask 但故意丢回执，界面未知，重读确认为 ask，PUT 总2次未重复、0模型。永久原生组件+真实宿主测试1/1，既有真实 Host 权限场景1/1，根/Studio TS/JSDoc、gate runner7/7；新增原 runner permission-authority-order 行 PASS 5.835s，旧119行/gap完全保留，新120。独立 fix/studio-permission-read-order clean58d076772f0489a08ea87969fbe934336710e755/tree94c9d301e38cd534c6198802c92b2ec95b276ebd parent cloud已验收映射a3b95182/treebf08f61e。三个tracked文件（Picker、真实回归、门槛）；patch14949B SHA256 50bb80f760844f24c4430924118cd7c0f4f547803cf50547724e4c5444883b6d，私有证据 ZIP 8290B SHA256 1e5023bd32c0430e4e9ac931370eca3df34cf3ddc8963d18ac13fd2aa4694c7a。Windows离线，需实际同版原生 permissions（含external）及完整120联合验收；未合入、未部署，不把真实 Host/JSDOM 宣称实机浏览器。 
+
 
 ## 验收约束
 
